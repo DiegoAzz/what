@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { requireClientBusiness } from "@/lib/tenant";
-import { sendWhatsAppText } from "@/lib/whatsapp";
+import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -55,16 +55,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, bot_paused: botPaused });
   }
 
-  // Enviar mensaje humano manual por WhatsApp Cloud API
+  // Enviar mensaje humano manual por WhatsApp (Meta o Twilio)
   const text = String(body.text || "").trim();
   if (!text) return NextResponse.json({ error: "Mensaje vacío" }, { status: 400 });
 
   const sent = await sendWhatsAppText(
-    {
-      phoneNumberId: ctx.business.phone_number_id || "",
-      accessToken: ctx.business.access_token || "",
-      dryRun: !ctx.business.phone_number_id || !ctx.business.access_token,
-    },
+    buildWhatsAppConfig(ctx.business),
     session.phone,
     text
   );

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { fulfillOrderPaid } from "@/lib/funnel";
 import { requireClientBusiness } from "@/lib/tenant";
+import { buildWhatsAppConfig } from "@/lib/whatsapp";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -38,8 +39,8 @@ export async function PATCH(request: Request) {
   if (ownRes.rowCount === 0) return NextResponse.json({ error: "Pedido no encontrado" }, { status: 404 });
 
   if (status === "paid") {
-    const dryRun = !ctx.business.phone_number_id || !ctx.business.access_token;
-    const result = await fulfillOrderPaid(orderId, dryRun);
+    const waConfig = buildWhatsAppConfig(ctx.business);
+    const result = await fulfillOrderPaid(orderId, Boolean(waConfig.dryRun));
     return NextResponse.json(result);
   }
 

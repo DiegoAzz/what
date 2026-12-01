@@ -1,8 +1,12 @@
 import crypto from "crypto";
 
 export interface WhatsAppSendConfig {
+  provider?: "meta" | "twilio";
   phoneNumberId: string;
   accessToken: string;
+  twilioAccountSid?: string;
+  twilioAuthToken?: string;
+  twilioWhatsappFrom?: string;
   dryRun?: boolean;
 }
 
@@ -38,6 +42,44 @@ export interface OutboundUiMessage {
 
 const META_GRAPH_VERSION = "v21.0";
 
+export function normalizeTwilioWhatsApp(raw: string): string {
+  const digits = raw.replace(/^whatsapp:/i, "").replace(/[^0-9]/g, "");
+  return digits ? `whatsapp:+${digits}` : "";
+}
+
+export function buildWhatsAppConfig(
+  business: {
+    messaging_provider?: string | null;
+    phone_number_id?: string | null;
+    access_token?: string | null;
+    twilio_account_sid?: string | null;
+    twilio_auth_token?: string | null;
+    twilio_whatsapp_from?: string | null;
+  },
+  dryRunOverride?: boolean
+): WhatsAppSendConfig {
+  const provider: "meta" | "twilio" =
+    business.messaging_provider === "twilio" ? "twilio" : "meta";
+  const hasCreds =
+    provider === "twilio"
+      ? Boolean(
+          business.twilio_account_sid &&
+            business.twilio_auth_token &&
+            business.twilio_whatsapp_from
+        )
+      : Boolean(business.phone_number_id && business.access_token);
+
+  return {
+    provider,
+    phoneNumberId: business.phone_number_id || "",
+    accessToken: business.access_token || "",
+    twilioAccountSid: business.twilio_account_sid || "",
+    twilioAuthToken: business.twilio_auth_token || "",
+    twilioWhatsappFrom: business.twilio_whatsapp_from || "",
+    dryRun: Boolean(dryRunOverride) || !hasCreds,
+  };
+}
+
 export function verifyMetaSignature(rawBody: string, signatureHeader: string | null): boolean {
   const appSecret = process.env.META_APP_SECRET;
   if (!appSecret) return true; // Si no se configuró App Secret, no bloquea en fase inicial
@@ -51,6 +93,52 @@ export function verifyMetaSignature(rawBody: string, signatureHeader: string | n
 
   if (expected.length !== actual.length) return false;
   return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(actual));
+}
+
+async function postToTwilio(
+  config: WhatsAppSendConfig,
+  to: string,
+  opts: { body: string; mediaUrl?: string }
+): Promise<{ waMessageId?: string; error?: string }> {
+  const sid = config.twilioAccountSid || "";
+  const token = config.twilioAuthToken || "";
+  const from = normalizeTwilioWhatsApp(config.twilioWhatsappFrom || "");
+  const toAddr = normalizeTwilioWhatsApp(to);
+
+  if (config.dryRun || !sid || !token || !from || !toAddr) {
+    return { waMessageId: `sim_${Date.now()}` };
+  }
+
+  const form = new URLSearchParams();
+  form.set("From", from);
+  form.set("To", toAddr);
+  form.set("Body", opts.body.slice(0, 1580));
+  if (opts.mediaUrl && opts.mediaUrl.startsWith("https://")) {
+    form.set("MediaUrl", opts.mediaUrl);
+  }
+
+  const auth = Buffer.from(`${sid}:${token}`).toString("base64");
+  const url = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`;
+
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${auth}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: form.toString(),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      console.error("[Twilio WhatsApp API Error]", res.status, data);
+      return { error: data?.message || `HTTP ${res.status}` };
+    }
+    return { waMessageId: data?.sid };
+  } catch (err) {
+    console.error("[Twilio Network Error]", err);
+    return { error: err instanceof Error ? err.message : "Network error" };
+  }
 }
 
 async function postToMeta(
@@ -96,7 +184,10 @@ export async function sendWhatsAppText(
     type: "text",
     text: { preview_url: false, body },
   };
-  const res = await postToMeta(config, metaPayload);
+  const res =
+    config.provider === "twilio"
+      ? await postToTwilio(config, to, { body })
+      : await postToMeta(config, metaPayload);
   return { msgType: "text", text: body, metaPayload, waMessageId: res.waMessageId };
 }
 
@@ -107,7 +198,8 @@ export async function sendWhatsAppButtons(
   buttons: ReplyButton[],
   headerImageUrl?: string
 ): Promise<OutboundUiMessage & { waMessageId?: string }> {
-  const safeButtons = buttons.slice(0, 3).map((b) => ({
+  const sliced = buttons.slice(0, 3);
+  const safeButtons = sliced.map((b) => ({
     type: "reply",
     reply: { id: b.id, title: b.title.slice(0, 20) },
   }));
@@ -128,12 +220,21 @@ export async function sendWhatsAppButtons(
     type: "interactive",
     interactive,
   };
-  const res = await postToMeta(config, metaPayload);
+
+  let res: { waMessageId?: string; error?: string };
+  if (config.provider === "twilio") {
+    const numbered = sliced.map((b, i) => `*${i + 1}.* ${b.title}`).join("\n");
+    const twilioBody = `${body}\n\nResponde con el *número* de tu opción:\n${numbered}`;
+    res = await postToTwilio(config, to, { body: twilioBody, mediaUrl: headerImageUrl });
+  } else {
+    res = await postToMeta(config, metaPayload);
+  }
+
   return {
     msgType: "interactive",
     text: body,
     imageUrl: headerImageUrl,
-    buttons: buttons.slice(0, 3),
+    buttons: sliced,
     metaPayload,
     waMessageId: res.waMessageId,
   };
@@ -147,7 +248,8 @@ export async function sendWhatsAppList(
   sectionTitle: string,
   rows: ListRow[]
 ): Promise<OutboundUiMessage & { waMessageId?: string }> {
-  const safeRows = rows.slice(0, 10).map((r) => ({
+  const sliced = rows.slice(0, 10);
+  const safeRows = sliced.map((r) => ({
     id: r.id,
     title: r.title.slice(0, 24),
     description: (r.description || "").slice(0, 72),
@@ -167,11 +269,22 @@ export async function sendWhatsAppList(
       },
     },
   };
-  const res = await postToMeta(config, metaPayload);
+
+  let res: { waMessageId?: string; error?: string };
+  if (config.provider === "twilio") {
+    const numbered = sliced
+      .map((r, i) => `*${i + 1}.* ${r.title}${r.description ? ` (${r.description})` : ""}`)
+      .join("\n");
+    const twilioBody = `${body}\n\n*${sectionTitle}* (responde con el *número*):\n${numbered}`;
+    res = await postToTwilio(config, to, { body: twilioBody });
+  } else {
+    res = await postToMeta(config, metaPayload);
+  }
+
   return {
     msgType: "interactive",
     text: body,
-    list: { buttonLabel, sectionTitle, rows: rows.slice(0, 10) },
+    list: { buttonLabel, sectionTitle, rows: sliced },
     metaPayload,
     waMessageId: res.waMessageId,
   };
@@ -201,7 +314,10 @@ export async function sendWhatsAppCtaUrl(
       },
     },
   };
-  const res = await postToMeta(config, metaPayload);
+  const res =
+    config.provider === "twilio"
+      ? await postToTwilio(config, to, { body: `${body}\n\n👉 ${displayText}: ${url}` })
+      : await postToMeta(config, metaPayload);
   return {
     msgType: "interactive",
     text: body,
@@ -229,7 +345,13 @@ export async function sendWhatsAppDocument(
       filename,
     },
   };
-  const res = await postToMeta(config, metaPayload);
+  const res =
+    config.provider === "twilio"
+      ? await postToTwilio(config, to, {
+          body: `${caption}\n📄 ${documentUrl}`,
+          mediaUrl: documentUrl,
+        })
+      : await postToMeta(config, metaPayload);
   return {
     msgType: "document",
     text: caption,
@@ -256,7 +378,10 @@ export async function sendWhatsAppImage(
       caption: caption.slice(0, 1024),
     },
   };
-  const res = await postToMeta(config, metaPayload);
+  const res =
+    config.provider === "twilio"
+      ? await postToTwilio(config, to, { body: caption, mediaUrl: imageUrl })
+      : await postToMeta(config, metaPayload);
   return {
     msgType: "image",
     text: caption,

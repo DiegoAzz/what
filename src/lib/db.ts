@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS businesses (
   phone_number_id TEXT UNIQUE,
   waba_id TEXT,
   access_token TEXT,
+  messaging_provider TEXT NOT NULL DEFAULT 'meta' CHECK (messaging_provider IN ('meta', 'twilio')),
+  twilio_account_sid TEXT,
+  twilio_auth_token TEXT,
+  twilio_whatsapp_from TEXT,
   verify_token TEXT,
   alert_phone TEXT,
   plan_name TEXT NOT NULL DEFAULT 'Emprendedor',
@@ -87,6 +91,10 @@ ALTER TABLE businesses ADD COLUMN IF NOT EXISTS work_start_hour INTEGER NOT NULL
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS work_end_hour INTEGER NOT NULL DEFAULT 18;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS slot_interval_minutes INTEGER NOT NULL DEFAULT 60;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS work_days TEXT NOT NULL DEFAULT '1,2,3,4,5,6';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS messaging_provider TEXT NOT NULL DEFAULT 'meta';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS twilio_account_sid TEXT;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS twilio_auth_token TEXT;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS twilio_whatsapp_from TEXT;
 
 UPDATE businesses
 SET welcome_message = '¡Hola! 👋 Bienvenido a *' || name || '*. ¿En qué podemos ayudarte hoy?'

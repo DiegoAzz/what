@@ -24,6 +24,10 @@ interface BusinessItem {
   phone_number_id: string | null;
   waba_id: string | null;
   access_token: string | null;
+  messaging_provider?: "meta" | "twilio";
+  twilio_account_sid?: string | null;
+  twilio_auth_token?: string | null;
+  twilio_whatsapp_from?: string | null;
   plan_name: string;
   subscription_status: "active" | "trial" | "suspended";
   expires_at: string | null;
@@ -38,10 +42,12 @@ interface BusinessItem {
 export default function AdminDashboard({
   adminEmail,
   webhookUrl,
+  twilioWebhookUrl,
   verifyToken,
 }: {
   adminEmail: string;
   webhookUrl: string;
+  twilioWebhookUrl: string;
   verifyToken: string;
 }) {
   const router = useRouter();
@@ -62,6 +68,10 @@ export default function AdminDashboard({
   const [phoneNumberId, setPhoneNumberId] = useState("");
   const [wabaId, setWabaId] = useState("");
   const [accessToken, setAccessToken] = useState("");
+  const [messagingProvider, setMessagingProvider] = useState<"meta" | "twilio">("meta");
+  const [twilioAccountSid, setTwilioAccountSid] = useState("");
+  const [twilioAuthToken, setTwilioAuthToken] = useState("");
+  const [twilioWhatsappFrom, setTwilioWhatsappFrom] = useState("");
   const [enableDigital, setEnableDigital] = useState(false);
   const [enablePhysical, setEnablePhysical] = useState(true);
   const [enableAppointments, setEnableAppointments] = useState(false);
@@ -118,6 +128,10 @@ export default function AdminDashboard({
         phoneNumberId: phoneNumberId || null,
         wabaId: wabaId || null,
         accessToken: accessToken || null,
+        messagingProvider,
+        twilioAccountSid: twilioAccountSid || null,
+        twilioAuthToken: twilioAuthToken || null,
+        twilioWhatsappFrom: twilioWhatsappFrom || null,
         enableDigital,
         enablePhysical,
         enableAppointments,
@@ -136,6 +150,10 @@ export default function AdminDashboard({
     setPhoneNumberId("");
     setWabaId("");
     setAccessToken("");
+    setMessagingProvider("meta");
+    setTwilioAccountSid("");
+    setTwilioAuthToken("");
+    setTwilioWhatsappFrom("");
     notify("Cliente creado con productos demo listos");
     loadBusinesses();
   }
@@ -173,6 +191,10 @@ export default function AdminDashboard({
         phoneNumberId: editingBiz.phone_number_id || "",
         wabaId: editingBiz.waba_id || "",
         accessToken: editingBiz.access_token || "",
+        messagingProvider: editingBiz.messaging_provider || "meta",
+        twilioAccountSid: editingBiz.twilio_account_sid || "",
+        twilioAuthToken: editingBiz.twilio_auth_token || "",
+        twilioWhatsappFrom: editingBiz.twilio_whatsapp_from || "",
         enableDigital: editingBiz.enable_digital,
         enablePhysical: editingBiz.enable_physical,
         enableAppointments: editingBiz.enable_appointments,
@@ -225,31 +247,46 @@ export default function AdminDashboard({
           </div>
         )}
 
-        {/* Webhook Info Banner for Meta Developers */}
+        {/* Webhook Info Banner for Meta Developers & Twilio */}
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <div className="font-semibold text-slate-200">
-              Endpoint Webhook único para todos tus clientes (Meta Developers)
+              Endpoints Webhook únicos para todos tus clientes (Meta / Twilio)
             </div>
             <div className="text-slate-400 flex flex-wrap items-center gap-3">
               <span>
-                URL: <code className="text-emerald-400">{webhookUrl}</code>
+                Meta URL: <code className="text-emerald-400">{webhookUrl}</code>
               </span>
               <span>
                 Verify Token: <code className="text-emerald-400">{verifyToken}</code>
               </span>
             </div>
+            <div className="text-slate-400">
+              Twilio URL (Sandbox / Sender): <code className="text-sky-400">{twilioWebhookUrl}</code>
+            </div>
           </div>
-          <button
-            onClick={() => {
-              navigator.clipboard.writeText(webhookUrl);
-              notify("URL del webhook copiada");
-            }}
-            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 flex items-center gap-1.5 cursor-pointer"
-          >
-            <Copy className="w-3.5 h-3.5" />
-            Copiar Webhook
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => {
+                navigator.clipboard.writeText(webhookUrl);
+                notify("URL Webhook Meta copiada");
+              }}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Copiar Meta
+            </button>
+            <button
+              onClick={() => {
+                navigator.clipboard.writeText(twilioWebhookUrl);
+                notify("URL Webhook Twilio copiada");
+              }}
+              className="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Copiar Twilio
+            </button>
+          </div>
         </div>
 
         {/* Stats */}
@@ -439,34 +476,92 @@ export default function AdminDashboard({
               </div>
             </div>
 
-            <div className="pt-2 border-t border-slate-800 grid md:grid-cols-3 gap-3 text-xs">
-              <div>
-                <label className="block text-slate-400 mb-1">Meta Phone Number ID (opcional)</label>
-                <input
-                  value={phoneNumberId}
-                  onChange={(e) => setPhoneNumberId(e.target.value)}
-                  placeholder="Ej. 458123987123"
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                />
+            <div className="pt-2 border-t border-slate-800 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-semibold text-slate-200">Proveedor WhatsApp:</span>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="create_provider"
+                    checked={messagingProvider === "meta"}
+                    onChange={() => setMessagingProvider("meta")}
+                    className="accent-emerald-500"
+                  />
+                  <span>Meta Cloud API</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="create_provider"
+                    checked={messagingProvider === "twilio"}
+                    onChange={() => setMessagingProvider("twilio")}
+                    className="accent-sky-500"
+                  />
+                  <span>Twilio WhatsApp (Sandbox o Producción)</span>
+                </label>
               </div>
-              <div>
-                <label className="block text-slate-400 mb-1">Meta WABA ID (opcional)</label>
-                <input
-                  value={wabaId}
-                  onChange={(e) => setWabaId(e.target.value)}
-                  placeholder="WhatsApp Business Account ID"
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-400 mb-1">Meta Access Token (opcional)</label>
-                <input
-                  value={accessToken}
-                  onChange={(e) => setAccessToken(e.target.value)}
-                  placeholder="EAAG..."
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                />
-              </div>
+
+              {messagingProvider === "twilio" ? (
+                <div className="grid md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-slate-400 mb-1">Twilio Account SID</label>
+                    <input
+                      value={twilioAccountSid}
+                      onChange={(e) => setTwilioAccountSid(e.target.value)}
+                      placeholder="AC..."
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Twilio Auth Token</label>
+                    <input
+                      value={twilioAuthToken}
+                      onChange={(e) => setTwilioAuthToken(e.target.value)}
+                      placeholder="Token secreto de Twilio"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Número WhatsApp Twilio (From)</label>
+                    <input
+                      value={twilioWhatsappFrom}
+                      onChange={(e) => setTwilioWhatsappFrom(e.target.value)}
+                      placeholder="Ej. +14155238886"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="grid md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-slate-400 mb-1">Meta Phone Number ID (opcional)</label>
+                    <input
+                      value={phoneNumberId}
+                      onChange={(e) => setPhoneNumberId(e.target.value)}
+                      placeholder="Ej. 458123987123"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Meta WABA ID (opcional)</label>
+                    <input
+                      value={wabaId}
+                      onChange={(e) => setWabaId(e.target.value)}
+                      placeholder="WhatsApp Business Account ID"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Meta Access Token (opcional)</label>
+                    <input
+                      value={accessToken}
+                      onChange={(e) => setAccessToken(e.target.value)}
+                      placeholder="EAAG..."
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end gap-2">
@@ -494,7 +589,7 @@ export default function AdminDashboard({
             className="bg-slate-900 border border-amber-500/40 rounded-2xl p-5 space-y-3 text-xs"
           >
             <div className="font-semibold text-sm">
-              Módulos y API Oficial Meta · {editingBiz.name}
+              Módulos y Conexión WhatsApp · {editingBiz.name}
             </div>
             <div className="flex flex-wrap gap-4 p-3 rounded-xl bg-slate-950 border border-slate-800">
               <label className="flex items-center gap-2 cursor-pointer">
@@ -531,6 +626,31 @@ export default function AdminDashboard({
                 <span>📅 Servicios y Turnos</span>
               </label>
             </div>
+
+            <div className="flex flex-wrap items-center gap-4 p-3 rounded-xl bg-slate-950 border border-slate-800">
+              <span className="font-semibold text-slate-200">Proveedor activo:</span>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="radio"
+                  name="edit_provider"
+                  checked={(editingBiz.messaging_provider || "meta") === "meta"}
+                  onChange={() => setEditingBiz({ ...editingBiz, messaging_provider: "meta" })}
+                  className="accent-emerald-500"
+                />
+                <span>Meta Cloud API</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="radio"
+                  name="edit_provider"
+                  checked={editingBiz.messaging_provider === "twilio"}
+                  onChange={() => setEditingBiz({ ...editingBiz, messaging_provider: "twilio" })}
+                  className="accent-sky-500"
+                />
+                <span>Twilio WhatsApp (Sandbox / Producción)</span>
+              </label>
+            </div>
+
             <div className="grid md:grid-cols-2 gap-3">
               <div>
                 <label className="block text-slate-400 mb-1">Plan</label>
@@ -540,34 +660,79 @@ export default function AdminDashboard({
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
                 />
               </div>
-              <div>
-                <label className="block text-slate-400 mb-1">Phone Number ID</label>
-                <input
-                  value={editingBiz.phone_number_id || ""}
-                  onChange={(e) =>
-                    setEditingBiz({ ...editingBiz, phone_number_id: e.target.value })
-                  }
-                  placeholder="ID numérico de Meta"
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-400 mb-1">WABA ID</label>
-                <input
-                  value={editingBiz.waba_id || ""}
-                  onChange={(e) => setEditingBiz({ ...editingBiz, waba_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-400 mb-1">Permanent Access Token</label>
-                <input
-                  value={editingBiz.access_token || ""}
-                  onChange={(e) => setEditingBiz({ ...editingBiz, access_token: e.target.value })}
-                  placeholder="Token de usuario del sistema Meta"
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                />
-              </div>
+
+              {editingBiz.messaging_provider === "twilio" ? (
+                <>
+                  <div>
+                    <label className="block text-slate-400 mb-1">
+                      Número WhatsApp Twilio (Ej. +14155238886)
+                    </label>
+                    <input
+                      value={editingBiz.twilio_whatsapp_from || ""}
+                      onChange={(e) =>
+                        setEditingBiz({ ...editingBiz, twilio_whatsapp_from: e.target.value })
+                      }
+                      placeholder="+14155238886"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Twilio Account SID</label>
+                    <input
+                      value={editingBiz.twilio_account_sid || ""}
+                      onChange={(e) =>
+                        setEditingBiz({ ...editingBiz, twilio_account_sid: e.target.value })
+                      }
+                      placeholder="AC..."
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Twilio Auth Token</label>
+                    <input
+                      value={editingBiz.twilio_auth_token || ""}
+                      onChange={(e) =>
+                        setEditingBiz({ ...editingBiz, twilio_auth_token: e.target.value })
+                      }
+                      placeholder="Auth Token de Twilio"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Phone Number ID</label>
+                    <input
+                      value={editingBiz.phone_number_id || ""}
+                      onChange={(e) =>
+                        setEditingBiz({ ...editingBiz, phone_number_id: e.target.value })
+                      }
+                      placeholder="ID numérico de Meta"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">WABA ID</label>
+                    <input
+                      value={editingBiz.waba_id || ""}
+                      onChange={(e) => setEditingBiz({ ...editingBiz, waba_id: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Permanent Access Token</label>
+                    <input
+                      value={editingBiz.access_token || ""}
+                      onChange={(e) =>
+                        setEditingBiz({ ...editingBiz, access_token: e.target.value })
+                      }
+                      placeholder="Token de usuario del sistema Meta"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                </>
+              )}
             </div>
             <div className="flex justify-end gap-2">
               <button
@@ -605,7 +770,7 @@ export default function AdminDashboard({
                   <tr>
                     <th className="p-3">Negocio / Dueño</th>
                     <th className="p-3">Plan / Estado</th>
-                    <th className="p-3">Meta Cloud API</th>
+                    <th className="p-3">WhatsApp API</th>
                     <th className="p-3">Métricas</th>
                     <th className="p-3 text-right">Acciones</th>
                   </tr>
@@ -650,13 +815,22 @@ export default function AdminDashboard({
                         </div>
                       </td>
                       <td className="p-3">
-                        {b.phone_number_id && b.access_token ? (
+                        {b.messaging_provider === "twilio" ? (
+                          b.twilio_account_sid && b.twilio_auth_token && b.twilio_whatsapp_from ? (
+                            <span className="text-sky-400 flex items-center gap-1">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Twilio ({b.twilio_whatsapp_from})
+                            </span>
+                          ) : (
+                            <span className="text-amber-300">Twilio pendiente credenciales</span>
+                          )
+                        ) : b.phone_number_id && b.access_token ? (
                           <span className="text-emerald-400 flex items-center gap-1">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            Conectado ({b.phone_number_id})
+                            Meta ({b.phone_number_id})
                           </span>
                         ) : (
-                          <span className="text-amber-300">Pendiente credenciales Meta</span>
+                          <span className="text-amber-300">Pendiente credenciales</span>
                         )}
                       </td>
                       <td className="p-3 text-slate-300">

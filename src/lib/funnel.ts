@@ -9,6 +9,7 @@ import {
 import {
   OutboundUiMessage,
   WhatsAppSendConfig,
+  buildWhatsAppConfig,
   sendWhatsAppButtons,
   sendWhatsAppDocument,
   sendWhatsAppList,
@@ -21,6 +22,10 @@ export interface BusinessRow {
   slug?: string;
   phone_number_id: string | null;
   access_token: string | null;
+  messaging_provider?: "meta" | "twilio";
+  twilio_account_sid?: string | null;
+  twilio_auth_token?: string | null;
+  twilio_whatsapp_from?: string | null;
   alert_phone: string | null;
   subscription_status: "active" | "trial" | "suspended";
   expires_at: string | null;
@@ -329,11 +334,44 @@ export async function processInboundMessage(
     waMessageId: input.waMessageId,
   });
 
-  const waConfig: WhatsAppSendConfig = {
-    phoneNumberId: business.phone_number_id || "",
-    accessToken: business.access_token || "",
-    dryRun: input.dryRun,
-  };
+  const FREE_TEXT_STEPS = new Set([
+    "BUSCAR_CEDULA",
+    "CHECKOUT_CEDULA",
+    "CHECKOUT_NOMBRE",
+    "CHECKOUT_CORREO",
+    "CHECKOUT_CIUDAD",
+    "CHECKOUT_DIRECCION",
+    "TURNO_NOMBRE",
+  ]);
+  const rawSavedOptions = (session.captured_data as Record<string, unknown>)?._options;
+  const savedOptions: Array<{ id: string; title: string }> = Array.isArray(rawSavedOptions)
+    ? rawSavedOptions.filter(
+        (x): x is { id: string; title: string } =>
+          Boolean(x && typeof x === "object" && "id" in x && "title" in x)
+      )
+    : [];
+  const trimmedText = (input.textBody || "").trim();
+  if (
+    !input.interactiveId &&
+    !input.location &&
+    !session.bot_paused &&
+    !FREE_TEXT_STEPS.has(session.step) &&
+    savedOptions.length > 0
+  ) {
+    const numMatch = trimmedText.match(/^(?:opci[oó]n\s*)?(\d{1,2})\.?$/i);
+    if (numMatch) {
+      const idx = Number(numMatch[1]);
+      if (idx >= 1 && idx <= savedOptions.length) {
+        input = {
+          ...input,
+          interactiveId: savedOptions[idx - 1].id,
+          textBody: savedOptions[idx - 1].title,
+        };
+      }
+    }
+  }
+
+  const waConfig = buildWhatsAppConfig(business, input.dryRun);
 
   const lower = (input.textBody || "").trim().toLowerCase();
   const isResetKeyword = [
@@ -364,6 +402,11 @@ export async function processInboundMessage(
   const replies: OutboundUiMessage[] = [];
   const emit = async (promise: Promise<OutboundUiMessage & { waMessageId?: string }>) => {
     const out = await promise;
+    const optionItems = out.buttons?.length
+      ? out.buttons.map((b) => ({ id: b.id, title: b.title }))
+      : out.list?.rows?.length
+      ? out.list.rows.map((r) => ({ id: r.id, title: r.title }))
+      : [];
     const optionSummary = out.buttons?.length
       ? `\n[Botones: ${out.buttons.map((b) => b.title).join(" | ")}]`
       : out.list?.rows?.length
@@ -378,6 +421,12 @@ export async function processInboundMessage(
       content: `${out.text}${optionSummary}`,
       waMessageId: out.waMessageId,
     });
+    await query(
+      `UPDATE sessions
+       SET captured_data = COALESCE(captured_data, '{}'::jsonb) || jsonb_build_object('_options', $2::jsonb)
+       WHERE id = $1`,
+      [session.id, JSON.stringify(optionItems)]
+    );
     replies.push(out);
   };
 
@@ -1222,7 +1271,9 @@ async function createOrderAndSendPayment(
 ) {
   const subtotal = Number(product.price);
   const mode = business.shipping_mode || "on_delivery";
-  const finalCaptured: Record<string, string> = { ...captured };
+  const finalCaptured: Record<string, string> = Object.fromEntries(
+    Object.entries(captured).filter(([k, v]) => !k.startsWith("_") && typeof v === "string")
+  ) as Record<string, string>;
 
   // Calcular distancia con OpenStreetMap / OSRM si el negocio y el cliente tienen coordenadas
   if (
@@ -1358,11 +1409,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false) {
     await query("UPDATE products SET stock = GREATEST(stock - 1, 0) WHERE id = $1", [product.id]);
   }
 
-  const waConfig: WhatsAppSendConfig = {
-    phoneNumberId: business.phone_number_id || "",
-    accessToken: business.access_token || "",
-    dryRun,
-  };
+  const waConfig = buildWhatsAppConfig(business, dryRun);
 
   const shortId = order.id.slice(0, 8).toUpperCase();
   let deliveredMessage: OutboundUiMessage;

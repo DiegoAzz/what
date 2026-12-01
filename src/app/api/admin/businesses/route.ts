@@ -50,6 +50,12 @@ export async function POST(request: Request) {
     const phoneNumberId = body.phoneNumberId ? String(body.phoneNumberId).trim() : null;
     const wabaId = body.wabaId ? String(body.wabaId).trim() : null;
     const accessToken = body.accessToken ? String(body.accessToken).trim() : null;
+    const messagingProvider = body.messagingProvider === "twilio" ? "twilio" : "meta";
+    const twilioAccountSid = body.twilioAccountSid ? String(body.twilioAccountSid).trim() : null;
+    const twilioAuthToken = body.twilioAuthToken ? String(body.twilioAuthToken).trim() : null;
+    const twilioWhatsappFrom = body.twilioWhatsappFrom
+      ? String(body.twilioWhatsappFrom).trim()
+      : null;
     const expiresDays = Number(body.expiresDays || 30);
     const currency = isValidCurrency(String(body.currency || "")) ? String(body.currency) : "COP";
     const defaultShipping = currency === "COP" ? 5000 : 4;
@@ -89,9 +95,10 @@ export async function POST(request: Request) {
     const bizRes = await query<{ id: string }>(
       `INSERT INTO businesses (
         owner_id, name, slug, phone_number_id, waba_id, access_token,
+        messaging_provider, twilio_account_sid, twilio_auth_token, twilio_whatsapp_from,
         plan_name, subscription_status, expires_at, welcome_message, currency, shipping_cost,
         enable_digital, enable_physical, enable_appointments
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
       RETURNING id`,
       [
         ownerId,
@@ -100,6 +107,10 @@ export async function POST(request: Request) {
         phoneNumberId,
         wabaId,
         accessToken,
+        messagingProvider,
+        twilioAccountSid,
+        twilioAuthToken,
+        twilioWhatsappFrom,
         planName,
         subscriptionStatus,
         expiresAt,
@@ -174,6 +185,11 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ ok: true });
     }
 
+    const nextProvider =
+      body.messagingProvider === "twilio" || body.messagingProvider === "meta"
+        ? body.messagingProvider
+        : null;
+
     await query(
       `UPDATE businesses
        SET subscription_status = COALESCE($2, subscription_status),
@@ -184,7 +200,11 @@ export async function PATCH(request: Request) {
            expires_at = COALESCE($7, expires_at),
            enable_digital = COALESCE($8, enable_digital),
            enable_physical = COALESCE($9, enable_physical),
-           enable_appointments = COALESCE($10, enable_appointments)
+           enable_appointments = COALESCE($10, enable_appointments),
+           messaging_provider = COALESCE($11, messaging_provider),
+           twilio_account_sid = COALESCE($12, twilio_account_sid),
+           twilio_auth_token = COALESCE($13, twilio_auth_token),
+           twilio_whatsapp_from = COALESCE($14, twilio_whatsapp_from)
        WHERE id = $1`,
       [
         id,
@@ -197,6 +217,12 @@ export async function PATCH(request: Request) {
         body.enableDigital !== undefined ? Boolean(body.enableDigital) : null,
         body.enablePhysical !== undefined ? Boolean(body.enablePhysical) : null,
         body.enableAppointments !== undefined ? Boolean(body.enableAppointments) : null,
+        nextProvider,
+        body.twilioAccountSid !== undefined ? (String(body.twilioAccountSid).trim() || null) : null,
+        body.twilioAuthToken !== undefined ? (String(body.twilioAuthToken).trim() || null) : null,
+        body.twilioWhatsappFrom !== undefined
+          ? (String(body.twilioWhatsappFrom).trim() || null)
+          : null,
       ]
     );
 

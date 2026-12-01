@@ -34,6 +34,9 @@ interface BusinessData {
   slug: string;
   phone_number_id: string | null;
   has_access_token: boolean;
+  messaging_provider?: "meta" | "twilio";
+  twilio_whatsapp_from?: string | null;
+  has_twilio_credentials?: boolean;
   alert_phone: string | null;
   subscription_status: string;
   welcome_message: string;
@@ -751,9 +754,13 @@ export default function ClientDashboard({
               </span>
             </div>
             <div className="text-xs text-slate-400">
-              {biz.phone_number_id && biz.has_access_token
+              {biz.messaging_provider === "twilio"
+                ? biz.has_twilio_credentials
+                  ? `Twilio WhatsApp conectado (${biz.twilio_whatsapp_from})`
+                  : "Modo prueba local (faltan credenciales Twilio)"
+                : biz.phone_number_id && biz.has_access_token
                 ? `WhatsApp Cloud API conectado (${biz.phone_number_id})`
-                : "Modo prueba local (sin credenciales Meta cargadas aún)"}
+                : "Modo prueba local (sin credenciales WhatsApp cargadas aún)"}
             </div>
           </div>
 

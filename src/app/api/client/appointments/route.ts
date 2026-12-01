@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { getBogotaNow } from "@/lib/geo";
 import { requireClientBusiness } from "@/lib/tenant";
-import { sendWhatsAppText } from "@/lib/whatsapp";
+import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -24,21 +24,20 @@ export async function GET(request: Request) {
 }
 
 async function notifyAppointmentWhatsApp(
-  business: { id: string; phone_number_id: string | null; access_token: string | null },
+  business: {
+    id: string;
+    messaging_provider?: string | null;
+    phone_number_id: string | null;
+    access_token: string | null;
+    twilio_account_sid?: string | null;
+    twilio_auth_token?: string | null;
+    twilio_whatsapp_from?: string | null;
+  },
   sessionId: string,
   phone: string,
   text: string
 ) {
-  const dryRun = !business.phone_number_id || !business.access_token;
-  const sent = await sendWhatsAppText(
-    {
-      phoneNumberId: business.phone_number_id || "",
-      accessToken: business.access_token || "",
-      dryRun,
-    },
-    phone,
-    text
-  );
+  const sent = await sendWhatsAppText(buildWhatsAppConfig(business), phone, text);
   await query(
     `INSERT INTO messages (business_id, session_id, direction, sender, msg_type, content, wa_message_id)
      VALUES ($1, $2, 'outbound', 'bot', 'text', $3, $4)`,

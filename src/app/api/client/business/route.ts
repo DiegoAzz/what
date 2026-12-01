@@ -16,6 +16,13 @@ export async function GET(request: Request) {
       slug: business.slug,
       phone_number_id: business.phone_number_id,
       has_access_token: Boolean(business.access_token),
+      messaging_provider: business.messaging_provider || "meta",
+      twilio_whatsapp_from: business.twilio_whatsapp_from || null,
+      has_twilio_credentials: Boolean(
+        business.twilio_account_sid &&
+          business.twilio_auth_token &&
+          business.twilio_whatsapp_from
+      ),
       alert_phone: business.alert_phone,
       subscription_status: business.subscription_status,
       expires_at: business.expires_at,
