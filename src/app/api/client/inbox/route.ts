@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { query, withTransaction } from "@/lib/db";
 import { requireClientBusiness } from "@/lib/tenant";
 import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
 
@@ -77,4 +77,69 @@ export async function POST(request: Request) {
   ]);
 
   return NextResponse.json({ ok: true });
+}
+
+export async function DELETE(request: Request) {
+  const body = await request.json();
+  const ctx = await requireClientBusiness(body.businessId);
+  if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
+
+  const scope = String(body.scope || "");
+
+  if (scope === "message") {
+    const messageId = String(body.messageId || "");
+    if (!messageId) return NextResponse.json({ error: "Falta messageId" }, { status: 400 });
+    await query("DELETE FROM messages WHERE id = $1 AND business_id = $2", [
+      messageId,
+      ctx.business.id,
+    ]);
+    return NextResponse.json({ ok: true });
+  }
+
+  if (scope === "chat") {
+    const sessionId = String(body.sessionId || "");
+    if (!sessionId) return NextResponse.json({ error: "Falta sessionId" }, { status: 400 });
+    await withTransaction(async (client) => {
+      await client.query("DELETE FROM messages WHERE session_id = $1 AND business_id = $2", [
+        sessionId,
+        ctx.business.id,
+      ]);
+      await client.query(
+        `UPDATE sessions
+         SET step = 'INICIO',
+             selected_product_id = NULL,
+             captured_data = '{}'::jsonb,
+             bot_paused = FALSE,
+             last_interaction = NOW()
+         WHERE id = $1 AND business_id = $2`,
+        [sessionId, ctx.business.id]
+      );
+    });
+    return NextResponse.json({ ok: true });
+  }
+
+  if (scope === "all") {
+    await withTransaction(async (client) => {
+      await client.query("DELETE FROM messages WHERE business_id = $1", [ctx.business.id]);
+      await client.query(
+        `DELETE FROM sessions s
+         WHERE s.business_id = $1
+           AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.session_id = s.id)
+           AND NOT EXISTS (SELECT 1 FROM appointments a WHERE a.session_id = s.id)`,
+        [ctx.business.id]
+      );
+      await client.query(
+        `UPDATE sessions
+         SET step = 'INICIO',
+             selected_product_id = NULL,
+             captured_data = '{}'::jsonb,
+             bot_paused = FALSE
+         WHERE business_id = $1`,
+        [ctx.business.id]
+      );
+    });
+    return NextResponse.json({ ok: true });
+  }
+
+  return NextResponse.json({ error: "Alcance inválido" }, { status: 400 });
 }
