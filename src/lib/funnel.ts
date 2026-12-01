@@ -11,6 +11,7 @@ import {
   getEffectiveShopStatus,
   getNextWorkDaysForBusiness,
   getQueueForDate,
+  parseClosedDates,
 } from "./appointments";
 import {
   OutboundUiMessage,
@@ -756,9 +757,27 @@ export async function processInboundMessage(
     if (days.length === 0) {
       const startH = business.work_start_hour ?? 9;
       const endH = business.work_end_hour ?? 18;
-      const closedText = business.same_day_only
-        ? `⏰ Hoy no tenemos turnos disponibles en este momento (horario de atención: *${startH}:00 a ${endH}:00*). Solo se habilitan turnos dentro del mismo día.`
-        : "No hay días de atención abiertos en este momento.";
+      const { dateStr: todayBogota, dow } = getBogotaNow();
+      const allowed = new Set(
+        (business.work_days || "1,2,3,4,5,6")
+          .split(",")
+          .map((s) => Number(s.trim()))
+          .filter((n) => !Number.isNaN(n))
+      );
+      const closedSet = parseClosedDates(business.closed_dates);
+
+      let closedText = "No hay días de atención abiertos en este momento.";
+      if (business.same_day_only) {
+        if (business.shop_status === "closed") {
+          closedText = `🔴 El punto está marcado como *Cerrado hoy* (${todayBogota}). Vuelve cuando estemos abiertos.`;
+        } else if (closedSet.has(todayBogota)) {
+          closedText = `🔴 Hoy (*${todayBogota}*) está configurado como día cerrado / no laborable.`;
+        } else if (!allowed.has(dow)) {
+          closedText = `📅 Hoy no corresponde a un día laboral configurado para atención.`;
+        } else {
+          closedText = `⏰ Hoy ya cerró el horario para tomar turnos (atención: *${startH}:00 a ${endH}:00*). Solo se habilitan turnos dentro del mismo día.`;
+        }
+      }
       await emit(
         sendWhatsAppButtons(waConfig, input.fromPhone, closedText, [
           { id: "VER_FILA_TURNOS", title: "📊 Turno actual" },

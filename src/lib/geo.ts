@@ -4,23 +4,13 @@ export interface GeoPoint {
   displayName?: string;
 }
 
-export function getBogotaNow(): { dateStr: string; minutesNow: number } {
-  const now = new Date();
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Bogota",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(now);
-
-  const map: Record<string, string> = {};
-  for (const p of parts) map[p.type] = p.value;
-  const dateStr = `${map.year}-${map.month}-${map.day}`;
-  const minutesNow = Number(map.hour || 0) * 60 + Number(map.minute || 0);
-  return { dateStr, minutesNow };
+export function getBogotaNow(): { dateStr: string; minutesNow: number; dow: number } {
+  // Colombia (America/Bogota) siempre es UTC-5 sin horario de verano
+  const bogota = new Date(Date.now() - 5 * 60 * 60 * 1000);
+  const dateStr = bogota.toISOString().slice(0, 10);
+  const minutesNow = bogota.getUTCHours() * 60 + bogota.getUTCMinutes();
+  const dow = bogota.getUTCDay();
+  return { dateStr, minutesNow, dow };
 }
 
 const OSM_HEADERS = {
