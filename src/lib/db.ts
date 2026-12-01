@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS businesses (
   plan_name TEXT NOT NULL DEFAULT 'Emprendedor',
   subscription_status TEXT NOT NULL DEFAULT 'trial' CHECK (subscription_status IN ('active', 'trial', 'suspended')),
   expires_at TIMESTAMPTZ,
-  welcome_message TEXT NOT NULL DEFAULT '¡Hola! 👋 Bienvenido a nuestro catálogo. Elige qué tipo de producto te interesa:',
+  welcome_message TEXT NOT NULL DEFAULT '¡Hola! 👋 Bienvenido. ¿En qué podemos ayudarte hoy?',
   faq_text TEXT NOT NULL DEFAULT '✅ Pago seguro.\n⚡ Productos digitales se entregan al instante por este WhatsApp.\n📦 Productos físicos se despachan en 24h hábiles.',
   human_handoff_text TEXT NOT NULL DEFAULT 'Perfecto, pausé el bot automático. Un asesor te responderá en unos minutos. (Escribe *menu* cuando quieras volver al bot).',
   currency TEXT NOT NULL DEFAULT 'COP',
@@ -87,6 +87,13 @@ ALTER TABLE businesses ADD COLUMN IF NOT EXISTS work_start_hour INTEGER NOT NULL
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS work_end_hour INTEGER NOT NULL DEFAULT 18;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS slot_interval_minutes INTEGER NOT NULL DEFAULT 60;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS work_days TEXT NOT NULL DEFAULT '1,2,3,4,5,6';
+
+UPDATE businesses
+SET welcome_message = '¡Hola! 👋 Bienvenido a *' || name || '*. ¿En qué podemos ayudarte hoy?'
+WHERE enable_digital = FALSE
+  AND enable_physical = FALSE
+  AND enable_appointments = TRUE
+  AND welcome_message ILIKE '%tipo de producto te interesa%';
 
 CREATE TABLE IF NOT EXISTS products (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

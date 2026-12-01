@@ -364,13 +364,18 @@ export async function processInboundMessage(
   const replies: OutboundUiMessage[] = [];
   const emit = async (promise: Promise<OutboundUiMessage & { waMessageId?: string }>) => {
     const out = await promise;
+    const optionSummary = out.buttons?.length
+      ? `\n[Botones: ${out.buttons.map((b) => b.title).join(" | ")}]`
+      : out.list?.rows?.length
+      ? `\n[${out.list.buttonLabel}: ${out.list.rows.map((r) => r.title).join(" | ")}]`
+      : "";
     await saveMessage({
       businessId: business.id,
       sessionId: session.id,
       direction: "outbound",
       sender: "bot",
       msgType: out.msgType,
-      content: out.text,
+      content: `${out.text}${optionSummary}`,
       waMessageId: out.waMessageId,
     });
     replies.push(out);
@@ -404,7 +409,7 @@ export async function processInboundMessage(
     const hasServices = allowAppointments && (serviceCountRes.rows[0]?.cnt || 0) > 0;
 
     let initialButtons: Array<{ id: string; title: string }>;
-    if (hasServices && !hasDigital && !hasFisico) {
+    if ((hasServices || (!hasDigital && !hasFisico && allowAppointments)) && !hasDigital && !hasFisico) {
       initialButtons = [
         { id: "CAT_SERVICIOS", title: "📅 Agendar Turno" },
         { id: "VER_FILA_TURNOS", title: "📊 Turno actual" },
@@ -448,25 +453,18 @@ export async function processInboundMessage(
       ];
     }
 
-    await emit(sendWhatsAppButtons(waConfig, input.fromPhone, business.welcome_message, initialButtons));
+    let welcomeText = business.welcome_message;
+    if (
+      !allowDigital &&
+      !allowPhysical &&
+      allowAppointments &&
+      /tipo de producto te interesa/i.test(welcomeText)
+    ) {
+      welcomeText = `¡Hola! 👋 Bienvenido a *${business.name}*. ¿En qué podemos ayudarte hoy? Elige una opción:`;
+    }
+
+    await emit(sendWhatsAppButtons(waConfig, input.fromPhone, welcomeText, initialButtons));
   };
-
-  // 1. Primer mensaje de un cliente nuevo, saludo natural, o botón de volver al inicio
-  if (isFirstMessage || isResetKeyword || input.interactiveId === "VOLVER_INICIO" || (session.step === "INICIO" && !input.interactiveId)) {
-    await sendWelcome();
-    return { session, replies };
-  }
-
-  if (input.interactiveId === "CAT_ALL_PRODS") {
-    await emit(
-      sendWhatsAppButtons(waConfig, input.fromPhone, "¿Qué tipo de productos quieres ver?", [
-        { id: "CAT_DIGITAL", title: "💻 Digitales" },
-        { id: "CAT_FISICO", title: "📦 Físicos" },
-        { id: "VOLVER_INICIO", title: "⬅️ Menú" },
-      ])
-    );
-    return { session, replies };
-  }
 
   const isQueueKeyword = [
     "turno actual",
@@ -480,7 +478,13 @@ export async function processInboundMessage(
     "turnos",
   ].some((kw) => lower.includes(kw));
 
-  // Consultar estado en vivo de la fila de turnos
+  const wantsAppointmentByText =
+    !input.interactiveId &&
+    business.enable_appointments &&
+    !isQueueKeyword &&
+    ["agendar", "turno", "cita", "reservar", "servicio"].some((kw) => lower.includes(kw));
+
+  // Consultar estado en vivo de la fila de turnos (incluso desde paso INICIO)
   if (
     (input.interactiveId === "VER_FILA_TURNOS" || (!input.interactiveId && isQueueKeyword)) &&
     business.enable_appointments !== false
@@ -534,8 +538,31 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
+  // 1. Primer mensaje de un cliente nuevo, saludo natural, o botón de volver al inicio
+  if (
+    !wantsAppointmentByText &&
+    (isFirstMessage ||
+      isResetKeyword ||
+      input.interactiveId === "VOLVER_INICIO" ||
+      (session.step === "INICIO" && !input.interactiveId))
+  ) {
+    await sendWelcome();
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "CAT_ALL_PRODS") {
+    await emit(
+      sendWhatsAppButtons(waConfig, input.fromPhone, "¿Qué tipo de productos quieres ver?", [
+        { id: "CAT_DIGITAL", title: "💻 Digitales" },
+        { id: "CAT_FISICO", title: "📦 Físicos" },
+        { id: "VOLVER_INICIO", title: "⬅️ Menú" },
+      ])
+    );
+    return { session, replies };
+  }
+
   // ---- FLUJO DE SERVICIOS Y TURNOS ----
-  if (input.interactiveId === "CAT_SERVICIOS") {
+  if (input.interactiveId === "CAT_SERVICIOS" || wantsAppointmentByText) {
     if (business.enable_appointments === false) {
       await sendWelcome();
       return { session, replies };

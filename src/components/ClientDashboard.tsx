@@ -314,6 +314,26 @@ export default function ClientDashboard({
     };
   }, [tab, qSuffix, selectedSessionId]);
 
+  useEffect(() => {
+    if (tab !== "services" && tab !== "orders") return;
+    let cancelled = false;
+    const refreshLive = () => {
+      const endpoint = tab === "services" ? "/api/client/appointments" : "/api/client/orders";
+      fetch(`${endpoint}${qSuffix}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (cancelled || !data) return;
+          if (tab === "services") setAppointments(data.appointments || []);
+          else setOrders(data.orders || []);
+        });
+    };
+    const timer = setInterval(refreshLive, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [tab, qSuffix]);
+
   async function handleLogout() {
     await fetch("/api/auth/session", { method: "POST" });
     router.push("/");
@@ -630,6 +650,15 @@ export default function ClientDashboard({
     });
     const data = await res.json();
     const replies: SimReply[] = data.replies || [];
+    const fallbackNotice: SimMsg[] =
+      replies.length === 0 && data.ignoredReason
+        ? [
+            {
+              from: "bot",
+              text: `⏸️ ${data.ignoredReason}. Reactívalo en "Inbox en Vivo" o escribe "hola" / "menu".`,
+            },
+          ]
+        : [];
     updateSimThread(targetPhone, (prev) => ({
       messages: [
         ...prev.messages,
@@ -642,6 +671,7 @@ export default function ClientDashboard({
           buttons: r.buttons,
           list: r.list,
         })),
+        ...fallbackNotice,
       ],
       step: data.currentStep || prev.step,
       pendingOrderId: data.pendingOrderId || null,

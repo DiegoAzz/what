@@ -151,6 +151,15 @@ export default function PublicDemoChatPage() {
       }
       const replies: SimReply[] = data.replies || [];
       if (data.currentStep) setStep(data.currentStep);
+      const notice: ChatMsg[] =
+        replies.length === 0 && data.ignoredReason
+          ? [
+              {
+                from: "bot",
+                text: `⏸️ ${data.ignoredReason}. Un asesor responderá pronto o escribe "hola" / "menu" para reiniciar al bot.`,
+              },
+            ]
+          : [];
       setMessages((prev) => [
         ...prev,
         ...replies.map((r) => ({
@@ -162,6 +171,7 @@ export default function PublicDemoChatPage() {
           buttons: r.buttons,
           list: r.list,
         })),
+        ...notice,
       ]);
     } finally {
       setSending(false);
