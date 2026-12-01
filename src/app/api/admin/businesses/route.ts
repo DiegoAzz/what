@@ -24,6 +24,8 @@ export async function GET() {
             u.name AS owner_name,
             (SELECT COUNT(*)::int FROM products p WHERE p.business_id = b.id) AS products_count,
             (SELECT COUNT(*)::int FROM orders o WHERE o.business_id = b.id) AS orders_count,
+            (SELECT COUNT(*)::int FROM services s WHERE s.business_id = b.id) AS services_count,
+            (SELECT COUNT(*)::int FROM appointments a WHERE a.business_id = b.id) AS appointments_count,
             (SELECT COUNT(*)::int FROM messages m WHERE m.business_id = b.id AND m.direction = 'outbound') AS outbound_messages_count
      FROM businesses b
      JOIN users u ON u.id = b.owner_id

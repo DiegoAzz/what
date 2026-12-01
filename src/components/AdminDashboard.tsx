@@ -36,6 +36,8 @@ interface BusinessItem {
   enable_appointments: boolean;
   products_count: number;
   orders_count: number;
+  services_count?: number;
+  appointments_count?: number;
   outbound_messages_count: number;
 }
 
@@ -834,10 +836,17 @@ export default function AdminDashboard({
                         )}
                       </td>
                       <td className="p-3 text-slate-300">
-                        <div>{b.products_count} productos</div>
-                        <div className="text-slate-400">
-                          {b.orders_count} pedidos · {b.outbound_messages_count} msgs
-                        </div>
+                        {(b.enable_physical || b.enable_digital || b.products_count > 0) && (
+                          <div>
+                            {b.products_count} productos · {b.orders_count} pedidos
+                          </div>
+                        )}
+                        {(b.enable_appointments || (b.services_count || 0) > 0) && (
+                          <div className="text-purple-300">
+                            {b.services_count || 0} servicios · {b.appointments_count || 0} turnos
+                          </div>
+                        )}
+                        <div className="text-slate-400">{b.outbound_messages_count} msgs</div>
                       </td>
                       <td className="p-3 text-right space-x-2 whitespace-nowrap">
                         <button
