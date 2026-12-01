@@ -412,13 +412,14 @@ export async function processInboundMessage(
       : out.list?.rows?.length
       ? `\n[${out.list.buttonLabel}: ${out.list.rows.map((r) => r.title).join(" | ")}]`
       : "";
+    const errorNote = out.sendError ? `\n⚠️ [Error envío WhatsApp: ${out.sendError}]` : "";
     await saveMessage({
       businessId: business.id,
       sessionId: session.id,
       direction: "outbound",
       sender: "bot",
       msgType: out.msgType,
-      content: `${out.text}${optionSummary}`,
+      content: `${out.text}${optionSummary}${errorNote}`,
       waMessageId: out.waMessageId,
     });
     await query(

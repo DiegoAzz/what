@@ -37,6 +37,7 @@ export interface OutboundUiMessage {
   };
   documentUrl?: string;
   documentFilename?: string;
+  sendError?: string;
   metaPayload: Record<string, unknown>;
 }
 
@@ -202,7 +203,7 @@ export async function sendWhatsAppText(
     config.provider === "twilio"
       ? await postToTwilio(config, to, { body })
       : await postToMeta(config, metaPayload);
-  return { msgType: "text", text: body, metaPayload, waMessageId: res.waMessageId };
+  return { msgType: "text", text: body, metaPayload, waMessageId: res.waMessageId, sendError: res.error };
 }
 
 export async function sendWhatsAppButtons(
@@ -251,6 +252,7 @@ export async function sendWhatsAppButtons(
     buttons: sliced,
     metaPayload,
     waMessageId: res.waMessageId,
+    sendError: res.error,
   };
 }
 
@@ -301,6 +303,7 @@ export async function sendWhatsAppList(
     list: { buttonLabel, sectionTitle, rows: sliced },
     metaPayload,
     waMessageId: res.waMessageId,
+    sendError: res.error,
   };
 }
 
