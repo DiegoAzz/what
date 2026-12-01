@@ -139,6 +139,16 @@ export default function AdminDashboard({
     loadBusinesses();
   }
 
+  async function renew30Days(biz: BusinessItem) {
+    await fetch("/api/admin/businesses", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: biz.id, extendDays: 30 }),
+    });
+    notify(`Suscripción de ${biz.name} renovada +30 días`);
+    loadBusinesses();
+  }
+
   async function saveMetaEdit(e: React.FormEvent) {
     e.preventDefault();
     if (!editingBiz) return;
@@ -462,17 +472,24 @@ export default function AdminDashboard({
                       </td>
                       <td className="p-3">
                         <div>{b.plan_name}</div>
-                        <span
-                          className={`inline-block mt-1 px-2 py-0.5 rounded-full font-medium ${
-                            b.subscription_status === "active"
-                              ? "bg-emerald-500/15 text-emerald-400"
-                              : b.subscription_status === "trial"
-                              ? "bg-amber-500/15 text-amber-300"
-                              : "bg-red-500/15 text-red-400"
-                          }`}
-                        >
-                          {b.subscription_status}
-                        </span>
+                        <div className="flex items-center gap-2 mt-1">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-full font-medium ${
+                              b.subscription_status === "active"
+                                ? "bg-emerald-500/15 text-emerald-400"
+                                : b.subscription_status === "trial"
+                                ? "bg-amber-500/15 text-amber-300"
+                                : "bg-red-500/15 text-red-400"
+                            }`}
+                          >
+                            {b.subscription_status}
+                          </span>
+                          {b.expires_at && (
+                            <span className="text-slate-400">
+                              vence {new Date(b.expires_at).toLocaleDateString()}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="p-3">
                         {b.phone_number_id && b.access_token ? (
@@ -491,6 +508,13 @@ export default function AdminDashboard({
                         </div>
                       </td>
                       <td className="p-3 text-right space-x-2 whitespace-nowrap">
+                        <button
+                          onClick={() => renew30Days(b)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/15 cursor-pointer"
+                          title="Renovar 30 días"
+                        >
+                          +30d
+                        </button>
                         <button
                           onClick={() => setEditingBiz(b)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 cursor-pointer"

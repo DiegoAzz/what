@@ -121,6 +121,18 @@ export async function PATCH(request: Request) {
     const id = String(body.id || "");
     if (!id) return NextResponse.json({ error: "Falta id" }, { status: 400 });
 
+    if (body.extendDays) {
+      const days = Math.max(1, Number(body.extendDays));
+      await query(
+        `UPDATE businesses
+         SET subscription_status = 'active',
+             expires_at = GREATEST(COALESCE(expires_at, NOW()), NOW()) + ($2 || ' days')::interval
+         WHERE id = $1`,
+        [id, String(days)]
+      );
+      return NextResponse.json({ ok: true });
+    }
+
     await query(
       `UPDATE businesses
        SET subscription_status = COALESCE($2, subscription_status),

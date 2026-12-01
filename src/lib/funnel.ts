@@ -151,6 +151,12 @@ export async function processInboundMessage(
   );
   const session = upsertRes.rows[0];
 
+  const prevCountRes = await query<{ cnt: number }>(
+    "SELECT COUNT(*)::int AS cnt FROM messages WHERE session_id = $1",
+    [session.id]
+  );
+  const isFirstMessage = (prevCountRes.rows[0]?.cnt || 0) === 0;
+
   const userDisplayText = input.interactiveId
     ? `[Opción] ${input.textBody || input.interactiveId}`
     : (input.textBody || "").trim();
@@ -172,9 +178,27 @@ export async function processInboundMessage(
   };
 
   const lower = (input.textBody || "").trim().toLowerCase();
-  const isResetKeyword = ["hola", "menu", "menú", "inicio", "reiniciar", "start"].includes(lower);
+  const isResetKeyword = [
+    "hola",
+    "ola",
+    "buenas",
+    "buenos dias",
+    "buenos días",
+    "buenas tardes",
+    "buenas noches",
+    "menu",
+    "menú",
+    "inicio",
+    "reiniciar",
+    "start",
+    "info",
+    "carta",
+    "catalogo",
+    "catálogo",
+    "precios",
+  ].includes(lower);
 
-  // Si está en modo humano y no pidió menú, no responde el bot
+  // Si está en modo humano y no pidió menú/reinicio, no responde el bot
   if (session.bot_paused && !isResetKeyword) {
     return { session, replies: [], ignoredReason: "Bot pausado (atención humana)" };
   }
@@ -234,8 +258,8 @@ export async function processInboundMessage(
     await emit(sendWhatsAppButtons(waConfig, input.fromPhone, business.welcome_message, initialButtons));
   };
 
-  // 1. Comandos globales o botones de navegación
-  if (isResetKeyword || input.interactiveId === "VOLVER_INICIO") {
+  // 1. Primer mensaje de un cliente nuevo, saludo natural, o botón de volver al inicio
+  if (isFirstMessage || isResetKeyword || input.interactiveId === "VOLVER_INICIO" || (session.step === "INICIO" && !input.interactiveId)) {
     await sendWelcome();
     return { session, replies };
   }

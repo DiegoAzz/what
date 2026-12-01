@@ -114,6 +114,8 @@ export default function ClientDashboard({
   >([]);
   const [simInput, setSimInput] = useState("");
   const [simDrawer, setSimDrawer] = useState<SimReply["list"] | null>(null);
+  const [simStep, setSimStep] = useState<string>("INICIO");
+  const [pendingSimOrderId, setPendingSimOrderId] = useState<string | null>(null);
 
   const qSuffix = businessId ? `?businessId=${encodeURIComponent(businessId)}` : "";
 
@@ -319,7 +321,12 @@ export default function ClientDashboard({
     }
   }
 
-  async function sendSim(payload: { textBody?: string; interactiveId?: string; label?: string }) {
+  async function sendSim(payload: {
+    textBody?: string;
+    interactiveId?: string;
+    label?: string;
+    resetSession?: boolean;
+  }) {
     const userLabel = payload.label || payload.textBody || payload.interactiveId || "";
     if (userLabel) {
       setSimMessages((prev) => [...prev, { from: "user", text: userLabel }]);
@@ -332,15 +339,41 @@ export default function ClientDashboard({
         fromPhone: "573009998877",
         textBody: payload.textBody,
         interactiveId: payload.interactiveId,
+        resetSession: Boolean(payload.resetSession),
       }),
     });
     const data = await res.json();
     const replies: SimReply[] = data.replies || [];
+    if (data.currentStep) setSimStep(data.currentStep);
+    setPendingSimOrderId(data.pendingOrderId || null);
     setSimMessages((prev) => [
       ...prev,
       ...replies.map((r) => ({ from: "bot" as const, text: r.text, buttons: r.buttons, list: r.list })),
     ]);
     loadOrders();
+  }
+
+  async function simulateSimPayment() {
+    if (!pendingSimOrderId) return;
+    const res = await fetch("/api/client/orders", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ businessId, orderId: pendingSimOrderId, status: "paid" }),
+    });
+    if (res.ok) {
+      setSimMessages((prev) => [
+        ...prev,
+        {
+          from: "bot",
+          text: "✅ [Webhook de Pago Confirmado] Pedido pagado. Se actualizó el stock / entregó el producto y quedó registrado en Pedidos.",
+        },
+      ]);
+      setSimStep("ENTREGADO");
+      setPendingSimOrderId(null);
+      notify("Pago simulado y pedido confirmado");
+      loadOrders();
+      loadProducts();
+    }
   }
 
   if (!biz) {
@@ -849,27 +882,70 @@ export default function ClientDashboard({
         {/* TAB 5: LIVE SIMULATOR CONNECTED TO POSTGRES */}
         {tab === "sim" && (
           <div className="grid md:grid-cols-2 gap-4 items-start">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3 text-xs">
-              <h2 className="text-sm font-semibold">Simulador en vivo con tu base de datos</h2>
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4 text-xs">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">Demo en vivo para mostrar al cliente</h2>
+                <span className="px-2 py-0.5 rounded bg-slate-800 font-mono text-emerald-400">
+                  Paso: {simStep}
+                </span>
+              </div>
               <p className="text-slate-400">
-                Todo lo que pruebes aquí ejecuta el motor real del embudo contra tus productos en PostgreSQL y crea sesiones y pedidos reales en tu Inbox.
+                Ejecuta el motor real contra tus productos en PostgreSQL y guarda la conversación en <strong>Inbox en Vivo</strong> y las compras en <strong>Pedidos</strong>.
               </p>
-              <button
-                onClick={() => {
-                  setSimMessages([]);
-                  sendSim({ textBody: "hola" });
-                }}
-                className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
-              >
-                Iniciar / Reiniciar chat con &ldquo;Hola&rdquo;
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => {
+                    setSimMessages([]);
+                    sendSim({ textBody: "Buenas", resetSession: true });
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                >
+                  ▶ Iniciar Demo como cliente nuevo
+                </button>
+                <button
+                  onClick={() => {
+                    setSimMessages([]);
+                    sendSim({ textBody: "hola" });
+                  }}
+                  className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 cursor-pointer"
+                >
+                  Reiniciar (&ldquo;Hola&rdquo;)
+                </button>
+              </div>
+
+              {pendingSimOrderId && (
+                <div className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-2">
+                  <div className="font-semibold text-emerald-300">
+                    Pedido pendiente generado en la demo
+                  </div>
+                  <button
+                    onClick={simulateSimPayment}
+                    className="w-full py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                  >
+                    ⚡ Simular Pago Aprobado (Webhook)
+                  </button>
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-800 space-y-1.5 text-slate-300">
+                <div className="font-semibold text-white">Guion rápido de 3 min para vender:</div>
+                <div>1. Pulsa <strong>Iniciar Demo</strong> y deja que el cliente toque el menú y haga un pedido.</div>
+                <div>2. Muéstrale la orden creada al instante en la pestaña <strong>Pedidos</strong>.</div>
+                <div>3. Entra a <strong>Inbox en Vivo</strong> para enseñarle cómo pausa el bot y responde él.</div>
+              </div>
             </div>
 
             <div className="relative bg-slate-900 border-2 border-slate-800 rounded-3xl h-[540px] flex flex-col overflow-hidden">
-              <div className="p-3 bg-slate-950 border-b border-slate-800 text-xs font-semibold">
-                {biz.name} · Prueba de Embudo
+              <div className="p-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between text-xs">
+                <span className="font-semibold">{biz.name} · Prueba de Embudo</span>
+                <span className="text-emerald-400">En línea</span>
               </div>
               <div className="flex-1 p-3 space-y-2.5 overflow-y-auto">
+                {simMessages.length === 0 && (
+                  <div className="text-center text-xs text-slate-500 mt-10">
+                    Pulsa <strong>▶ Iniciar Demo como cliente nuevo</strong> o escribe cualquier saludo abajo.
+                  </div>
+                )}
                 {simMessages.map((m, idx) => (
                   <div key={idx} className={`flex ${m.from === "user" ? "justify-end" : "justify-start"}`}>
                     <div
@@ -907,6 +983,32 @@ export default function ClientDashboard({
                   </div>
                 ))}
               </div>
+
+              {({
+                CHECKOUT_NOMBRE: "Carlos Demo",
+                CHECKOUT_CORREO: "carlos@demo.com",
+                CHECKOUT_CIUDAD: "Bogotá",
+                CHECKOUT_DIRECCION: "Calle 45 #12-30",
+              } as Record<string, string>)[simStep] && (
+                <div className="px-3 py-1.5 bg-slate-950 border-t border-slate-800 flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Dato solicitado: {simStep.replace("CHECKOUT_", "")}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sample = ({
+                        CHECKOUT_NOMBRE: "Carlos Demo",
+                        CHECKOUT_CORREO: "carlos@demo.com",
+                        CHECKOUT_CIUDAD: "Bogotá",
+                        CHECKOUT_DIRECCION: "Calle 45 #12-30",
+                      } as Record<string, string>)[simStep];
+                      if (sample) sendSim({ textBody: sample });
+                    }}
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-400 cursor-pointer"
+                  >
+                    Autocompletar ejemplo
+                  </button>
+                </div>
+              )}
 
               <form
                 onSubmit={(e) => {
