@@ -7,6 +7,12 @@ import {
   getBogotaNow,
 } from "./geo";
 import {
+  getAvailableTimeSlots,
+  getEffectiveShopStatus,
+  getNextWorkDaysForBusiness,
+  getQueueForDate,
+} from "./appointments";
+import {
   OutboundUiMessage,
   WhatsAppSendConfig,
   buildWhatsAppConfig,
@@ -46,6 +52,12 @@ export interface BusinessRow {
   work_end_hour?: number;
   slot_interval_minutes?: number;
   work_days?: string;
+  appointment_mode?: "queue" | "slots";
+  shop_status?: "open" | "lunch" | "paused" | "closed";
+  lunch_enabled?: boolean;
+  lunch_start?: string | null;
+  lunch_end?: string | null;
+  closed_dates?: string | null;
   enable_digital?: boolean;
   enable_physical?: boolean;
   enable_appointments?: boolean;
@@ -127,63 +139,6 @@ function parseShippingZones(raw?: string | null): ShippingZone[] {
       return { label, cost };
     })
     .filter((z): z is ShippingZone => z !== null);
-}
-
-function getNextWorkDays(workDaysStr?: string, count = 7): Array<{ dateStr: string; label: string }> {
-  const allowed = new Set(
-    (workDaysStr || "1,2,3,4,5,6")
-      .split(",")
-      .map((s) => Number(s.trim()))
-      .filter((n) => !Number.isNaN(n))
-  );
-  const { dateStr: todayBogota } = getBogotaNow();
-  const [y, m, d] = todayBogota.split("-").map(Number);
-  const baseDate = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
-
-  const dayNames = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
-  const monthNames = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
-
-  const results: Array<{ dateStr: string; label: string }> = [];
-  for (let offset = 0; offset < 21 && results.length < count; offset++) {
-    const dt = new Date(baseDate.getTime() + offset * 86400000);
-    const dow = dt.getUTCDay();
-    if (!allowed.has(dow)) continue;
-    const yyyy = dt.getUTCFullYear();
-    const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
-    const dd = String(dt.getUTCDate()).padStart(2, "0");
-    const ds = `${yyyy}-${mm}-${dd}`;
-    const prefix = offset === 0 ? "Hoy · " : offset === 1 ? "Mañana · " : "";
-    results.push({
-      dateStr: ds,
-      label: `${prefix}${dayNames[dow]} ${dd} ${monthNames[dt.getUTCMonth()]}`,
-    });
-  }
-  return results;
-}
-
-async function getAvailableSlots(business: BusinessRow, dateStr: string): Promise<string[]> {
-  const startMin = Math.max(0, Number(business.work_start_hour ?? 9)) * 60;
-  const endMin = Math.min(23, Number(business.work_end_hour ?? 18)) * 60;
-  const step = Math.max(15, Number(business.slot_interval_minutes ?? 60));
-
-  const bookedRes = await query<{ appointment_time: string }>(
-    `SELECT appointment_time FROM appointments
-     WHERE business_id = $1 AND appointment_date = $2 AND status <> 'cancelled'`,
-    [business.id, dateStr]
-  );
-  const booked = new Set(bookedRes.rows.map((r) => r.appointment_time));
-  const { dateStr: todayBogota, minutesNow } = getBogotaNow();
-
-  const slots: string[] = [];
-  for (let m = startMin; m < endMin; m += step) {
-    if (dateStr === todayBogota && m <= minutesNow + 15) continue;
-    const hh = String(Math.floor(m / 60)).padStart(2, "0");
-    const mm = String(m % 60).padStart(2, "0");
-    const t = `${hh}:${mm}`;
-    if (!booked.has(t)) slots.push(t);
-    if (slots.length >= 10) break;
-  }
-  return slots;
 }
 
 interface SavedMenuPrompt {
@@ -569,41 +524,33 @@ export async function processInboundMessage(
     business.enable_appointments !== false
   ) {
     const { dateStr: todayBogota } = getBogotaNow();
-    const queueRes = await query<{
-      turn_number: number;
-      customer_phone: string;
-      appointment_time: string;
-      status: string;
-      service_name: string;
-    }>(
-      `SELECT a.turn_number, a.customer_phone, a.appointment_time, a.status, s.name AS service_name
-       FROM appointments a
-       JOIN services s ON s.id = a.service_id
-       WHERE a.business_id = $1 AND a.appointment_date = $2 AND a.status IN ('serving', 'confirmed')
-       ORDER BY a.turn_number ASC, a.appointment_time ASC`,
-      [business.id, todayBogota]
-    );
-
-    const serving = queueRes.rows.find((r) => r.status === "serving");
-    const waiting = queueRes.rows.filter((r) => r.status === "confirmed");
-    const myTurn = queueRes.rows.find((r) => r.customer_phone === input.fromPhone);
+    const statusInfo = getEffectiveShopStatus(business);
+    const queue = await getQueueForDate(business.id, business, todayBogota);
+    const myTurn =
+      queue.current?.customer_phone === input.fromPhone
+        ? queue.current
+        : queue.waiting.find((w) => w.customer_phone === input.fromPhone);
 
     const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
     const liveUrlLine = business.slug ? `\n📺 Fila en vivo: ${appBase}/turnos/${business.slug}` : "";
 
     let msg = `📊 *Estado de Turnos Hoy (${todayBogota})*\n`;
-    msg += serving
-      ? `🎙️ En atención ahora: *Turno #${serving.turn_number}* (${serving.appointment_time})`
+    msg += `Estado del punto: ${statusInfo.emoji} *${statusInfo.label}*\n`;
+    msg += queue.current
+      ? `🎙️ En atención ahora: *Turno #${queue.current.turn_number}* (${queue.current.service_name})`
       : `🎙️ En atención ahora: *Ninguno todavía*`;
-    msg += `\n👥 Turnos en espera: *${waiting.length}*`;
+    msg += `\n👥 Turnos en espera: *${queue.waiting.length}*`;
+    if (queue.waiting.length > 0 && statusInfo.status !== "closed") {
+      msg += `\n⏱️ Espera aproximada si pides turno ahora: *~${queue.nextWaitMin} min* (${queue.nextEstimatedTime})`;
+    }
 
     if (myTurn) {
       if (myTurn.status === "serving") {
         msg += `\n\n🔔 *¡TU TURNO (#${myTurn.turn_number}) ESTÁ EN ATENCIÓN AHORA!* Puedes pasar.`;
       } else {
-        const ahead = waiting.filter((w) => w.turn_number < myTurn.turn_number).length;
-        msg += `\n\n🎫 Tu turno asignado: *#${myTurn.turn_number}* (${myTurn.appointment_time} · ${myTurn.service_name})`;
-        msg += `\n⏳ Personas delante de ti: *${ahead}*`;
+        const wEntry = myTurn as (typeof queue.waiting)[number];
+        msg += `\n\n🎫 Tu turno asignado: *#${myTurn.turn_number}* (${wEntry.service_name})`;
+        msg += `\n⏳ Delante de ti: *${wEntry.ahead}* · Espera aprox: *~${wEntry.estimatedWaitMin} min* (${wEntry.estimatedTime})`;
       }
     }
     msg += liveUrlLine;
@@ -714,23 +661,82 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
+  const promptTurnNameOrConfirm = async (captured: Record<string, string>, waitSummary: string) => {
+    const custRes = await query<CustomerRow>(
+      "SELECT * FROM customers WHERE business_id = $1 AND phone = $2 LIMIT 1",
+      [business.id, input.fromPhone]
+    );
+    const existingCust = custRes.rows[0];
+    if (existingCust?.nombre) {
+      const merged: Record<string, string> = {
+        ...captured,
+        nombre: existingCust.nombre,
+        cedula: existingCust.cedula || "",
+      };
+      await updateSession(session.id, { step: "TURNO_CONFIRMAR", capturedData: merged });
+      await emit(
+        sendWhatsAppButtons(
+          waConfig,
+          input.fromPhone,
+          `¡Hola de nuevo, *${existingCust.nombre}*! 👋\n${waitSummary}\n¿Confirmamos tu turno con este nombre?`,
+          [
+            { id: "USAR_MIS_DATOS_TURNO", title: "✅ Confirmar turno" },
+            { id: "TURNO_CAMBIAR_NOMBRE", title: "✏️ Cambiar nombre" },
+          ]
+        )
+      );
+      return;
+    }
+    await updateSession(session.id, { step: "TURNO_NOMBRE", capturedData: captured });
+    await emit(
+      sendWhatsAppText(
+        waConfig,
+        input.fromPhone,
+        `Perfecto (${waitSummary}).\nEscribe tu *nombre completo* para confirmar tu turno:`
+      )
+    );
+  };
+
   if (input.interactiveId === "AGENDAR_TURNO") {
-    const days = getNextWorkDays(business.work_days, 7);
+    const days = getNextWorkDaysForBusiness(business, 7);
     if (days.length === 0) {
       await emit(
-        sendWhatsAppText(waConfig, input.fromPhone, "No hay días de atención configurados actualmente.")
+        sendWhatsAppText(waConfig, input.fromPhone, "No hay días de atención abiertos en este momento.")
       );
       return { session, replies };
     }
+    const statusInfo = getEffectiveShopStatus(business);
+    const isQueueMode = (business.appointment_mode || "queue") === "queue";
+    const { dateStr: todayBogota } = getBogotaNow();
+    const todayQueue = isQueueMode ? await getQueueForDate(business.id, business, todayBogota) : null;
+
+    let promptHeader = isQueueMode
+      ? "Selecciona el *día* para tomar tu turno por orden de llegada:"
+      : "Selecciona el *día* en que deseas tu cita:";
+    if (statusInfo.status === "closed") {
+      promptHeader = `🔴 Hoy estamos cerrados, pero puedes separar turno para los próximos días:\n${promptHeader}`;
+    } else if (statusInfo.status === "lunch") {
+      promptHeader = `🍽️ Estamos en almuerzo (${business.lunch_start || "12:30"}-${business.lunch_end || "13:30"}), puedes tomar turno en fila de una vez.\n${promptHeader}`;
+    } else if (statusInfo.status === "paused") {
+      promptHeader = `⏸️ Atención pausada momentáneamente, igual puedes reservar tu puesto.\n${promptHeader}`;
+    }
+
     await updateSession(session.id, { step: "TURNO_FECHA" });
     await emit(
       sendWhatsAppList(
         waConfig,
         input.fromPhone,
-        "Selecciona el *día* en que deseas tu turno:",
+        promptHeader,
         "Elegir Día",
         "Días disponibles",
-        days.map((d) => ({ id: `FECHA_${d.dateStr}`, title: d.label, description: d.dateStr }))
+        days.map((d) => ({
+          id: `FECHA_${d.dateStr}`,
+          title: d.label,
+          description:
+            d.isToday && todayQueue
+              ? `Orden llegada · ${todayQueue.waiting.length} en espera (~${todayQueue.nextWaitMin} min)`
+              : d.dateStr,
+        }))
       )
     );
     return { session, replies };
@@ -738,7 +744,23 @@ export async function processInboundMessage(
 
   if (input.interactiveId?.startsWith("FECHA_")) {
     const dateStr = input.interactiveId.replace("FECHA_", "");
-    const slots = await getAvailableSlots(business, dateStr);
+    const isQueueMode = (business.appointment_mode || "queue") === "queue";
+
+    if (isQueueMode) {
+      const queue = await getQueueForDate(business.id, business, dateStr);
+      const captured: Record<string, string> = {
+        ...(session.captured_data || {}),
+        date: dateStr,
+        time: queue.nextEstimatedTime,
+        aheadCount: String(queue.waiting.length + (queue.current ? 1 : 0)),
+        waitMin: String(queue.nextWaitMin),
+      };
+      const waitMsg = `Turno en fila para *${dateStr}* (${queue.waiting.length + (queue.current ? 1 : 0)} delante · espera aprox. *~${queue.nextWaitMin} min* / ${queue.nextEstimatedTime})`;
+      await promptTurnNameOrConfirm(captured, waitMsg);
+      return { session, replies };
+    }
+
+    const slots = await getAvailableTimeSlots(business.id, business, dateStr);
     if (slots.length === 0) {
       await emit(
         sendWhatsAppButtons(
@@ -771,39 +793,7 @@ export async function processInboundMessage(
   if (input.interactiveId?.startsWith("HORA_")) {
     const timeStr = input.interactiveId.replace("HORA_", "");
     const captured: Record<string, string> = { ...(session.captured_data || {}), time: timeStr };
-    const custRes = await query<CustomerRow>(
-      "SELECT * FROM customers WHERE business_id = $1 AND phone = $2 LIMIT 1",
-      [business.id, input.fromPhone]
-    );
-    const existingCust = custRes.rows[0];
-    if (existingCust?.nombre) {
-      const merged: Record<string, string> = {
-        ...captured,
-        nombre: existingCust.nombre,
-        cedula: existingCust.cedula || "",
-      };
-      await updateSession(session.id, { step: "TURNO_CONFIRMAR", capturedData: merged });
-      await emit(
-        sendWhatsAppButtons(
-          waConfig,
-          input.fromPhone,
-          `¡Hola de nuevo, *${existingCust.nombre}*! 👋\nSeparando turno para el *${captured.date}* a las *${timeStr}*.\n¿Confirmamos la cita con tu nombre?`,
-          [
-            { id: "USAR_MIS_DATOS_TURNO", title: "✅ Confirmar turno" },
-            { id: "TURNO_CAMBIAR_NOMBRE", title: "✏️ Cambiar nombre" },
-          ]
-        )
-      );
-      return { session, replies };
-    }
-    await updateSession(session.id, { step: "TURNO_NOMBRE", capturedData: captured });
-    await emit(
-      sendWhatsAppText(
-        waConfig,
-        input.fromPhone,
-        `Perfecto, separando turno para el *${captured.date}* a las *${timeStr}*.\nEscribe tu *nombre completo* para confirmar la cita:`
-      )
-    );
+    await promptTurnNameOrConfirm(captured, `cita el *${captured.date}* a las *${timeStr}*`);
     return { session, replies };
   }
 
@@ -1178,10 +1168,16 @@ export async function processInboundMessage(
       );
       const turnNumber = nextTurnRes.rows[0]?.next_num || 1;
 
+      const queueBefore = await getQueueForDate(business.id, business, date);
+      const finalTime =
+        (business.appointment_mode || "queue") === "queue"
+          ? queueBefore.nextEstimatedTime
+          : time;
+
       await query(
-        `INSERT INTO appointments (business_id, session_id, service_id, customer_phone, customer_name, appointment_date, appointment_time, turn_number, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'confirmed')`,
-        [business.id, session.id, serviceId, session.phone, finalName, date, time, turnNumber]
+        `INSERT INTO appointments (business_id, session_id, service_id, customer_phone, customer_name, appointment_date, appointment_time, turn_number, status, source)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'confirmed', 'whatsapp')`,
+        [business.id, session.id, serviceId, session.phone, finalName, date, finalTime, turnNumber]
       );
       await upsertCustomer(business.id, session.phone, { nombre: finalName });
       await updateSession(session.id, {
@@ -1190,11 +1186,16 @@ export async function processInboundMessage(
       });
       const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
       const liveLink = business.slug ? `\n📺 Ver fila en vivo: ${appBase}/turnos/${business.slug}` : "";
+      const aheadCount = queueBefore.waiting.length + (queueBefore.current ? 1 : 0);
+      const timeDetails =
+        (business.appointment_mode || "queue") === "queue"
+          ? `⏰ Atención aprox.: *${finalTime}* (~${queueBefore.nextWaitMin} min · ${aheadCount} delante)`
+          : `⏰ Hora: *${finalTime}*`;
       await emit(
         sendWhatsAppButtons(
           waConfig,
           input.fromPhone,
-          `✅ *¡Turno confirmado!*\n\n🎫 Turno del día: *#${turnNumber}*\n👤 Cliente: ${finalName}\n✂️ Servicio: *${serviceName}*\n💰 Valor: ${formatMoney(servicePrice || 0, business.currency)}\n📅 Fecha: *${date}*\n⏰ Hora: *${time}*${liveLink}\n\nTe avisaremos por este chat cuando sea tu turno.`,
+          `✅ *¡Turno confirmado!*\n\n🎫 Turno del día: *#${turnNumber}*\n👤 Cliente: ${finalName}\n✂️ Servicio: *${serviceName}*\n💰 Valor: ${formatMoney(servicePrice || 0, business.currency)}\n📅 Fecha: *${date}*\n${timeDetails}${liveLink}\n\nTe avisaremos por este chat cuando sea tu turno.`,
           [
             { id: "VER_FILA_TURNOS", title: "📊 Turno actual" },
             { id: "VOLVER_INICIO", title: "Menú principal" },
@@ -1205,7 +1206,7 @@ export async function processInboundMessage(
         await sendWhatsAppText(
           waConfig,
           business.alert_phone,
-          `📅 Nuevo turno *#${turnNumber}* en *${business.name}*\nCliente: ${finalName} (${session.phone})\nServicio: ${serviceName}\nFecha: ${date} · ${time}`
+          `📅 Nuevo turno *#${turnNumber}* en *${business.name}*\nCliente: ${finalName} (${session.phone})\nServicio: ${serviceName}\nFecha: ${date} · ${finalTime}`
         );
       }
     } catch {

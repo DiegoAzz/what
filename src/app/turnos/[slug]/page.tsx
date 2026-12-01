@@ -8,8 +8,11 @@ interface QueueItem {
   turn_number: number;
   name: string;
   time: string;
+  estimatedWaitMin?: number;
   status: string;
   service: string;
+  duration_minutes?: number;
+  source?: string;
 }
 
 export default function PublicTurnosPage() {
@@ -18,6 +21,9 @@ export default function PublicTurnosPage() {
   const [data, setData] = useState<{
     businessName: string;
     todayBogota: string;
+    shopStatus?: { status: string; label: string; emoji: string };
+    appointmentMode?: "queue" | "slots";
+    lunchRange?: string | null;
     current: QueueItem | null;
     waiting: QueueItem[];
   } | null>(null);
@@ -63,14 +69,25 @@ export default function PublicTurnosPage() {
     );
   }
 
+  const st = data.shopStatus;
+
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 p-6 flex flex-col items-center justify-center">
       <div className="max-w-3xl w-full space-y-6">
-        <header className="text-center space-y-1">
+        <header className="text-center space-y-2">
           <div className="text-xs uppercase tracking-widest text-emerald-400 font-semibold">
             Turnos en Vivo · {data.todayBogota}
           </div>
           <h1 className="text-3xl font-bold text-white">{data.businessName}</h1>
+          {st && (
+            <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full text-xs font-semibold border border-slate-700 bg-slate-900">
+              <span>{st.emoji}</span>
+              <span>{st.label}</span>
+              {st.status === "lunch" && data.lunchRange && (
+                <span className="text-amber-300">({data.lunchRange})</span>
+              )}
+            </div>
+          )}
         </header>
 
         {/* Current Turn */}
@@ -83,12 +100,18 @@ export default function PublicTurnosPage() {
               <div className="text-6xl font-black text-emerald-400">#{data.current.turn_number}</div>
               <div className="text-2xl font-bold text-white">{data.current.name}</div>
               <div className="text-sm text-slate-300">
-                {data.current.service} · Cita {data.current.time}
+                {data.current.service}
+                {data.current.duration_minutes ? ` (${data.current.duration_minutes} min)` : ""} ·{" "}
+                {data.current.time}
               </div>
             </>
           ) : (
             <div className="text-xl font-semibold text-slate-400 py-4">
-              Sin turno en atención en este momento
+              {st?.status === "lunch"
+                ? "🍽️ Barbero en almuerzo — retomamos pronto"
+                : st?.status === "closed"
+                ? "🔴 Local cerrado por hoy"
+                : "Sin turno en atención en este momento"}
             </div>
           )}
         </section>
@@ -115,18 +138,28 @@ export default function PublicTurnosPage() {
               {data.waiting.map((w) => (
                 <div
                   key={w.turn_number}
-                  className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between"
+                  className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
                 >
-                  <div className="flex items-center gap-3">
-                    <span className="w-10 h-10 rounded-xl bg-slate-800 text-emerald-400 font-bold flex items-center justify-center text-sm">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-10 h-10 rounded-xl bg-slate-800 text-emerald-400 font-bold flex items-center justify-center text-sm shrink-0">
                       #{w.turn_number}
                     </span>
-                    <div>
-                      <div className="text-sm font-semibold text-white">{w.name}</div>
-                      <div className="text-xs text-slate-400">{w.service}</div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-white truncate">{w.name}</div>
+                      <div className="text-xs text-slate-400 truncate">
+                        {w.service}
+                        {w.duration_minutes ? ` · ${w.duration_minutes}m` : ""}
+                      </div>
                     </div>
                   </div>
-                  <span className="text-xs font-mono text-slate-300">{w.time}</span>
+                  <div className="text-right shrink-0">
+                    <div className="text-xs font-mono text-emerald-300">
+                      {w.estimatedWaitMin !== undefined ? `~${w.estimatedWaitMin} min` : w.time}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {w.source === "walkin" ? "En local" : "WhatsApp"}
+                    </div>
+                  </div>
                 </div>
               ))}
             </div>

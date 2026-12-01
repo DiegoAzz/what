@@ -56,6 +56,12 @@ interface BusinessData {
   work_end_hour: number;
   slot_interval_minutes: number;
   work_days: string;
+  appointment_mode?: "queue" | "slots";
+  shop_status?: "open" | "lunch" | "paused" | "closed";
+  lunch_enabled?: boolean;
+  lunch_start?: string;
+  lunch_end?: string;
+  closed_dates?: string;
   enable_digital: boolean;
   enable_physical: boolean;
   enable_appointments: boolean;
@@ -84,7 +90,8 @@ interface AppointmentItem {
   appointment_date: string;
   appointment_date_str?: string;
   appointment_time: string;
-  status: "confirmed" | "serving" | "completed" | "cancelled";
+  status: "confirmed" | "serving" | "completed" | "cancelled" | "absent";
+  source?: "whatsapp" | "walkin";
 }
 
 interface Product {
@@ -173,7 +180,16 @@ export default function ClientDashboard({
   const [products, setProducts] = useState<Product[]>([]);
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
+  const [queueInfo, setQueueInfo] = useState<
+    Record<string, { ahead: number; estimatedWaitMin: number; estimatedTime: string }>
+  >({});
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+
+  // Walk-in presencial form
+  const [showWalkIn, setShowWalkIn] = useState(false);
+  const [walkInName, setWalkInName] = useState("");
+  const [walkInPhone, setWalkInPhone] = useState("");
+  const [walkInServiceId, setWalkInServiceId] = useState("");
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -258,6 +274,7 @@ export default function ClientDashboard({
     if (res.ok) {
       const data = await res.json();
       setAppointments(data.appointments || []);
+      setQueueInfo(data.queueInfo || {});
     }
   }, [qSuffix]);
 
@@ -286,7 +303,10 @@ export default function ClientDashboard({
       if (pData) setProducts(pData.products || []);
       if (oData) setOrders(oData.orders || []);
       if (sData) setServices(sData.services || []);
-      if (aData) setAppointments(aData.appointments || []);
+      if (aData) {
+        setAppointments(aData.appointments || []);
+        setQueueInfo(aData.queueInfo || {});
+      }
     });
     return () => {
       cancelled = true;
@@ -326,8 +346,10 @@ export default function ClientDashboard({
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (cancelled || !data) return;
-          if (tab === "services") setAppointments(data.appointments || []);
-          else setOrders(data.orders || []);
+          if (tab === "services") {
+            setAppointments(data.appointments || []);
+            setQueueInfo(data.queueInfo || {});
+          } else setOrders(data.orders || []);
         });
     };
     const timer = setInterval(refreshLive, 5000);
@@ -452,9 +474,61 @@ export default function ClientDashboard({
         work_end_hour: biz.work_end_hour,
         slot_interval_minutes: biz.slot_interval_minutes,
         work_days: biz.work_days,
+        appointment_mode: biz.appointment_mode || "queue",
+        shop_status: biz.shop_status || "open",
+        lunch_enabled: Boolean(biz.lunch_enabled),
+        lunch_start: biz.lunch_start || "12:30",
+        lunch_end: biz.lunch_end || "13:30",
+        closed_dates: biz.closed_dates || "",
       }),
     });
     notify("Configuración guardada");
+  }
+
+  async function changeShopStatus(status: "open" | "lunch" | "paused" | "closed") {
+    if (!biz) return;
+    setBiz({ ...biz, shop_status: status });
+    const res = await fetch("/api/client/business", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ businessId, shop_status: status }),
+    });
+    if (res.ok) {
+      const labels = {
+        open: "Estado: Abierto / Atendiendo",
+        lunch: "Estado: En horario de almuerzo",
+        paused: "Estado: Pausado temporalmente",
+        closed: "Estado: Cerrado por hoy",
+      };
+      notify(labels[status]);
+    }
+  }
+
+  function toggleWorkDay(dayNum: number) {
+    if (!biz) return;
+    const set = new Set(
+      (biz.work_days || "")
+        .split(",")
+        .map((s) => Number(s.trim()))
+        .filter((n) => !Number.isNaN(n))
+    );
+    if (set.has(dayNum)) set.delete(dayNum);
+    else set.add(dayNum);
+    const ordered = [1, 2, 3, 4, 5, 6, 0].filter((d) => set.has(d));
+    setBiz({ ...biz, work_days: ordered.join(",") });
+  }
+
+  function addClosedDateOffset(offsetDays: number) {
+    if (!biz) return;
+    const bogotaNow = new Date(Date.now() - 5 * 60 * 60 * 1000 + offsetDays * 86400000);
+    const dateStr = bogotaNow.toISOString().slice(0, 10);
+    const existing = (biz.closed_dates || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (!existing.includes(dateStr)) {
+      setBiz({ ...biz, closed_dates: [...existing, dateStr].join("\n") });
+    }
   }
 
   async function addService(e: React.FormEvent) {
@@ -514,21 +588,57 @@ export default function ClientDashboard({
     loadServices();
   }
 
+  async function createWalkInTurn(e: React.FormEvent) {
+    e.preventDefault();
+    const chosenServiceId = walkInServiceId || services.find((s) => s.active)?.id || "";
+    if (!chosenServiceId || !walkInName.trim()) {
+      notify("Elige un servicio y escribe el nombre del cliente");
+      return;
+    }
+    const res = await fetch("/api/client/appointments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        businessId,
+        serviceId: chosenServiceId,
+        customerName: walkInName.trim(),
+        customerPhone: walkInPhone.trim() || undefined,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      notify(data.error || "Error creando turno presencial");
+      return;
+    }
+    setWalkInName("");
+    setWalkInPhone("");
+    setShowWalkIn(false);
+    notify(`Turno presencial #${data.turnNumber} agregado a la fila`);
+    loadAppointments();
+  }
+
   async function updateAppointmentStatus(
     appointmentId: string,
-    status: "serving" | "completed" | "cancelled"
+    status: "confirmed" | "serving" | "completed" | "cancelled" | "absent",
+    advanceNext = false
   ) {
     const res = await fetch("/api/client/appointments", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ businessId, appointmentId, status }),
+      body: JSON.stringify({ businessId, appointmentId, status, advanceNext }),
     });
     if (res.ok) {
       notify(
         status === "serving"
-          ? "Turno llamado y notificado por WhatsApp"
+          ? "Turno pasado a silla y notificado"
+          : status === "absent"
+          ? advanceNext
+            ? "Cliente marcado ausente y se llamó al siguiente"
+            : "Turno marcado como ausente"
+          : status === "confirmed"
+          ? "Cliente reincorporado a la fila"
           : status === "cancelled"
-          ? "Turno cancelado (horario liberado)"
+          ? "Turno cancelado"
           : "Turno completado"
       );
       loadAppointments();
@@ -1305,10 +1415,31 @@ export default function ClientDashboard({
             {/* Schedule Config */}
             <form
               onSubmit={saveFunnel}
-              className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3 text-xs"
+              className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4 text-xs"
             >
-              <div className="font-semibold text-sm">Horario de atención para turnos (Hora Colombia)</div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-sm">Configuración de Barbería / Agenda y Horarios</div>
+                <span className="text-slate-400">Hora Colombia (UTC-5)</span>
+              </div>
+
               <div className="grid md:grid-cols-4 gap-3">
+                <div className="md:col-span-2">
+                  <label className="block text-slate-400 mb-1">Modo de turnos</label>
+                  <select
+                    value={biz.appointment_mode || "queue"}
+                    onChange={(e) =>
+                      setBiz({ ...biz, appointment_mode: e.target.value as "queue" | "slots" })
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  >
+                    <option value="queue">
+                      ✂️ Orden de llegada / Cola (Barbería — calcula espera según 30/45 min)
+                    </option>
+                    <option value="slots">
+                      📅 Citas por hora exacta (Peluquería / Consultorio)
+                    </option>
+                  </select>
+                </div>
                 <div>
                   <label className="block text-slate-400 mb-1">Hora apertura (0-23)</label>
                   <input
@@ -1331,29 +1462,131 @@ export default function ClientDashboard({
                     className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
                   />
                 </div>
-                <div>
-                  <label className="block text-slate-400 mb-1">Intervalo entre turnos</label>
-                  <select
-                    value={biz.slot_interval_minutes}
-                    onChange={(e) => setBiz({ ...biz, slot_interval_minutes: Number(e.target.value) })}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                  >
-                    <option value={30}>Cada 30 minutos</option>
-                    <option value={45}>Cada 45 minutos</option>
-                    <option value={60}>Cada 60 minutos</option>
-                    <option value={90}>Cada 90 minutos</option>
-                  </select>
+              </div>
+
+              {/* Working Days Checkboxes */}
+              <div className="space-y-1.5">
+                <label className="block text-slate-400">Días en que abre el local:</label>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { num: 1, label: "Lun" },
+                    { num: 2, label: "Mar" },
+                    { num: 3, label: "Mié" },
+                    { num: 4, label: "Jue" },
+                    { num: 5, label: "Vie" },
+                    { num: 6, label: "Sáb" },
+                    { num: 0, label: "Dom" },
+                  ].map((d) => {
+                    const activeDays = new Set(
+                      (biz.work_days || "")
+                        .split(",")
+                        .map((s) => Number(s.trim()))
+                        .filter((n) => !Number.isNaN(n))
+                    );
+                    const checked = activeDays.has(d.num);
+                    return (
+                      <button
+                        key={d.num}
+                        type="button"
+                        onClick={() => toggleWorkDay(d.num)}
+                        className={`px-3 py-1.5 rounded-lg border font-medium cursor-pointer ${
+                          checked
+                            ? "bg-emerald-500 text-slate-950 border-emerald-400 font-semibold"
+                            : "bg-slate-950 text-slate-400 border-slate-700 hover:border-slate-500"
+                        }`}
+                      >
+                        {d.label}
+                      </button>
+                    );
+                  })}
                 </div>
-                <div>
-                  <label className="block text-slate-400 mb-1">Días laborales (0=Dom..6=Sáb)</label>
-                  <input
-                    value={biz.work_days}
-                    onChange={(e) => setBiz({ ...biz, work_days: e.target.value })}
-                    placeholder="1,2,3,4,5,6"
-                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+              </div>
+
+              {/* Lunch & Closed dates */}
+              <div className="grid md:grid-cols-2 gap-4 pt-2 border-t border-slate-800">
+                <div className="space-y-2">
+                  <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(biz.lunch_enabled)}
+                      onChange={(e) => setBiz({ ...biz, lunch_enabled: e.target.checked })}
+                      className="accent-emerald-500 w-4 h-4"
+                    />
+                    <span>🍽️ Bloquear / pausar franja fija de almuerzo</span>
+                  </label>
+                  {biz.lunch_enabled && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-slate-400 mb-1">Inicio almuerzo</label>
+                        <input
+                          type="time"
+                          value={biz.lunch_start || "12:30"}
+                          onChange={(e) => setBiz({ ...biz, lunch_start: e.target.value })}
+                          className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">Fin almuerzo</label>
+                        <input
+                          type="time"
+                          value={biz.lunch_end || "13:30"}
+                          onChange={(e) => setBiz({ ...biz, lunch_end: e.target.value })}
+                          className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {(biz.appointment_mode || "queue") === "slots" && (
+                    <div>
+                      <label className="block text-slate-400 mb-1">Intervalo entre citas</label>
+                      <select
+                        value={biz.slot_interval_minutes}
+                        onChange={(e) =>
+                          setBiz({ ...biz, slot_interval_minutes: Number(e.target.value) })
+                        }
+                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700"
+                      >
+                        <option value={30}>Cada 30 minutos</option>
+                        <option value={45}>Cada 45 minutos</option>
+                        <option value={60}>Cada 60 minutos</option>
+                        <option value={90}>Cada 90 minutos</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-slate-400">
+                      Fechas específicas que NO abres (YYYY-MM-DD, una por línea):
+                    </label>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => addClosedDateOffset(0)}
+                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-rose-300 cursor-pointer"
+                      >
+                        + Hoy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addClosedDateOffset(1)}
+                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 cursor-pointer"
+                      >
+                        + Mañana
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={biz.closed_dates || ""}
+                    onChange={(e) => setBiz({ ...biz, closed_dates: e.target.value })}
+                    placeholder={"2026-12-25\n2027-01-01"}
+                    className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 font-mono"
                   />
                 </div>
               </div>
+
               <button
                 type="submit"
                 className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
@@ -1362,58 +1595,157 @@ export default function ClientDashboard({
               </button>
             </form>
 
-            {/* Control de Turno en Vivo (Hoy) */}
-            <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
-              <div className="space-y-1">
-                <div className="font-semibold text-emerald-400 uppercase tracking-wider">
-                  Control de Turnos en Vivo (Hoy)
+            {/* Control de Turno en Vivo + Estado + Walk-in */}
+            <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="font-semibold text-emerald-400 uppercase tracking-wider">
+                    Control de Turnos en Vivo (Hoy)
+                  </div>
+                  {(() => {
+                    const serving = appointments.find((a) => a.status === "serving");
+                    return serving ? (
+                      <div className="text-sm font-bold text-white">
+                        En silla ahora: <span className="text-emerald-400">#{serving.turn_number}</span> ·{" "}
+                        {serving.customer_name} ({serving.service_name} · {serving.duration_minutes}m)
+                      </div>
+                    ) : (
+                      <div className="text-slate-400">Ningún turno en silla todavía.</div>
+                    );
+                  })()}
                 </div>
-                {(() => {
-                  const serving = appointments.find((a) => a.status === "serving");
-                  return serving ? (
-                    <div className="text-sm font-bold text-white">
-                      En atención ahora: <span className="text-emerald-400">#{serving.turn_number}</span> · {serving.customer_name} ({serving.appointment_time})
-                    </div>
-                  ) : (
-                    <div className="text-slate-400">Ningún turno en atención todavía.</div>
-                  );
-                })()}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {biz.slug && (
-                  <a
-                    href={`/turnos/${biz.slug}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-200 font-medium"
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowWalkIn((v) => !v)}
+                    className="px-3 py-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-300 font-semibold cursor-pointer"
                   >
-                    📺 Abrir Pantalla TV / Fila en Vivo
-                  </a>
-                )}
-                <button
-                  onClick={callNextTurn}
-                  className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer"
-                >
-                  ▶ Llamar Siguiente Turno
-                </button>
+                    + Turno Presencial (Sin teléfono)
+                  </button>
+                  {biz.slug && (
+                    <a
+                      href={`/turnos/${biz.slug}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-200 font-medium"
+                    >
+                      📺 Pantalla TV / Fila
+                    </a>
+                  )}
+                  <button
+                    onClick={callNextTurn}
+                    className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer"
+                  >
+                    ▶ Llamar Siguiente Turno
+                  </button>
+                </div>
               </div>
+
+              {/* Quick Shop Status Bar */}
+              <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center gap-2">
+                <span className="text-slate-400 mr-1">Estado actual del barbero/local:</span>
+                {(
+                  [
+                    { id: "open", label: "🟢 Abierto / Atendiendo" },
+                    { id: "lunch", label: "🍽️ En Almuerzo" },
+                    { id: "paused", label: "⏸️ Pausa breve" },
+                    { id: "closed", label: "🔴 Cerrado hoy" },
+                  ] as const
+                ).map((st) => {
+                  const active = (biz.shop_status || "open") === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => changeShopStatus(st.id)}
+                      className={`px-2.5 py-1 rounded-lg border cursor-pointer ${
+                        active
+                          ? "bg-emerald-500/20 border-emerald-400 text-white font-semibold"
+                          : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Walk-in Quick Form */}
+              {showWalkIn && (
+                <form
+                  onSubmit={createWalkInTurn}
+                  className="p-3 rounded-xl bg-slate-950 border border-sky-500/40 grid md:grid-cols-4 gap-2 items-end"
+                >
+                  <div>
+                    <label className="block text-slate-400 mb-1">Nombre / Apodo *</label>
+                    <input
+                      required
+                      value={walkInName}
+                      onChange={(e) => setWalkInName(e.target.value)}
+                      placeholder="Ej. Don Pedro / Camisa azul"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Servicio (duración) *</label>
+                    <select
+                      value={walkInServiceId || services.find((s) => s.active)?.id || ""}
+                      onChange={(e) => setWalkInServiceId(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700"
+                    >
+                      {services
+                        .filter((s) => s.active)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} ({s.duration_minutes} min)
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">WhatsApp (opcional)</label>
+                    <input
+                      value={walkInPhone}
+                      onChange={(e) => setWalkInPhone(e.target.value)}
+                      placeholder="Opcional si no tiene cel"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700"
+                    />
+                  </div>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="submit"
+                      className="flex-1 py-1.5 rounded-lg bg-sky-500 text-slate-950 font-semibold cursor-pointer"
+                    >
+                      Asignar Turno
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowWalkIn(false)}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-700 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
 
             {/* Appointments Agenda */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
               <div className="p-4 border-b border-slate-800 text-sm font-semibold">
-                Agenda de Turnos Reservados ({appointments.length})
+                Fila y Agenda de Turnos ({appointments.length})
               </div>
               {appointments.length === 0 ? (
                 <div className="p-5 text-xs text-slate-400">
-                  Aún no hay turnos agendados. Pruébalo en <strong>Probar mi Bot</strong>.
+                  Aún no hay turnos agendados. Pruébalo en <strong>Probar mi Bot</strong> o agrega un{" "}
+                  <strong>+ Turno Presencial</strong>.
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
                       <tr>
-                        <th className="p-3">Turno / Fecha</th>
+                        <th className="p-3">Turno / Espera</th>
                         <th className="p-3">Servicio</th>
                         <th className="p-3">Cliente</th>
                         <th className="p-3">Estado</th>
@@ -1421,67 +1753,139 @@ export default function ClientDashboard({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800">
-                      {appointments.map((a) => (
-                        <tr key={a.id}>
-                          <td className="p-3 font-semibold text-white">
-                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-emerald-400 mr-2 font-mono">
-                              #{a.turn_number}
-                            </span>
-                            {(a.appointment_date_str || String(a.appointment_date)).slice(0, 10)} · {a.appointment_time}
-                          </td>
-                          <td className="p-3">
-                            <div>{a.service_name}</div>
-                            <div className="text-slate-400">
-                              {formatMoney(a.service_price, biz.currency)} · {a.duration_minutes} min
-                            </div>
-                          </td>
-                          <td className="p-3">
-                            <div>{a.customer_name}</div>
-                            <div className="text-slate-400">+{a.customer_phone}</div>
-                          </td>
-                          <td className="p-3">
-                            <span
-                              className={`px-2 py-0.5 rounded-full ${
-                                a.status === "serving"
-                                  ? "bg-amber-500/20 text-amber-300 font-semibold"
-                                  : a.status === "confirmed"
-                                  ? "bg-emerald-500/15 text-emerald-400"
-                                  : a.status === "completed"
-                                  ? "bg-sky-500/15 text-sky-300"
-                                  : "bg-red-500/15 text-red-400"
-                              }`}
-                            >
-                              {a.status === "serving" ? "En atención" : a.status}
-                            </span>
-                          </td>
-                          <td className="p-3 text-right space-x-2 whitespace-nowrap">
-                            {a.status === "confirmed" && (
-                              <button
-                                onClick={() => updateAppointmentStatus(a.id, "serving")}
-                                className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 text-amber-300 hover:bg-amber-500/10 cursor-pointer"
-                              >
-                                Llamar
-                              </button>
-                            )}
-                            {(a.status === "confirmed" || a.status === "serving") && (
-                              <>
-                                <button
-                                  onClick={() => updateAppointmentStatus(a.id, "completed")}
-                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                      {appointments.map((a) => {
+                        const qi = queueInfo[a.id];
+                        const isWalkIn =
+                          a.source === "walkin" || a.customer_phone.startsWith("presencial_");
+                        return (
+                          <tr key={a.id}>
+                            <td className="p-3 font-semibold text-white">
+                              <div>
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-emerald-400 mr-2 font-mono">
+                                  #{a.turn_number}
+                                </span>
+                                {(a.appointment_date_str || String(a.appointment_date)).slice(0, 10)} ·{" "}
+                                {qi ? qi.estimatedTime : a.appointment_time}
+                              </div>
+                              {qi && (
+                                <div className="text-[11px] text-emerald-300 font-normal mt-0.5">
+                                  {qi.ahead} delante · espera ~{qi.estimatedWaitMin} min
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-3">
+                              <div>{a.service_name}</div>
+                              <div className="text-slate-400">
+                                {formatMoney(a.service_price, biz.currency)} · {a.duration_minutes} min
+                              </div>
+                            </td>
+                            <td className="p-3">
+                              <div className="flex items-center gap-1.5">
+                                <span>{a.customer_name}</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                    isWalkIn
+                                      ? "bg-sky-500/15 text-sky-300"
+                                      : "bg-emerald-500/15 text-emerald-300"
+                                  }`}
                                 >
-                                  Completado
-                                </button>
+                                  {isWalkIn ? "Presencial" : "WhatsApp"}
+                                </span>
+                              </div>
+                              <div className="text-slate-400">
+                                {a.customer_phone.startsWith("presencial_")
+                                  ? "Sin teléfono"
+                                  : `+${a.customer_phone}`}
+                              </div>
+                            </td>
+                            <td className="p-3">
+                              <span
+                                className={`px-2 py-0.5 rounded-full ${
+                                  a.status === "serving"
+                                    ? "bg-amber-500/20 text-amber-300 font-semibold"
+                                    : a.status === "confirmed"
+                                    ? "bg-emerald-500/15 text-emerald-400"
+                                    : a.status === "absent"
+                                    ? "bg-orange-500/20 text-orange-300"
+                                    : a.status === "completed"
+                                    ? "bg-sky-500/15 text-sky-300"
+                                    : "bg-red-500/15 text-red-400"
+                                }`}
+                              >
+                                {a.status === "serving"
+                                  ? "En silla"
+                                  : a.status === "confirmed"
+                                  ? "En espera"
+                                  : a.status === "absent"
+                                  ? "Ausente"
+                                  : a.status === "completed"
+                                  ? "Atendido"
+                                  : "Cancelado"}
+                              </span>
+                            </td>
+                            <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                              {a.status === "confirmed" && (
+                                <>
+                                  <button
+                                    onClick={() => updateAppointmentStatus(a.id, "serving")}
+                                    className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 font-semibold cursor-pointer"
+                                    title="Pasar directo a la silla ahora (aunque haya otros adelante)"
+                                  >
+                                    Atender YA
+                                  </button>
+                                  <button
+                                    onClick={() => updateAppointmentStatus(a.id, "absent", true)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-orange-500/40 text-orange-300 hover:bg-orange-500/10 cursor-pointer"
+                                    title="No está en el punto: marcar ausente y llamar al siguiente"
+                                  >
+                                    Ausente / Saltar
+                                  </button>
+                                </>
+                              )}
+                              {a.status === "absent" && (
+                                <>
+                                  <button
+                                    onClick={() => updateAppointmentStatus(a.id, "serving")}
+                                    className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 font-semibold cursor-pointer"
+                                  >
+                                    Atender YA
+                                  </button>
+                                  <button
+                                    onClick={() => updateAppointmentStatus(a.id, "confirmed")}
+                                    className="px-2.5 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 cursor-pointer"
+                                  >
+                                    Reincorporar
+                                  </button>
+                                </>
+                              )}
+                              {a.status === "serving" && (
+                                <>
+                                  <button
+                                    onClick={() => updateAppointmentStatus(a.id, "completed")}
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                                  >
+                                    Completado
+                                  </button>
+                                  <button
+                                    onClick={() => updateAppointmentStatus(a.id, "absent", true)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-orange-500/40 text-orange-300 hover:bg-orange-500/10 cursor-pointer"
+                                  >
+                                    No llegó / Siguiente
+                                  </button>
+                                </>
+                              )}
+                              {(a.status === "confirmed" || a.status === "absent") && (
                                 <button
                                   onClick={() => updateAppointmentStatus(a.id, "cancelled")}
-                                  className="px-2.5 py-1.5 rounded-lg border border-red-500/40 text-red-300 hover:bg-red-500/10 cursor-pointer"
+                                  className="px-2 py-1.5 rounded-lg border border-red-500/40 text-red-300 hover:bg-red-500/10 cursor-pointer"
                                 >
                                   Cancelar
                                 </button>
-                              </>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

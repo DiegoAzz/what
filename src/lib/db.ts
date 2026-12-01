@@ -67,6 +67,12 @@ CREATE TABLE IF NOT EXISTS businesses (
   work_end_hour INTEGER NOT NULL DEFAULT 18,
   slot_interval_minutes INTEGER NOT NULL DEFAULT 60,
   work_days TEXT NOT NULL DEFAULT '1,2,3,4,5,6',
+  appointment_mode TEXT NOT NULL DEFAULT 'queue' CHECK (appointment_mode IN ('queue', 'slots')),
+  shop_status TEXT NOT NULL DEFAULT 'open' CHECK (shop_status IN ('open', 'lunch', 'paused', 'closed')),
+  lunch_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  lunch_start TEXT NOT NULL DEFAULT '12:30',
+  lunch_end TEXT NOT NULL DEFAULT '13:30',
+  closed_dates TEXT NOT NULL DEFAULT '',
   enable_digital BOOLEAN NOT NULL DEFAULT TRUE,
   enable_physical BOOLEAN NOT NULL DEFAULT TRUE,
   enable_appointments BOOLEAN NOT NULL DEFAULT FALSE,
@@ -95,6 +101,12 @@ ALTER TABLE businesses ADD COLUMN IF NOT EXISTS messaging_provider TEXT NOT NULL
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS twilio_account_sid TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS twilio_auth_token TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS twilio_whatsapp_from TEXT;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS appointment_mode TEXT NOT NULL DEFAULT 'queue';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS shop_status TEXT NOT NULL DEFAULT 'open';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS lunch_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS lunch_start TEXT NOT NULL DEFAULT '12:30';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS lunch_end TEXT NOT NULL DEFAULT '13:30';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS closed_dates TEXT NOT NULL DEFAULT '';
 
 UPDATE businesses
 SET welcome_message = '¡Hola! 👋 Bienvenido a *' || name || '*. ¿En qué podemos ayudarte hoy?'
@@ -184,14 +196,16 @@ CREATE TABLE IF NOT EXISTS appointments (
   appointment_date DATE NOT NULL,
   appointment_time TEXT NOT NULL,
   turn_number INTEGER NOT NULL DEFAULT 1,
-  status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'serving', 'completed', 'cancelled')),
+  status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'serving', 'completed', 'cancelled', 'absent')),
+  source TEXT NOT NULL DEFAULT 'whatsapp',
   notes TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE appointments ADD COLUMN IF NOT EXISTS turn_number INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'whatsapp';
 ALTER TABLE appointments DROP CONSTRAINT IF EXISTS appointments_status_check;
-ALTER TABLE appointments ADD CONSTRAINT appointments_status_check CHECK (status IN ('confirmed', 'serving', 'completed', 'cancelled'));
+ALTER TABLE appointments ADD CONSTRAINT appointments_status_check CHECK (status IN ('confirmed', 'serving', 'completed', 'cancelled', 'absent'));
 
 CREATE TABLE IF NOT EXISTS customers (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -216,7 +230,10 @@ CREATE INDEX IF NOT EXISTS idx_customers_biz_cedula ON customers(business_id, ce
 CREATE INDEX IF NOT EXISTS idx_products_business_active ON products(business_id, active);
 CREATE INDEX IF NOT EXISTS idx_services_business_active ON services(business_id, active);
 CREATE INDEX IF NOT EXISTS idx_appointments_business_date ON appointments(business_id, appointment_date);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_appointments_unique_slot ON appointments(business_id, appointment_date, appointment_time) WHERE status <> 'cancelled';
+DROP INDEX IF EXISTS idx_appointments_unique_slot;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_appointments_unique_slot
+  ON appointments(business_id, appointment_date, appointment_time)
+  WHERE status NOT IN ('cancelled', 'absent') AND appointment_time ~ '^\d{2}:\d{2}$';
 CREATE INDEX IF NOT EXISTS idx_sessions_business_phone ON sessions(business_id, phone);
 CREATE INDEX IF NOT EXISTS idx_mensajes_session_created ON messages(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_orders_business_created ON orders(business_id, created_at DESC);

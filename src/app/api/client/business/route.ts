@@ -44,6 +44,12 @@ export async function GET(request: Request) {
       work_end_hour: business.work_end_hour ?? 18,
       slot_interval_minutes: business.slot_interval_minutes ?? 60,
       work_days: business.work_days || "1,2,3,4,5,6",
+      appointment_mode: business.appointment_mode || "queue",
+      shop_status: business.shop_status || "open",
+      lunch_enabled: business.lunch_enabled ?? false,
+      lunch_start: business.lunch_start || "12:30",
+      lunch_end: business.lunch_end || "13:30",
+      closed_dates: business.closed_dates || "",
       enable_digital: business.enable_digital ?? true,
       enable_physical: business.enable_physical ?? true,
       enable_appointments: business.enable_appointments ?? false,
@@ -63,6 +69,14 @@ export async function PATCH(request: Request) {
     body.shipping_mode &&
     ["fixed", "on_delivery", "zones", "distance"].includes(String(body.shipping_mode))
       ? String(body.shipping_mode)
+      : null;
+  const nextApptMode =
+    body.appointment_mode && ["queue", "slots"].includes(String(body.appointment_mode))
+      ? String(body.appointment_mode)
+      : null;
+  const nextShopStatus =
+    body.shop_status && ["open", "lunch", "paused", "closed"].includes(String(body.shop_status))
+      ? String(body.shop_status)
       : null;
 
   await query(
@@ -85,7 +99,13 @@ export async function PATCH(request: Request) {
          store_lng = COALESCE($17, store_lng),
          store_address = COALESCE($18, store_address),
          price_per_km = COALESCE($19, price_per_km),
-         min_shipping_cost = COALESCE($20, min_shipping_cost)
+         min_shipping_cost = COALESCE($20, min_shipping_cost),
+         appointment_mode = COALESCE($21, appointment_mode),
+         shop_status = COALESCE($22, shop_status),
+         lunch_enabled = COALESCE($23, lunch_enabled),
+         lunch_start = COALESCE($24, lunch_start),
+         lunch_end = COALESCE($25, lunch_end),
+         closed_dates = COALESCE($26, closed_dates)
      WHERE id = $1`,
     [
       ctx.business.id,
@@ -108,6 +128,12 @@ export async function PATCH(request: Request) {
       body.store_address ?? null,
       body.price_per_km !== undefined ? Number(body.price_per_km) : null,
       body.min_shipping_cost !== undefined ? Number(body.min_shipping_cost) : null,
+      nextApptMode,
+      nextShopStatus,
+      body.lunch_enabled !== undefined ? Boolean(body.lunch_enabled) : null,
+      body.lunch_start ?? null,
+      body.lunch_end ?? null,
+      body.closed_dates ?? null,
     ]
   );
 
