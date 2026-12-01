@@ -135,6 +135,31 @@ export async function ensureSchema(): Promise<void> {
           [adminEmail, hash, "Super Admin"]
         );
       }
+
+      // Asignar fotos demo y PDF demo a productos de ejemplo existentes sin imagen
+      const baseUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(
+        /\/$/,
+        ""
+      );
+      const demoImages: Array<[string, string]> = [
+        ["Perro Especial Julio", `${baseUrl}/demo/perro-especial.jpg`],
+        ["Perro Sencillo Clásico", `${baseUrl}/demo/perro-sencillo.jpg`],
+        ["Hamburguesa Doble Carne", `${baseUrl}/demo/hamburguesa-doble.jpg`],
+        ["Salchipapa Mixta Grande", `${baseUrl}/demo/salchipapa-mixta.jpg`],
+        ["Combo Perro + Papas + Gaseosa", `${baseUrl}/demo/combo-perro.jpg`],
+        ["Guía Digital de Bienvenida", `${baseUrl}/demo/guia-digital.jpg`],
+        ["Producto Físico Demo", `${baseUrl}/demo/combo-perro.jpg`],
+      ];
+      for (const [prodName, imgUrl] of demoImages) {
+        await pool.query(
+          "UPDATE products SET image_url = $2 WHERE name = $1 AND (image_url IS NULL OR image_url = '')",
+          [prodName, imgUrl]
+        );
+      }
+      await pool.query(
+        "UPDATE products SET delivery_url = $1 WHERE name = 'Guía Digital de Bienvenida' AND delivery_url = 'https://what.appzplay.online/ejemplo.pdf'",
+        [`${baseUrl}/demo/guia-demo.pdf`]
+      );
     })().catch((err) => {
       globalForPg.schemaReadyPromise = undefined;
       throw err;

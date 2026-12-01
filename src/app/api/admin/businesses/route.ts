@@ -94,12 +94,21 @@ export async function POST(request: Request) {
     const businessId = bizRes.rows[0].id;
 
     // Productos de ejemplo iniciales para que pueda probar su embudo enseguida
+    const baseUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(
+      /\/$/,
+      ""
+    );
     await query(
-      `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, delivery_url)
+      `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, delivery_url)
        VALUES
-         ($1, 'Guía Digital de Bienvenida', 'digital', 10.00, 999, 'Entrega inmediata en PDF al confirmar pago', 'Producto digital de prueba listo para tu embudo automático.', 'https://what.appzplay.online/ejemplo.pdf'),
-         ($1, 'Producto Físico Demo', 'fisico', 25.00, 10, 'Envío a domicilio en tu ciudad', 'Producto físico de ejemplo con control de stock y datos de envío.', NULL)`,
-      [businessId]
+         ($1, 'Guía Digital de Bienvenida', 'digital', 10.00, 999, 'Entrega inmediata en PDF al confirmar pago', 'Producto digital de prueba listo para tu embudo automático.', $2, $3),
+         ($1, 'Producto Físico Demo', 'fisico', 25.00, 10, 'Envío a domicilio en tu ciudad', 'Producto físico de ejemplo con control de stock y datos de envío.', $4, NULL)`,
+      [
+        businessId,
+        `${baseUrl}/demo/guia-digital.jpg`,
+        `${baseUrl}/demo/guia-demo.pdf`,
+        `${baseUrl}/demo/combo-perro.jpg`,
+      ]
     );
 
     return NextResponse.json({ ok: true, businessId }, { status: 201 });
