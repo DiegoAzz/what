@@ -74,6 +74,11 @@ CREATE TABLE IF NOT EXISTS businesses (
   lunch_end TEXT NOT NULL DEFAULT '13:30',
   closed_dates TEXT NOT NULL DEFAULT '',
   same_day_only BOOLEAN NOT NULL DEFAULT FALSE,
+  wompi_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  wompi_public_key TEXT,
+  wompi_integrity_secret TEXT,
+  wompi_events_secret TEXT,
+  delivery_tracking_enabled BOOLEAN NOT NULL DEFAULT TRUE,
   enable_digital BOOLEAN NOT NULL DEFAULT TRUE,
   enable_physical BOOLEAN NOT NULL DEFAULT TRUE,
   enable_appointments BOOLEAN NOT NULL DEFAULT FALSE,
@@ -109,6 +114,11 @@ ALTER TABLE businesses ADD COLUMN IF NOT EXISTS lunch_start TEXT NOT NULL DEFAUL
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS lunch_end TEXT NOT NULL DEFAULT '13:30';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS closed_dates TEXT NOT NULL DEFAULT '';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS same_day_only BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS wompi_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS wompi_public_key TEXT;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS wompi_integrity_secret TEXT;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS wompi_events_secret TEXT;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS delivery_tracking_enabled BOOLEAN NOT NULL DEFAULT TRUE;
 
 UPDATE businesses
 SET welcome_message = '¡Hola! 👋 Bienvenido a *' || name || '*. ¿En qué podemos ayudarte hoy?'
@@ -169,11 +179,20 @@ CREATE TABLE IF NOT EXISTS orders (
   subtotal NUMERIC(12,2) NOT NULL,
   shipping NUMERIC(12,2) NOT NULL DEFAULT 0,
   total NUMERIC(12,2) NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'shipped', 'delivered', 'cancelled')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'preparing', 'on_the_way', 'shipped', 'delivered', 'cancelled')),
   customer_data JSONB NOT NULL DEFAULT '{}'::jsonb,
   payment_ref TEXT,
+  driver_name TEXT,
+  driver_phone TEXT,
+  status_updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_name TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_phone TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_status_check;
+ALTER TABLE orders ADD CONSTRAINT orders_status_check CHECK (status IN ('pending', 'paid', 'preparing', 'on_the_way', 'shipped', 'delivered', 'cancelled'));
 
 CREATE TABLE IF NOT EXISTS services (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

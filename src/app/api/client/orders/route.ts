@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { fulfillOrderPaid } from "@/lib/funnel";
 import { requireClientBusiness } from "@/lib/tenant";
-import { buildWhatsAppConfig } from "@/lib/whatsapp";
+import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -31,21 +31,72 @@ export async function PATCH(request: Request) {
   const status = String(body.status || "");
   if (!orderId || !status) return NextResponse.json({ error: "Datos incompletos" }, { status: 400 });
 
-  // Verificar que pertenezca al negocio
-  const ownRes = await query("SELECT id FROM orders WHERE id = $1 AND business_id = $2", [
-    orderId,
-    ctx.business.id,
-  ]);
+  const ownRes = await query<{
+    id: string;
+    session_id: string;
+    customer_phone: string;
+    type: "digital" | "fisico";
+    product_id: string;
+  }>(
+    "SELECT id, session_id, customer_phone, type, product_id FROM orders WHERE id = $1 AND business_id = $2",
+    [orderId, ctx.business.id]
+  );
   if (ownRes.rowCount === 0) return NextResponse.json({ error: "Pedido no encontrado" }, { status: 404 });
+  const ord = ownRes.rows[0];
+
+  const waConfig = buildWhatsAppConfig(ctx.business);
 
   if (status === "paid") {
-    const waConfig = buildWhatsAppConfig(ctx.business);
     const result = await fulfillOrderPaid(orderId, Boolean(waConfig.dryRun));
     return NextResponse.json(result);
   }
 
-  if (["pending", "shipped", "delivered", "cancelled"].includes(status)) {
-    await query("UPDATE orders SET status = $2 WHERE id = $1", [orderId, status]);
+  if (["pending", "preparing", "on_the_way", "shipped", "delivered", "cancelled"].includes(status)) {
+    const driverName = body.driverName !== undefined ? String(body.driverName).trim() || null : null;
+    const driverPhone =
+      body.driverPhone !== undefined ? String(body.driverPhone).trim() || null : null;
+
+    await query(
+      `UPDATE orders
+       SET status = $2,
+           status_updated_at = NOW(),
+           driver_name = COALESCE($3, driver_name),
+           driver_phone = COALESCE($4, driver_phone)
+       WHERE id = $1`,
+      [orderId, status, driverName, driverPhone]
+    );
+
+    const shortId = orderId.slice(0, 8).toUpperCase();
+    const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(
+      /\/$/,
+      ""
+    );
+    const trackLine =
+      ord.type === "fisico" && ctx.business.delivery_tracking_enabled !== false
+        ? `\n\n📍 Sigue tu pedido en vivo:\n${appBase}/pedido/${orderId}`
+        : "";
+
+    let notifyMsg = "";
+    if (status === "preparing") {
+      notifyMsg = `🍳 *Pedido #${shortId} en preparación*\nEn *${ctx.business.name}* ya estamos preparando tu pedido. Te avisamos apenas salga el domiciliario.${trackLine}`;
+    } else if (status === "on_the_way" || status === "shipped") {
+      const driverPart = driverName
+        ? `\nDomiciliario: *${driverName}*${driverPhone ? ` (${driverPhone})` : ""}`
+        : "";
+      notifyMsg = `🛵 *¡Tu pedido #${shortId} va en camino!*\nSalió de *${ctx.business.name}* hacia tu dirección.${driverPart}${trackLine}`;
+    } else if (status === "delivered") {
+      notifyMsg = `✅ *¡Pedido #${shortId} entregado!*\nGracias por pedir en *${ctx.business.name}*. ¡Que lo disfrutes!`;
+    }
+
+    if (notifyMsg) {
+      const sent = await sendWhatsAppText(waConfig, ord.customer_phone, notifyMsg);
+      await query(
+        `INSERT INTO messages (business_id, session_id, direction, sender, msg_type, content, wa_message_id)
+         VALUES ($1, $2, 'outbound', 'bot', 'text', $3, $4)`,
+        [ctx.business.id, ord.session_id, notifyMsg, sent.waMessageId || null]
+      );
+    }
+
     return NextResponse.json({ ok: true });
   }
 

@@ -13,6 +13,7 @@ import {
   getQueueForDate,
   parseClosedDates,
 } from "./appointments";
+import { buildWompiCheckoutUrl } from "./wompi";
 import {
   OutboundUiMessage,
   WhatsAppSendConfig,
@@ -60,6 +61,11 @@ export interface BusinessRow {
   lunch_end?: string | null;
   closed_dates?: string | null;
   same_day_only?: boolean;
+  wompi_enabled?: boolean;
+  wompi_public_key?: string | null;
+  wompi_integrity_secret?: string | null;
+  wompi_events_secret?: string | null;
+  delivery_tracking_enabled?: boolean;
   enable_digital?: boolean;
   enable_physical?: boolean;
   enable_appointments?: boolean;
@@ -519,6 +525,71 @@ export async function processInboundMessage(
     business.enable_appointments &&
     !isQueueKeyword &&
     ["agendar", "turno", "cita", "reservar", "servicio"].some((kw) => lower.includes(kw));
+
+  const isOrderStatusKeyword =
+    !FREE_TEXT_STEPS.has(session.step) &&
+    [
+      "mi pedido",
+      "como va mi pedido",
+      "cómo va mi pedido",
+      "estado de mi pedido",
+      "estado del pedido",
+      "rastrear pedido",
+      "seguir pedido",
+    ].some((kw) => lower.includes(kw));
+
+  if (
+    (input.interactiveId === "VER_MI_PEDIDO" || (!input.interactiveId && isOrderStatusKeyword)) &&
+    business.enable_physical !== false
+  ) {
+    const ordRes = await query<{
+      id: string;
+      status: string;
+      total: string;
+      driver_name: string | null;
+      product_name: string;
+    }>(
+      `SELECT o.id, o.status, o.total, o.driver_name, p.name AS product_name
+       FROM orders o
+       JOIN products p ON p.id = o.product_id
+       WHERE o.business_id = $1 AND o.customer_phone = $2 AND o.status <> 'cancelled'
+       ORDER BY o.created_at DESC
+       LIMIT 1`,
+      [business.id, input.fromPhone]
+    );
+    if (ordRes.rowCount === 0) {
+      await emit(
+        sendWhatsAppButtons(waConfig, input.fromPhone, "No tienes pedidos recientes registrados.", [
+          { id: "VOLVER_INICIO", title: "Menú principal" },
+        ])
+      );
+      return { session, replies };
+    }
+    const ord = ordRes.rows[0];
+    const statusLabels: Record<string, string> = {
+      pending: "⏳ Pendiente de pago / confirmación",
+      paid: "✅ Pagado / Confirmado",
+      preparing: "🍳 En preparación en cocina",
+      on_the_way: "🛵 Domiciliario en camino",
+      shipped: "🛵 Enviado / En camino",
+      delivered: "✅ Entregado",
+    };
+    const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
+    const trackLine =
+      business.delivery_tracking_enabled !== false
+        ? `\n📍 Seguimiento en vivo:\n${appBase}/pedido/${ord.id}`
+        : "";
+    const driverLine = ord.driver_name ? `\n🛵 Domiciliario: *${ord.driver_name}*` : "";
+    await emit(
+      sendWhatsAppButtons(
+        waConfig,
+        input.fromPhone,
+        `📦 *Pedido #${ord.id.slice(0, 8).toUpperCase()}*\nProducto: *${ord.product_name}*\nTotal: ${formatMoney(ord.total, business.currency)}\nEstado: *${statusLabels[ord.status] || ord.status}*${driverLine}${trackLine}`,
+        [{ id: "VOLVER_INICIO", title: "Menú principal" }]
+      )
+    );
+    return { session, replies };
+  }
 
   // Consultar estado en vivo de la fila de turnos (incluso desde paso INICIO)
   if (
@@ -1439,7 +1510,33 @@ async function createOrderAndSendPayment(
       JSON.stringify(finalCaptured),
     ]
   );
-  const orderId = orderRes.rows[0].id.slice(0, 8).toUpperCase();
+  const fullOrderId = orderRes.rows[0].id;
+  const orderId = fullOrderId.slice(0, 8).toUpperCase();
+  const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
+
+  let wompiLine = "";
+  if (
+    business.wompi_enabled &&
+    business.wompi_public_key &&
+    business.wompi_integrity_secret
+  ) {
+    const reference = `ORD_${fullOrderId}`;
+    const checkoutUrl = buildWompiCheckoutUrl({
+      publicKey: business.wompi_public_key,
+      integritySecret: business.wompi_integrity_secret,
+      reference,
+      amountInCents: Math.round(total * 100),
+      currency: business.currency || "COP",
+      redirectUrl: `${appBase}/pedido/${fullOrderId}`,
+    });
+    await query("UPDATE orders SET payment_ref = $2 WHERE id = $1", [fullOrderId, reference]);
+    wompiLine = `\n\n💳 *Paga en línea con Wompi (Nequi / PSE / Bancolombia / Tarjeta):*\n${checkoutUrl}`;
+  }
+
+  const trackingLine =
+    product.type === "fisico" && business.delivery_tracking_enabled !== false
+      ? `\n\n📍 *Sigue tu pedido en tiempo real aquí:*\n${appBase}/pedido/${fullOrderId}`
+      : "";
 
   await upsertCustomer(business.id, session.phone, {
     cedula: finalCaptured.cedula,
@@ -1467,12 +1564,13 @@ async function createOrderAndSendPayment(
 
   const summary =
     product.type === "digital"
-      ? `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nTotal a pagar: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}`
-      : `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\n${shippingLine}\nTotal productos${shipping > 0 ? " + domicilio" : ""}: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}`;
+      ? `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nTotal a pagar: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}${wompiLine}`
+      : `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\n${shippingLine}\nTotal productos${shipping > 0 ? " + domicilio" : ""}: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}${wompiLine}${trackingLine}`;
 
   await emit(
     sendWhatsAppButtons(waConfig, session.phone, summary, [
       { id: "MODO_ASESOR", title: "Enviar comprobante" },
+      ...(product.type === "fisico" ? [{ id: "VER_MI_PEDIDO", title: "📍 Ver mi pedido" }] : []),
       { id: "VOLVER_INICIO", title: "Menú principal" },
     ])
   );
@@ -1487,7 +1585,7 @@ async function createOrderAndSendPayment(
   }
 }
 
-export async function fulfillOrderPaid(orderId: string, dryRun = false) {
+export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentRef?: string) {
   const orderRes = await query<{
     id: string;
     business_id: string;
@@ -1496,12 +1594,13 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false) {
     customer_phone: string;
     type: "digital" | "fisico";
     status: string;
+    total: string;
     customer_data: Record<string, string>;
   }>("SELECT * FROM orders WHERE id = $1", [orderId]);
 
   if (orderRes.rowCount === 0) throw new Error("Pedido no encontrado");
   const order = orderRes.rows[0];
-  if (order.status === "paid" || order.status === "delivered") {
+  if (order.status !== "pending") {
     return { alreadyPaid: true };
   }
 
@@ -1514,14 +1613,21 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false) {
   const product = prodRes.rows[0];
   if (!business || !product) throw new Error("Negocio o producto no encontrado");
 
-  await query("UPDATE orders SET status = 'paid' WHERE id = $1", [order.id]);
+  await query(
+    `UPDATE orders
+     SET status = 'paid',
+         status_updated_at = NOW(),
+         payment_ref = COALESCE($2, payment_ref)
+     WHERE id = $1`,
+    [order.id, paymentRef || null]
+  );
 
   if (product.type === "fisico") {
     await query("UPDATE products SET stock = GREATEST(stock - 1, 0) WHERE id = $1", [product.id]);
   }
 
   const waConfig = buildWhatsAppConfig(business, dryRun);
-
+  const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
   const shortId = order.id.slice(0, 8).toUpperCase();
   let deliveredMessage: OutboundUiMessage;
   if (product.type === "digital") {
@@ -1540,10 +1646,14 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false) {
       content: sent.text,
       waMessageId: sent.waMessageId,
     });
-    await query("UPDATE orders SET status = 'delivered' WHERE id = $1", [order.id]);
+    await query("UPDATE orders SET status = 'delivered', status_updated_at = NOW() WHERE id = $1", [order.id]);
     deliveredMessage = sent;
   } else {
-    const msg = `✅ *¡Pago confirmado (#${shortId})!*\nTu pedido de *${product.name}* pasó a despacho hacia *${order.customer_data?.direccion || ""}, ${order.customer_data?.ciudad || ""}*. Te avisaremos por aquí cuando salga.`;
+    const trackLine =
+      business.delivery_tracking_enabled !== false
+        ? `\n\n📍 Sigue tu pedido en vivo:\n${appBase}/pedido/${order.id}`
+        : "";
+    const msg = `✅ *¡Pago confirmado (#${shortId})!*\nTu pedido de *${product.name}* pasó a cocina/preparación para envío hacia *${order.customer_data?.direccion || ""}, ${order.customer_data?.ciudad || ""}*. Te avisaremos por aquí cada avance.${trackLine}`;
     const sent = await sendWhatsAppText(waConfig, order.customer_phone, msg);
     await saveMessage({
       businessId: business.id,
@@ -1555,6 +1665,14 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false) {
       waMessageId: sent.waMessageId,
     });
     deliveredMessage = sent;
+  }
+
+  if (business.alert_phone && !waConfig.dryRun) {
+    await sendWhatsAppText(
+      waConfig,
+      business.alert_phone,
+      `💸 *Pago confirmado Pedido #${shortId}* en *${business.name}* (${formatMoney(order.total, business.currency)}). Ya puedes pasarlo a preparación.`
+    );
   }
 
   await updateSession(order.session_id, { step: "ENTREGADO", botPaused: false });

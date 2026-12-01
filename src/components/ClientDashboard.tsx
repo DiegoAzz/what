@@ -63,6 +63,11 @@ interface BusinessData {
   lunch_end?: string;
   closed_dates?: string;
   same_day_only?: boolean;
+  wompi_enabled?: boolean;
+  wompi_public_key?: string;
+  has_wompi_integrity_secret?: boolean;
+  has_wompi_events_secret?: boolean;
+  delivery_tracking_enabled?: boolean;
   enable_digital: boolean;
   enable_physical: boolean;
   enable_appointments: boolean;
@@ -133,6 +138,8 @@ interface Order {
   type: "digital" | "fisico";
   total: string;
   status: string;
+  driver_name?: string | null;
+  driver_phone?: string | null;
   customer_data: Record<string, string>;
   created_at: string;
 }
@@ -197,6 +204,10 @@ export default function ClientDashboard({
   const [mapOrder, setMapOrder] = useState<Order | null>(null);
   const [toast, setToast] = useState("");
   const [humanReply, setHumanReply] = useState("");
+  const [wompiIntegrityInput, setWompiIntegrityInput] = useState("");
+  const [wompiEventsInput, setWompiEventsInput] = useState("");
+  const [driverNameInput, setDriverNameInput] = useState("");
+  const [driverPhoneInput, setDriverPhoneInput] = useState("");
 
   // Add / Edit service form
   const [showAddSrv, setShowAddSrv] = useState(false);
@@ -483,8 +494,24 @@ export default function ClientDashboard({
         lunch_end: biz.lunch_end || "13:30",
         closed_dates: biz.closed_dates || "",
         same_day_only: Boolean(biz.same_day_only),
+        wompi_enabled: Boolean(biz.wompi_enabled),
+        wompi_public_key: biz.wompi_public_key || "",
+        ...(wompiIntegrityInput.trim() ? { wompi_integrity_secret: wompiIntegrityInput.trim() } : {}),
+        ...(wompiEventsInput.trim() ? { wompi_events_secret: wompiEventsInput.trim() } : {}),
+        delivery_tracking_enabled: biz.delivery_tracking_enabled ?? true,
       }),
     });
+    if (wompiIntegrityInput.trim() || wompiEventsInput.trim()) {
+      setBiz({
+        ...biz,
+        has_wompi_integrity_secret:
+          biz.has_wompi_integrity_secret || Boolean(wompiIntegrityInput.trim()),
+        has_wompi_events_secret:
+          biz.has_wompi_events_secret || Boolean(wompiEventsInput.trim()),
+      });
+      setWompiIntegrityInput("");
+      setWompiEventsInput("");
+    }
     notify("Configuración guardada");
   }
 
@@ -746,14 +773,34 @@ export default function ClientDashboard({
     loadInbox();
   }
 
-  async function updateOrderStatus(orderId: string, status: string) {
+  async function updateOrderStatus(
+    orderId: string,
+    status: string,
+    driver?: { name?: string; phone?: string }
+  ) {
     const res = await fetch("/api/client/orders", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ businessId, orderId, status }),
+      body: JSON.stringify({
+        businessId,
+        orderId,
+        status,
+        driverName: driver?.name,
+        driverPhone: driver?.phone,
+      }),
     });
     if (res.ok) {
-      notify(status === "paid" ? "Pago confirmado y entrega procesada" : "Pedido actualizado");
+      notify(
+        status === "paid"
+          ? "Pago confirmado y entrega procesada"
+          : status === "preparing"
+          ? "Pedido pasado a cocina (cliente notificado)"
+          : status === "on_the_way"
+          ? "Domiciliario enviado (cliente notificado)"
+          : status === "delivered"
+          ? "Pedido marcado como entregado"
+          : "Pedido actualizado"
+      );
       loadOrders();
       loadProducts();
     }
@@ -2085,6 +2132,105 @@ export default function ClientDashboard({
               </div>
             )}
 
+            {/* Wompi & Delivery Tracking Config */}
+            {(biz.enable_physical || biz.enable_digital) && (
+              <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-white">
+                    💳 Pagos en línea con Wompi (Opcional) &amp; Delivery en Vivo
+                  </span>
+                  {biz.enable_physical && (
+                    <label className="flex items-center gap-2 cursor-pointer text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={biz.delivery_tracking_enabled ?? true}
+                        onChange={(e) =>
+                          setBiz({ ...biz, delivery_tracking_enabled: e.target.checked })
+                        }
+                        className="accent-emerald-500 w-4 h-4"
+                      />
+                      <span>🛵 Habilitar link de seguimiento Delivery en tiempo real</span>
+                    </label>
+                  )}
+                </div>
+
+                <label className="flex items-center gap-2 cursor-pointer text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(biz.wompi_enabled)}
+                    onChange={(e) => setBiz({ ...biz, wompi_enabled: e.target.checked })}
+                    className="accent-emerald-500 w-4 h-4"
+                  />
+                  <span>Habilitar botón/link de pago automático con Wompi Colombia (Nequi / PSE / Tarjeta)</span>
+                </label>
+
+                {biz.wompi_enabled && (
+                  <div className="space-y-3 pt-2 border-t border-slate-800">
+                    <div className="text-slate-400 flex flex-wrap items-center gap-2">
+                      <span>URL Webhook Eventos en Wompi:</span>
+                      <code className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-emerald-400">
+                        https://what.appzplay.online/api/webhook/wompi
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const url = `${window.location.origin}/api/webhook/wompi`;
+                          navigator.clipboard?.writeText(url);
+                          notify("URL Webhook Wompi copiada");
+                        }}
+                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                      >
+                        Copiar
+                      </button>
+                    </div>
+                    <div className="grid md:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-slate-400 mb-1">Llave Pública Wompi (Public Key)</label>
+                        <input
+                          value={biz.wompi_public_key || ""}
+                          onChange={(e) => setBiz({ ...biz, wompi_public_key: e.target.value })}
+                          placeholder="pub_prod_... o pub_test_..."
+                          className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">
+                          Secreto de Integridad {biz.has_wompi_integrity_secret ? "(✓ guardado)" : ""}
+                        </label>
+                        <input
+                          type="password"
+                          value={wompiIntegrityInput}
+                          onChange={(e) => setWompiIntegrityInput(e.target.value)}
+                          placeholder={
+                            biz.has_wompi_integrity_secret
+                              ? "Dejar vacío para conservar el actual"
+                              : "prod_integrity_..."
+                          }
+                          className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">
+                          Secreto de Eventos {biz.has_wompi_events_secret ? "(✓ guardado)" : ""}
+                        </label>
+                        <input
+                          type="password"
+                          value={wompiEventsInput}
+                          onChange={(e) => setWompiEventsInput(e.target.value)}
+                          placeholder={
+                            biz.has_wompi_events_secret
+                              ? "Dejar vacío para conservar el actual"
+                              : "prod_events_..."
+                          }
+                          className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 font-mono"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div>
               <label className="block text-slate-400 mb-1">Mensaje de Bienvenida (Paso INICIO)</label>
               <textarea
@@ -2256,77 +2402,153 @@ export default function ClientDashboard({
 
         {/* TAB 4: ORDERS */}
         {tab === "orders" && (biz.enable_digital || biz.enable_physical) && (
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
-                  <tr>
-                    <th className="p-3">Pedido / Producto</th>
-                    <th className="p-3">Cliente</th>
-                    <th className="p-3">Total</th>
-                    <th className="p-3">Estado</th>
-                    <th className="p-3 text-right">Acción</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {orders.map((o) => (
-                    <tr key={o.id}>
-                      <td className="p-3">
-                        <div className="font-semibold text-white">{o.product_name}</div>
-                        <div className="text-slate-400 font-mono">
-                          #{o.id.slice(0, 8).toUpperCase()} · {o.type}
-                        </div>
-                      </td>
-                      <td className="p-3">
-                        <div>{o.customer_data?.nombre || o.customer_phone}</div>
-                        <div className="text-slate-400">
-                          {o.customer_data?.correo ||
-                            `${o.customer_data?.ciudad || ""} ${o.customer_data?.direccion || ""}`}
-                        </div>
-                        {o.customer_data?.distance_km && (
-                          <div className="text-emerald-400 font-medium mt-0.5">
-                            📏 {o.customer_data.distance_km} km de distancia
-                          </div>
-                        )}
-                      </td>
-                      <td className="p-3 font-semibold text-emerald-400">{formatMoney(o.total, biz.currency)}</td>
-                      <td className="p-3">
-                        <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-200">
-                          {o.status}
-                        </span>
-                      </td>
-                      <td className="p-3 text-right space-x-2 whitespace-nowrap">
-                        {o.customer_data?.customer_lat && o.customer_data?.customer_lng && (
-                          <button
-                            onClick={() => setMapOrder(o)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-500/40 text-sky-300 hover:bg-sky-500/10 cursor-pointer"
-                          >
-                            <MapPin className="w-3.5 h-3.5" />
-                            Ver Mapa
-                          </button>
-                        )}
-                        {o.status === "pending" && (
-                          <button
-                            onClick={() => updateOrderStatus(o.id, "paid")}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Confirmar Pago / Entregar
-                          </button>
-                        )}
-                        {o.status === "paid" && o.type === "fisico" && (
-                          <button
-                            onClick={() => updateOrderStatus(o.id, "shipped")}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 cursor-pointer"
-                          >
-                            Marcar Enviado
-                          </button>
-                        )}
-                      </td>
+          <div className="space-y-3">
+            {biz.enable_physical && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-300 font-medium">🛵 Domiciliario por defecto (opcional al despachar):</span>
+                <input
+                  value={driverNameInput}
+                  onChange={(e) => setDriverNameInput(e.target.value)}
+                  placeholder="Nombre domiciliario (ej. Juan)"
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700"
+                />
+                <input
+                  value={driverPhoneInput}
+                  onChange={(e) => setDriverPhoneInput(e.target.value)}
+                  placeholder="Tel domiciliario (ej. 3001234567)"
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+            )}
+
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="p-3">Pedido / Producto</th>
+                      <th className="p-3">Cliente</th>
+                      <th className="p-3">Total</th>
+                      <th className="p-3">Estado</th>
+                      <th className="p-3 text-right">Acción</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800">
+                    {orders.map((o) => {
+                      const statusMeta: Record<string, { label: string; cls: string }> = {
+                        pending: { label: "Pendiente", cls: "bg-amber-500/20 text-amber-300" },
+                        paid: { label: "Pagado", cls: "bg-emerald-500/20 text-emerald-300" },
+                        preparing: { label: "🍳 En cocina", cls: "bg-orange-500/20 text-orange-300" },
+                        on_the_way: { label: "🛵 En camino", cls: "bg-sky-500/20 text-sky-300" },
+                        shipped: { label: "🛵 Enviado", cls: "bg-sky-500/20 text-sky-300" },
+                        delivered: { label: "✅ Entregado", cls: "bg-emerald-600/25 text-emerald-300" },
+                        cancelled: { label: "Cancelado", cls: "bg-red-500/20 text-red-300" },
+                      };
+                      const st = statusMeta[o.status] || {
+                        label: o.status,
+                        cls: "bg-slate-800 text-slate-200",
+                      };
+                      return (
+                        <tr key={o.id}>
+                          <td className="p-3">
+                            <div className="font-semibold text-white">{o.product_name}</div>
+                            <div className="text-slate-400 font-mono">
+                              #{o.id.slice(0, 8).toUpperCase()} · {o.type}
+                            </div>
+                          </td>
+                          <td className="p-3">
+                            <div>{o.customer_data?.nombre || o.customer_phone}</div>
+                            <div className="text-slate-400">
+                              {o.customer_data?.correo ||
+                                `${o.customer_data?.ciudad || ""} ${o.customer_data?.direccion || ""}`}
+                            </div>
+                            {o.customer_data?.distance_km && (
+                              <div className="text-emerald-400 font-medium mt-0.5">
+                                📏 {o.customer_data.distance_km} km de distancia
+                              </div>
+                            )}
+                            {o.driver_name && (
+                              <div className="text-sky-300 mt-0.5">
+                                🛵 {o.driver_name} {o.driver_phone ? `(${o.driver_phone})` : ""}
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-3 font-semibold text-emerald-400">
+                            {formatMoney(o.total, biz.currency)}
+                          </td>
+                          <td className="p-3">
+                            <span className={`px-2 py-0.5 rounded-full font-medium ${st.cls}`}>
+                              {st.label}
+                            </span>
+                          </td>
+                          <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                            {o.type === "fisico" && (
+                              <Link
+                                href={`/pedido/${o.id}`}
+                                target="_blank"
+                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-200"
+                              >
+                                Rastreo
+                                <ExternalLink className="w-3 h-3" />
+                              </Link>
+                            )}
+                            {o.customer_data?.customer_lat && o.customer_data?.customer_lng && (
+                              <button
+                                onClick={() => setMapOrder(o)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-500/40 text-sky-300 hover:bg-sky-500/10 cursor-pointer"
+                              >
+                                <MapPin className="w-3.5 h-3.5" />
+                                Mapa
+                              </button>
+                            )}
+                            {o.status === "pending" && (
+                              <button
+                                onClick={() => updateOrderStatus(o.id, "paid")}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Confirmar Pago
+                              </button>
+                            )}
+                            {(o.status === "paid" || (o.status === "pending" && o.type === "fisico")) &&
+                              o.type === "fisico" && (
+                                <button
+                                  onClick={() => updateOrderStatus(o.id, "preparing")}
+                                  className="px-2.5 py-1.5 rounded-lg bg-orange-500/20 border border-orange-500/40 text-orange-300 hover:bg-orange-500/30 font-semibold cursor-pointer"
+                                >
+                                  🍳 En cocina
+                                </button>
+                              )}
+                            {(o.status === "preparing" || o.status === "paid") &&
+                              o.type === "fisico" && (
+                                <button
+                                  onClick={() =>
+                                    updateOrderStatus(o.id, "on_the_way", {
+                                      name: driverNameInput.trim() || undefined,
+                                      phone: driverPhoneInput.trim() || undefined,
+                                    })
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 hover:bg-sky-500/30 font-semibold cursor-pointer"
+                                >
+                                  🛵 Enviar Domiciliario
+                                </button>
+                              )}
+                            {(o.status === "on_the_way" || o.status === "shipped") &&
+                              o.type === "fisico" && (
+                                <button
+                                  onClick={() => updateOrderStatus(o.id, "delivered")}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                                >
+                                  ✅ Entregado
+                                </button>
+                              )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}

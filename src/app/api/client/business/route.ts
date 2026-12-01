@@ -51,6 +51,11 @@ export async function GET(request: Request) {
       lunch_end: business.lunch_end || "13:30",
       closed_dates: business.closed_dates || "",
       same_day_only: business.same_day_only ?? false,
+      wompi_enabled: business.wompi_enabled ?? false,
+      wompi_public_key: business.wompi_public_key || "",
+      has_wompi_integrity_secret: Boolean(business.wompi_integrity_secret),
+      has_wompi_events_secret: Boolean(business.wompi_events_secret),
+      delivery_tracking_enabled: business.delivery_tracking_enabled ?? true,
       enable_digital: business.enable_digital ?? true,
       enable_physical: business.enable_physical ?? true,
       enable_appointments: business.enable_appointments ?? false,
@@ -107,7 +112,12 @@ export async function PATCH(request: Request) {
          lunch_start = COALESCE($24, lunch_start),
          lunch_end = COALESCE($25, lunch_end),
          closed_dates = COALESCE($26, closed_dates),
-         same_day_only = COALESCE($27, same_day_only)
+         same_day_only = COALESCE($27, same_day_only),
+         wompi_enabled = COALESCE($28, wompi_enabled),
+         wompi_public_key = COALESCE($29, wompi_public_key),
+         wompi_integrity_secret = COALESCE($30, wompi_integrity_secret),
+         wompi_events_secret = COALESCE($31, wompi_events_secret),
+         delivery_tracking_enabled = COALESCE($32, delivery_tracking_enabled)
      WHERE id = $1`,
     [
       ctx.business.id,
@@ -137,6 +147,11 @@ export async function PATCH(request: Request) {
       body.lunch_end ?? null,
       body.closed_dates ?? null,
       body.same_day_only !== undefined ? Boolean(body.same_day_only) : null,
+      body.wompi_enabled !== undefined ? Boolean(body.wompi_enabled) : null,
+      body.wompi_public_key !== undefined ? (String(body.wompi_public_key).trim() || null) : null,
+      body.wompi_integrity_secret ? String(body.wompi_integrity_secret).trim() : null,
+      body.wompi_events_secret ? String(body.wompi_events_secret).trim() : null,
+      body.delivery_tracking_enabled !== undefined ? Boolean(body.delivery_tracking_enabled) : null,
     ]
   );
 
