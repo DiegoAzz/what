@@ -671,12 +671,17 @@ export async function processInboundMessage(
   }
 
   if (input.interactiveId === "CAT_ALL_PRODS") {
+    const prodBtns: Array<{ id: string; title: string }> = [];
+    if (business.enable_digital !== false) prodBtns.push({ id: "CAT_DIGITAL", title: "💻 Digitales" });
+    if (business.enable_physical !== false) prodBtns.push({ id: "CAT_FISICO", title: "📦 Físicos" });
+    prodBtns.push({ id: "VOLVER_INICIO", title: "⬅️ Menú" });
     await emit(
-      sendWhatsAppButtons(waConfig, input.fromPhone, "¿Qué tipo de productos quieres ver?", [
-        { id: "CAT_DIGITAL", title: "💻 Digitales" },
-        { id: "CAT_FISICO", title: "📦 Físicos" },
-        { id: "VOLVER_INICIO", title: "⬅️ Menú" },
-      ])
+      sendWhatsAppButtons(
+        waConfig,
+        input.fromPhone,
+        prodBtns.length > 1 ? "¿Qué tipo de productos quieres ver?" : "Vuelve al menú principal:",
+        prodBtns
+      )
     );
     return { session, replies };
   }
@@ -1026,6 +1031,13 @@ export async function processInboundMessage(
   // 2. Categoría elegida -> Lista de productos desde PostgreSQL
   if (input.interactiveId === "CAT_DIGITAL" || input.interactiveId === "CAT_FISICO") {
     const typeFilter = input.interactiveId === "CAT_DIGITAL" ? "digital" : "fisico";
+    if (
+      (typeFilter === "digital" && business.enable_digital === false) ||
+      (typeFilter === "fisico" && business.enable_physical === false)
+    ) {
+      await sendWelcome();
+      return { session, replies };
+    }
     const prodRes = await query<ProductRow>(
       `SELECT * FROM products
        WHERE business_id = $1 AND active = TRUE AND type = $2

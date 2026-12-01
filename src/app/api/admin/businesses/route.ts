@@ -22,7 +22,7 @@ export async function GET() {
     `SELECT b.*,
             u.email AS owner_email,
             u.name AS owner_name,
-            (SELECT COUNT(*)::int FROM products p WHERE p.business_id = b.id) AS products_count,
+            (SELECT COUNT(*)::int FROM products p WHERE p.business_id = b.id AND ((b.enable_digital AND p.type = 'digital') OR (b.enable_physical AND p.type = 'fisico'))) AS products_count,
             (SELECT COUNT(*)::int FROM orders o WHERE o.business_id = b.id) AS orders_count,
             (SELECT COUNT(*)::int FROM services s WHERE s.business_id = b.id) AS services_count,
             (SELECT COUNT(*)::int FROM appointments a WHERE a.business_id = b.id) AS appointments_count,

@@ -1086,7 +1086,16 @@ export default function ClientDashboard({
         <nav className="flex flex-wrap gap-2">
           {[
             ...(biz.enable_digital || biz.enable_physical
-              ? [{ id: "products", label: `Productos (${products.length})`, icon: Package }]
+              ? [
+                  {
+                    id: "products",
+                    label: `Productos (${
+                      products.filter((p) => (p.type === "digital" ? biz.enable_digital : biz.enable_physical))
+                        .length
+                    })`,
+                    icon: Package,
+                  },
+                ]
               : []),
             ...(biz.enable_appointments
               ? [{ id: "services", label: `Turnos (${services.length} · ${appointments.length})`, icon: Calendar }]
@@ -1293,7 +1302,9 @@ export default function ClientDashboard({
             )}
 
             <div className="grid md:grid-cols-2 gap-3">
-              {products.map((p) => (
+              {products
+                .filter((p) => (p.type === "digital" ? biz.enable_digital : biz.enable_physical))
+                .map((p) => (
                 <div
                   key={p.id}
                   className={`bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2 text-xs ${

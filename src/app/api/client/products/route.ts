@@ -7,9 +7,16 @@ export async function GET(request: Request) {
   const ctx = await requireClientBusiness(searchParams.get("businessId"));
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
+  const allowedTypes: string[] = [];
+  if (ctx.business.enable_digital !== false) allowedTypes.push("digital");
+  if (ctx.business.enable_physical !== false) allowedTypes.push("fisico");
+  if (allowedTypes.length === 0) {
+    return NextResponse.json({ products: [] });
+  }
+
   const res = await query(
-    "SELECT * FROM products WHERE business_id = $1 ORDER BY created_at DESC",
-    [ctx.business.id]
+    "SELECT * FROM products WHERE business_id = $1 AND type = ANY($2::text[]) ORDER BY created_at DESC",
+    [ctx.business.id, allowedTypes]
   );
   return NextResponse.json({ products: res.rows });
 }
