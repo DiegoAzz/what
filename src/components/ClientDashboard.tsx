@@ -1,0 +1,946 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
+import {
+  Package,
+  MessageSquare,
+  ShoppingCart,
+  Sliders,
+  Play,
+  LogOut,
+  Plus,
+  Trash2,
+  Pause,
+  Send,
+  ArrowLeft,
+  CheckCircle2,
+} from "lucide-react";
+
+interface BusinessData {
+  id: string;
+  name: string;
+  phone_number_id: string | null;
+  has_access_token: boolean;
+  alert_phone: string | null;
+  subscription_status: string;
+  welcome_message: string;
+  faq_text: string;
+  human_handoff_text: string;
+  shipping_cost: number;
+  payment_instructions: string;
+  verify_token: string;
+}
+
+interface Product {
+  id: string;
+  name: string;
+  type: "digital" | "fisico";
+  price: string;
+  stock: number;
+  short_desc: string;
+  long_desc: string;
+  delivery_url: string | null;
+  active: boolean;
+}
+
+interface ChatSession {
+  id: string;
+  phone: string;
+  contact_name: string | null;
+  step: string;
+  bot_paused: boolean;
+  last_interaction: string;
+  last_message: string | null;
+}
+
+interface ChatMessage {
+  id: string;
+  direction: "inbound" | "outbound";
+  sender: "customer" | "bot" | "human";
+  content: string;
+  created_at: string;
+}
+
+interface Order {
+  id: string;
+  product_name: string;
+  customer_phone: string;
+  type: "digital" | "fisico";
+  total: string;
+  status: string;
+  customer_data: Record<string, string>;
+  created_at: string;
+}
+
+interface SimReply {
+  text: string;
+  buttons?: Array<{ id: string; title: string }>;
+  list?: { buttonLabel: string; sectionTitle: string; rows: Array<{ id: string; title: string; description?: string }> };
+}
+
+export default function ClientDashboard({
+  businessId,
+  isSuperAdmin,
+}: {
+  businessId?: string;
+  isSuperAdmin: boolean;
+}) {
+  const router = useRouter();
+  const [tab, setTab] = useState<"products" | "funnel" | "inbox" | "orders" | "sim">("products");
+  const [biz, setBiz] = useState<BusinessData | null>(null);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>("");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [toast, setToast] = useState("");
+  const [humanReply, setHumanReply] = useState("");
+
+  // Add product form
+  const [showAddProd, setShowAddProd] = useState(false);
+  const [pName, setPName] = useState("");
+  const [pType, setPType] = useState<"digital" | "fisico">("digital");
+  const [pPrice, setPPrice] = useState("15");
+  const [pStock, setPStock] = useState("10");
+  const [pShort, setPShort] = useState("");
+  const [pLong, setPLong] = useState("");
+  const [pDelivery, setPDelivery] = useState("");
+
+  // Simulator state
+  const [simMessages, setSimMessages] = useState<
+    Array<{ from: "user" | "bot"; text: string; buttons?: SimReply["buttons"]; list?: SimReply["list"] }>
+  >([]);
+  const [simInput, setSimInput] = useState("");
+  const [simDrawer, setSimDrawer] = useState<SimReply["list"] | null>(null);
+
+  const qSuffix = businessId ? `?businessId=${encodeURIComponent(businessId)}` : "";
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(""), 3000);
+  };
+
+  const loadProducts = useCallback(async () => {
+    const res = await fetch(`/api/client/products${qSuffix}`);
+    if (res.ok) {
+      const data = await res.json();
+      setProducts(data.products || []);
+    }
+  }, [qSuffix]);
+
+  const loadInbox = useCallback(async () => {
+    const sep = qSuffix ? "&" : "?";
+    const url = selectedSessionId
+      ? `/api/client/inbox${qSuffix}${sep}sessionId=${encodeURIComponent(selectedSessionId)}`
+      : `/api/client/inbox${qSuffix}`;
+    const res = await fetch(url);
+    if (res.ok) {
+      const data = await res.json();
+      setSessions(data.sessions || []);
+      if (selectedSessionId) setMessages(data.messages || []);
+    }
+  }, [qSuffix, selectedSessionId]);
+
+  const loadOrders = useCallback(async () => {
+    const res = await fetch(`/api/client/orders${qSuffix}`);
+    if (res.ok) {
+      const data = await res.json();
+      setOrders(data.orders || []);
+    }
+  }, [qSuffix]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      fetch(`/api/client/business${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
+      fetch(`/api/client/products${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
+      fetch(`/api/client/orders${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
+    ]).then(([bData, pData, oData]) => {
+      if (cancelled) return;
+      if (bData) setBiz(bData.business);
+      if (pData) setProducts(pData.products || []);
+      if (oData) setOrders(oData.orders || []);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [qSuffix]);
+
+  useEffect(() => {
+    if (tab !== "inbox") return;
+    let cancelled = false;
+    const fetchInbox = () => {
+      const sep = qSuffix ? "&" : "?";
+      const url = selectedSessionId
+        ? `/api/client/inbox${qSuffix}${sep}sessionId=${encodeURIComponent(selectedSessionId)}`
+        : `/api/client/inbox${qSuffix}`;
+      fetch(url)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (cancelled || !data) return;
+          setSessions(data.sessions || []);
+          if (selectedSessionId) setMessages(data.messages || []);
+        });
+    };
+    fetchInbox();
+    const timer = setInterval(fetchInbox, 3500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [tab, qSuffix, selectedSessionId]);
+
+  async function handleLogout() {
+    await fetch("/api/auth/session", { method: "POST" });
+    router.push("/");
+    router.refresh();
+  }
+
+  async function addProduct(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch("/api/client/products", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        businessId,
+        name: pName,
+        type: pType,
+        price: Number(pPrice),
+        stock: Number(pStock),
+        short_desc: pShort,
+        long_desc: pLong,
+        delivery_url: pDelivery,
+      }),
+    });
+    if (!res.ok) {
+      const d = await res.json();
+      notify(d.error || "Error agregando producto");
+      return;
+    }
+    setShowAddProd(false);
+    setPName("");
+    setPShort("");
+    setPLong("");
+    setPDelivery("");
+    notify("Producto guardado en catálogo");
+    loadProducts();
+  }
+
+  async function toggleProduct(p: Product) {
+    await fetch("/api/client/products", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ businessId, id: p.id, active: !p.active }),
+    });
+    loadProducts();
+  }
+
+  async function deleteProduct(id: string) {
+    const sep = qSuffix ? "&" : "?";
+    await fetch(`/api/client/products${qSuffix}${sep}id=${id}`, { method: "DELETE" });
+    notify("Producto eliminado");
+    loadProducts();
+  }
+
+  async function saveFunnel(e: React.FormEvent) {
+    e.preventDefault();
+    if (!biz) return;
+    await fetch("/api/client/business", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        businessId,
+        name: biz.name,
+        welcome_message: biz.welcome_message,
+        faq_text: biz.faq_text,
+        human_handoff_text: biz.human_handoff_text,
+        shipping_cost: biz.shipping_cost,
+        alert_phone: biz.alert_phone,
+        payment_instructions: biz.payment_instructions,
+      }),
+    });
+    notify("Embudo actualizado");
+  }
+
+  async function toggleBotPause(session: ChatSession) {
+    await fetch("/api/client/inbox", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        businessId,
+        sessionId: session.id,
+        action: "toggle_pause",
+        botPaused: !session.bot_paused,
+      }),
+    });
+    loadInbox();
+  }
+
+  async function sendHumanMessage(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedSessionId || !humanReply.trim()) return;
+    await fetch("/api/client/inbox", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        businessId,
+        sessionId: selectedSessionId,
+        text: humanReply,
+      }),
+    });
+    setHumanReply("");
+    loadInbox();
+  }
+
+  async function updateOrderStatus(orderId: string, status: string) {
+    const res = await fetch("/api/client/orders", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ businessId, orderId, status }),
+    });
+    if (res.ok) {
+      notify(status === "paid" ? "Pago confirmado y entrega procesada" : "Pedido actualizado");
+      loadOrders();
+      loadProducts();
+    }
+  }
+
+  async function sendSim(payload: { textBody?: string; interactiveId?: string; label?: string }) {
+    const userLabel = payload.label || payload.textBody || payload.interactiveId || "";
+    if (userLabel) {
+      setSimMessages((prev) => [...prev, { from: "user", text: userLabel }]);
+    }
+    const res = await fetch("/api/client/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        businessId,
+        fromPhone: "573009998877",
+        textBody: payload.textBody,
+        interactiveId: payload.interactiveId,
+      }),
+    });
+    const data = await res.json();
+    const replies: SimReply[] = data.replies || [];
+    setSimMessages((prev) => [
+      ...prev,
+      ...replies.map((r) => ({ from: "bot" as const, text: r.text, buttons: r.buttons, list: r.list })),
+    ]);
+    loadOrders();
+  }
+
+  if (!biz) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center text-sm">
+        Cargando panel del negocio...
+      </div>
+    );
+  }
+
+  const activeSession = sessions.find((s) => s.id === selectedSessionId);
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6">
+      <div className="max-w-6xl mx-auto space-y-5">
+        {/* Header */}
+        <header className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2.5">
+              {isSuperAdmin && (
+                <Link
+                  href="/admin"
+                  className="p-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-300"
+                  title="Volver a Super-Admin"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </Link>
+              )}
+              <h1 className="text-lg font-bold">{biz.name}</h1>
+              <span
+                className={`text-xs px-2 py-0.5 rounded-full ${
+                  biz.subscription_status === "active"
+                    ? "bg-emerald-500/15 text-emerald-400"
+                    : "bg-amber-500/15 text-amber-300"
+                }`}
+              >
+                {biz.subscription_status}
+              </span>
+            </div>
+            <div className="text-xs text-slate-400">
+              {biz.phone_number_id && biz.has_access_token
+                ? `WhatsApp Cloud API conectado (${biz.phone_number_id})`
+                : "Modo prueba local (sin credenciales Meta cargadas aún)"}
+            </div>
+          </div>
+
+          <button
+            onClick={handleLogout}
+            className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1.5 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            Salir
+          </button>
+        </header>
+
+        {toast && (
+          <div className="p-3 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-medium">
+            {toast}
+          </div>
+        )}
+
+        {/* Navigation Tabs */}
+        <nav className="flex flex-wrap gap-2">
+          {[
+            { id: "products", label: `Productos (${products.length})`, icon: Package },
+            { id: "funnel", label: "Embudo y Config", icon: Sliders },
+            { id: "inbox", label: "Inbox en Vivo", icon: MessageSquare },
+            { id: "orders", label: `Pedidos (${orders.length})`, icon: ShoppingCart },
+            { id: "sim", label: "Probar mi Bot", icon: Play },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id as typeof tab)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-2 cursor-pointer transition ${
+                  active
+                    ? "bg-emerald-500 text-slate-950 font-semibold"
+                    : "bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800"
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* TAB 1: PRODUCTS */}
+        {tab === "products" && (
+          <div className="space-y-4">
+            <div className="flex justify-between items-center">
+              <h2 className="text-sm font-semibold">Catálogo Digital y Físico</h2>
+              <button
+                onClick={() => setShowAddProd((v) => !v)}
+                className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Agregar Producto
+              </button>
+            </div>
+
+            {showAddProd && (
+              <form
+                onSubmit={addProduct}
+                className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 space-y-3 text-xs"
+              >
+                <div className="grid md:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-slate-400 mb-1">Nombre *</label>
+                    <input
+                      required
+                      value={pName}
+                      onChange={(e) => setPName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Tipo *</label>
+                    <select
+                      value={pType}
+                      onChange={(e) => setPType(e.target.value as "digital" | "fisico")}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    >
+                      <option value="digital">Digital (entrega auto)</option>
+                      <option value="fisico">Físico (con envío)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Precio *</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      required
+                      value={pPrice}
+                      onChange={(e) => setPPrice(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                  {pType === "fisico" ? (
+                    <div>
+                      <label className="block text-slate-400 mb-1">Stock</label>
+                      <input
+                        type="number"
+                        value={pStock}
+                        onChange={(e) => setPStock(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-slate-400 mb-1">Link/PDF de entrega</label>
+                      <input
+                        value={pDelivery}
+                        onChange={(e) => setPDelivery(e.target.value)}
+                        placeholder="https://.../archivo.pdf"
+                        className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                      />
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">
+                    Descripción corta para menú WhatsApp (máx 72 caracteres) *
+                  </label>
+                  <input
+                    required
+                    maxLength={72}
+                    value={pShort}
+                    onChange={(e) => setPShort(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Descripción completa (Pitch) *</label>
+                  <textarea
+                    required
+                    rows={2}
+                    value={pLong}
+                    onChange={(e) => setPLong(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddProd(false)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-700 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                  >
+                    Guardar
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="grid md:grid-cols-2 gap-3">
+              {products.map((p) => (
+                <div
+                  key={p.id}
+                  className={`bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2 text-xs ${
+                    p.active ? "" : "opacity-55"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span
+                        className={`px-2 py-0.5 rounded font-medium mr-2 ${
+                          p.type === "digital"
+                            ? "bg-emerald-500/15 text-emerald-400"
+                            : "bg-sky-500/15 text-sky-300"
+                        }`}
+                      >
+                        {p.type}
+                      </span>
+                      <span className="font-semibold text-sm text-white">{p.name}</span>
+                    </div>
+                    <span className="font-bold text-emerald-400">${Number(p.price).toFixed(2)}</span>
+                  </div>
+                  <p className="text-slate-400">{p.short_desc}</p>
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                    <span className="text-slate-400">
+                      {p.type === "digital"
+                        ? `Entrega: ${p.delivery_url || "Sin URL"}`
+                        : `Stock: ${p.stock}`}
+                    </span>
+                    <div className="flex items-center gap-3">
+                      <button
+                        onClick={() => toggleProduct(p)}
+                        className="text-emerald-400 hover:underline cursor-pointer"
+                      >
+                        {p.active ? "Desactivar" : "Activar"}
+                      </button>
+                      <button
+                        onClick={() => deleteProduct(p.id)}
+                        className="text-red-400 hover:text-red-300 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: FUNNEL CONFIG */}
+        {tab === "funnel" && (
+          <form
+            onSubmit={saveFunnel}
+            className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 text-xs"
+          >
+            <div className="grid md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-slate-400 mb-1">Nombre comercial</label>
+                <input
+                  value={biz.name}
+                  onChange={(e) => setBiz({ ...biz, name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Costo de envío productos físicos</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={biz.shipping_cost}
+                  onChange={(e) => setBiz({ ...biz, shipping_cost: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">WhatsApp del dueño para alertas de pedidos</label>
+                <input
+                  value={biz.alert_phone || ""}
+                  onChange={(e) => setBiz({ ...biz, alert_phone: e.target.value })}
+                  placeholder="Ej. 573001234567"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Instrucciones de pago (Link / Nequi / Transferencia)</label>
+                <input
+                  value={biz.payment_instructions}
+                  onChange={(e) => setBiz({ ...biz, payment_instructions: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-slate-400 mb-1">Mensaje de Bienvenida (Paso INICIO)</label>
+              <textarea
+                rows={3}
+                value={biz.welcome_message}
+                onChange={(e) => setBiz({ ...biz, welcome_message: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+              />
+            </div>
+
+            <div>
+              <label className="block text-slate-400 mb-1">Preguntas Frecuentes (Botón Dudas)</label>
+              <textarea
+                rows={3}
+                value={biz.faq_text}
+                onChange={(e) => setBiz({ ...biz, faq_text: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+              />
+            </div>
+
+            <div>
+              <label className="block text-slate-400 mb-1">Mensaje al pasar a Asesor Humano</label>
+              <textarea
+                rows={2}
+                value={biz.human_handoff_text}
+                onChange={(e) => setBiz({ ...biz, human_handoff_text: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+            >
+              Guardar configuración del embudo
+            </button>
+          </form>
+        )}
+
+        {/* TAB 3: LIVE INBOX */}
+        {tab === "inbox" && (
+          <div className="grid md:grid-cols-3 gap-4 h-[560px]">
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-y-auto p-2 space-y-1.5">
+              <div className="px-2 py-1 text-xs font-semibold text-slate-400">
+                Conversaciones ({sessions.length})
+              </div>
+              {sessions.map((s) => (
+                <button
+                  key={s.id}
+                  onClick={() => setSelectedSessionId(s.id)}
+                  className={`w-full text-left p-3 rounded-xl text-xs transition cursor-pointer ${
+                    selectedSessionId === s.id
+                      ? "bg-emerald-500/15 border border-emerald-500/40"
+                      : "hover:bg-slate-800 border border-transparent"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-white">{s.contact_name || s.phone}</span>
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                      {s.bot_paused ? "Humano" : s.step}
+                    </span>
+                  </div>
+                  <div className="text-slate-400 truncate mt-1">{s.last_message || "..."}</div>
+                </button>
+              ))}
+            </div>
+
+            <div className="md:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl flex flex-col overflow-hidden">
+              {!activeSession ? (
+                <div className="flex-1 flex items-center justify-center text-xs text-slate-400">
+                  Selecciona un chat a la izquierda (o prueba tu bot en la pestaña &ldquo;Probar mi Bot&rdquo;)
+                </div>
+              ) : (
+                <>
+                  <div className="p-3 border-b border-slate-800 flex items-center justify-between text-xs">
+                    <div>
+                      <span className="font-semibold text-white">
+                        {activeSession.contact_name || activeSession.phone}
+                      </span>
+                      <span className="text-slate-400 ml-2">+{activeSession.phone}</span>
+                    </div>
+                    <button
+                      onClick={() => toggleBotPause(activeSession)}
+                      className={`px-3 py-1.5 rounded-lg font-medium flex items-center gap-1.5 cursor-pointer ${
+                        activeSession.bot_paused
+                          ? "bg-emerald-500 text-slate-950"
+                          : "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                      }`}
+                    >
+                      <Pause className="w-3.5 h-3.5" />
+                      {activeSession.bot_paused ? "Reactivar Bot" : "Pausar Bot"}
+                    </button>
+                  </div>
+
+                  <div className="flex-1 p-4 space-y-2.5 overflow-y-auto">
+                    {messages.map((m) => (
+                      <div
+                        key={m.id}
+                        className={`flex ${m.direction === "inbound" ? "justify-start" : "justify-end"}`}
+                      >
+                        <div
+                          className={`max-w-[80%] px-3 py-2 rounded-xl text-xs whitespace-pre-wrap ${
+                            m.direction === "inbound"
+                              ? "bg-slate-800 text-slate-100"
+                              : m.sender === "human"
+                              ? "bg-sky-600 text-white"
+                              : "bg-emerald-600 text-white"
+                          }`}
+                        >
+                          <div className="text-[11px] opacity-75 mb-0.5 uppercase">{m.sender}</div>
+                          {m.content}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <form onSubmit={sendHumanMessage} className="p-3 border-t border-slate-800 flex gap-2">
+                    <input
+                      value={humanReply}
+                      onChange={(e) => setHumanReply(e.target.value)}
+                      placeholder="Escribe respuesta manual (pausa el bot automáticamente)..."
+                      className="flex-1 px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs flex items-center gap-1 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Enviar
+                    </button>
+                  </form>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: ORDERS */}
+        {tab === "orders" && (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="p-3">Pedido / Producto</th>
+                    <th className="p-3">Cliente</th>
+                    <th className="p-3">Total</th>
+                    <th className="p-3">Estado</th>
+                    <th className="p-3 text-right">Acción</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {orders.map((o) => (
+                    <tr key={o.id}>
+                      <td className="p-3">
+                        <div className="font-semibold text-white">{o.product_name}</div>
+                        <div className="text-slate-400 font-mono">
+                          #{o.id.slice(0, 8).toUpperCase()} · {o.type}
+                        </div>
+                      </td>
+                      <td className="p-3">
+                        <div>{o.customer_data?.nombre || o.customer_phone}</div>
+                        <div className="text-slate-400">
+                          {o.customer_data?.correo ||
+                            `${o.customer_data?.ciudad || ""} ${o.customer_data?.direccion || ""}`}
+                        </div>
+                      </td>
+                      <td className="p-3 font-semibold text-emerald-400">${Number(o.total).toFixed(2)}</td>
+                      <td className="p-3">
+                        <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-200">
+                          {o.status}
+                        </span>
+                      </td>
+                      <td className="p-3 text-right space-x-2">
+                        {o.status === "pending" && (
+                          <button
+                            onClick={() => updateOrderStatus(o.id, "paid")}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Confirmar Pago / Entregar
+                          </button>
+                        )}
+                        {o.status === "paid" && o.type === "fisico" && (
+                          <button
+                            onClick={() => updateOrderStatus(o.id, "shipped")}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 cursor-pointer"
+                          >
+                            Marcar Enviado
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: LIVE SIMULATOR CONNECTED TO POSTGRES */}
+        {tab === "sim" && (
+          <div className="grid md:grid-cols-2 gap-4 items-start">
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3 text-xs">
+              <h2 className="text-sm font-semibold">Simulador en vivo con tu base de datos</h2>
+              <p className="text-slate-400">
+                Todo lo que pruebes aquí ejecuta el motor real del embudo contra tus productos en PostgreSQL y crea sesiones y pedidos reales en tu Inbox.
+              </p>
+              <button
+                onClick={() => {
+                  setSimMessages([]);
+                  sendSim({ textBody: "hola" });
+                }}
+                className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+              >
+                Iniciar / Reiniciar chat con &ldquo;Hola&rdquo;
+              </button>
+            </div>
+
+            <div className="relative bg-slate-900 border-2 border-slate-800 rounded-3xl h-[540px] flex flex-col overflow-hidden">
+              <div className="p-3 bg-slate-950 border-b border-slate-800 text-xs font-semibold">
+                {biz.name} · Prueba de Embudo
+              </div>
+              <div className="flex-1 p-3 space-y-2.5 overflow-y-auto">
+                {simMessages.map((m, idx) => (
+                  <div key={idx} className={`flex ${m.from === "user" ? "justify-end" : "justify-start"}`}>
+                    <div
+                      className={`max-w-[85%] rounded-2xl text-xs overflow-hidden ${
+                        m.from === "user"
+                          ? "bg-emerald-600 text-white px-3 py-2"
+                          : "bg-slate-800 text-slate-100 border border-slate-700"
+                      }`}
+                    >
+                      <div className={m.from === "bot" ? "p-3 whitespace-pre-wrap" : "whitespace-pre-wrap"}>
+                        {m.text}
+                      </div>
+                      {m.buttons && m.buttons.length > 0 && (
+                        <div className="border-t border-slate-700 divide-y divide-slate-700">
+                          {m.buttons.map((b) => (
+                            <button
+                              key={b.id}
+                              onClick={() => sendSim({ interactiveId: b.id, label: b.title })}
+                              className="w-full py-2 px-3 text-emerald-400 hover:bg-slate-700/60 font-medium cursor-pointer"
+                            >
+                              {b.title}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {m.list && (
+                        <button
+                          onClick={() => setSimDrawer(m.list!)}
+                          className="w-full py-2 px-3 border-t border-slate-700 text-emerald-400 hover:bg-slate-700/60 font-medium cursor-pointer"
+                        >
+                          ☰ {m.list.buttonLabel}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!simInput.trim()) return;
+                  const t = simInput;
+                  setSimInput("");
+                  sendSim({ textBody: t });
+                }}
+                className="p-2.5 bg-slate-950 border-t border-slate-800 flex gap-2"
+              >
+                <input
+                  value={simInput}
+                  onChange={(e) => setSimInput(e.target.value)}
+                  placeholder="Escribe respuesta (nombre, ciudad, 'hola')..."
+                  className="flex-1 px-3 py-2 rounded-full bg-slate-900 border border-slate-700 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="px-3.5 py-2 rounded-full bg-emerald-500 text-slate-950 font-semibold text-xs cursor-pointer"
+                >
+                  Enviar
+                </button>
+              </form>
+
+              {simDrawer && (
+                <div className="absolute inset-0 bg-black/60 flex items-end z-10">
+                  <div className="w-full bg-slate-900 border-t border-slate-700 rounded-t-2xl p-3 space-y-2 max-h-[70%] overflow-y-auto">
+                    <div className="flex justify-between items-center text-xs font-semibold">
+                      <span>{simDrawer.sectionTitle}</span>
+                      <button onClick={() => setSimDrawer(null)} className="text-slate-400 cursor-pointer">
+                        Cerrar
+                      </button>
+                    </div>
+                    {simDrawer.rows.map((r) => (
+                      <button
+                        key={r.id}
+                        onClick={() => {
+                          setSimDrawer(null);
+                          sendSim({ interactiveId: r.id, label: r.title });
+                        }}
+                        className="w-full text-left p-2.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-emerald-500 text-xs cursor-pointer"
+                      >
+                        <div className="font-semibold text-white">{r.title}</div>
+                        <div className="text-slate-400">{r.description}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

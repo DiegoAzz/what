@@ -1,0 +1,150 @@
+import { Pool, QueryResultRow } from "pg";
+import bcrypt from "bcryptjs";
+
+const globalForPg = globalThis as unknown as {
+  pgPool?: Pool;
+  schemaReadyPromise?: Promise<void>;
+};
+
+function getPool(): Pool {
+  if (!globalForPg.pgPool) {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) {
+      throw new Error("Falta la variable de entorno DATABASE_URL.");
+    }
+    globalForPg.pgPool = new Pool({
+      connectionString,
+      max: 10,
+      idleTimeoutMillis: 30000,
+    });
+  }
+  return globalForPg.pgPool;
+}
+
+const SCHEMA_SQL = `
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+CREATE TABLE IF NOT EXISTS users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  email TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('superadmin', 'client')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS businesses (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  slug TEXT UNIQUE NOT NULL,
+  phone_number_id TEXT UNIQUE,
+  waba_id TEXT,
+  access_token TEXT,
+  verify_token TEXT,
+  alert_phone TEXT,
+  plan_name TEXT NOT NULL DEFAULT 'Emprendedor',
+  subscription_status TEXT NOT NULL DEFAULT 'trial' CHECK (subscription_status IN ('active', 'trial', 'suspended')),
+  expires_at TIMESTAMPTZ,
+  welcome_message TEXT NOT NULL DEFAULT '¡Hola! 👋 Bienvenido a nuestro catálogo. Elige qué tipo de producto te interesa:',
+  faq_text TEXT NOT NULL DEFAULT '✅ Pago seguro.\n⚡ Productos digitales se entregan al instante por este WhatsApp.\n📦 Productos físicos se despachan en 24h hábiles.',
+  human_handoff_text TEXT NOT NULL DEFAULT 'Perfecto, pausé el bot automático. Un asesor te responderá en unos minutos. (Escribe *menu* cuando quieras volver al bot).',
+  shipping_cost NUMERIC(12,2) NOT NULL DEFAULT 0,
+  payment_instructions TEXT NOT NULL DEFAULT 'Realiza tu pago por transferencia o link y espera la confirmación automática.',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS products (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('digital', 'fisico')),
+  price NUMERIC(12,2) NOT NULL CHECK (price >= 0),
+  stock INTEGER NOT NULL DEFAULT 0,
+  short_desc VARCHAR(72) NOT NULL,
+  long_desc TEXT NOT NULL,
+  delivery_url TEXT,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  phone TEXT NOT NULL,
+  contact_name TEXT,
+  step TEXT NOT NULL DEFAULT 'INICIO',
+  selected_product_id UUID REFERENCES products(id) ON DELETE SET NULL,
+  captured_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  bot_paused BOOLEAN NOT NULL DEFAULT FALSE,
+  last_interaction TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (business_id, phone)
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  session_id UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
+  sender TEXT NOT NULL CHECK (sender IN ('customer', 'bot', 'human')),
+  msg_type TEXT NOT NULL DEFAULT 'text',
+  content TEXT NOT NULL,
+  wa_message_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  session_id UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES products(id),
+  customer_phone TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('digital', 'fisico')),
+  subtotal NUMERIC(12,2) NOT NULL,
+  shipping NUMERIC(12,2) NOT NULL DEFAULT 0,
+  total NUMERIC(12,2) NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'shipped', 'delivered', 'cancelled')),
+  customer_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  payment_ref TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_businesses_phone_id ON businesses(phone_number_id);
+CREATE INDEX IF NOT EXISTS idx_products_business_active ON products(business_id, active);
+CREATE INDEX IF NOT EXISTS idx_sessions_business_phone ON sessions(business_id, phone);
+CREATE INDEX IF NOT EXISTS idx_mensajes_session_created ON messages(session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_orders_business_created ON orders(business_id, created_at DESC);
+`;
+
+export async function ensureSchema(): Promise<void> {
+  if (!globalForPg.schemaReadyPromise) {
+    globalForPg.schemaReadyPromise = (async () => {
+      const pool = getPool();
+      await pool.query(SCHEMA_SQL);
+
+      const adminEmail = (process.env.ADMIN_EMAIL || "admin@appzplay.online").toLowerCase().trim();
+      const adminPassword = process.env.ADMIN_PASSWORD || "Admin12345!";
+      const existing = await pool.query("SELECT id FROM users WHERE email = $1", [adminEmail]);
+      if (existing.rowCount === 0) {
+        const hash = await bcrypt.hash(adminPassword, 10);
+        await pool.query(
+          "INSERT INTO users (email, password_hash, name, role) VALUES ($1, $2, $3, 'superadmin')",
+          [adminEmail, hash, "Super Admin"]
+        );
+      }
+    })().catch((err) => {
+      globalForPg.schemaReadyPromise = undefined;
+      throw err;
+    });
+  }
+  return globalForPg.schemaReadyPromise;
+}
+
+export async function query<T extends QueryResultRow = QueryResultRow>(
+  text: string,
+  params: unknown[] = []
+) {
+  await ensureSchema();
+  const pool = getPool();
+  return pool.query<T>(text, params);
+}

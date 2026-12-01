@@ -1,0 +1,526 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
+import {
+  Building2,
+  Plus,
+  LogOut,
+  CheckCircle2,
+  PauseCircle,
+  ExternalLink,
+  KeyRound,
+  Copy,
+} from "lucide-react";
+
+interface BusinessItem {
+  id: string;
+  name: string;
+  slug: string;
+  owner_email: string;
+  owner_name: string;
+  phone_number_id: string | null;
+  waba_id: string | null;
+  access_token: string | null;
+  plan_name: string;
+  subscription_status: "active" | "trial" | "suspended";
+  expires_at: string | null;
+  products_count: number;
+  orders_count: number;
+  outbound_messages_count: number;
+}
+
+export default function AdminDashboard({
+  adminEmail,
+  webhookUrl,
+  verifyToken,
+}: {
+  adminEmail: string;
+  webhookUrl: string;
+  verifyToken: string;
+}) {
+  const router = useRouter();
+  const [businesses, setBusinesses] = useState<BusinessItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [showCreate, setShowCreate] = useState(false);
+  const [editingBiz, setEditingBiz] = useState<BusinessItem | null>(null);
+  const [toast, setToast] = useState("");
+
+  // Create form
+  const [businessName, setBusinessName] = useState("");
+  const [ownerName, setOwnerName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [planName, setPlanName] = useState("Emprendedor $25/mes");
+  const [expiresDays, setExpiresDays] = useState("30");
+  const [phoneNumberId, setPhoneNumberId] = useState("");
+  const [wabaId, setWabaId] = useState("");
+  const [accessToken, setAccessToken] = useState("");
+
+  function notify(msg: string) {
+    setToast(msg);
+    setTimeout(() => setToast(""), 3000);
+  }
+
+  async function loadBusinesses() {
+    const res = await fetch("/api/admin/businesses");
+    if (res.ok) {
+      const data = await res.json();
+      setBusinesses(data.businesses || []);
+    }
+    setLoading(false);
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/admin/businesses")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) setBusinesses(data.businesses || []);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function handleLogout() {
+    await fetch("/api/auth/session", { method: "POST" });
+    router.push("/");
+    router.refresh();
+  }
+
+  async function handleCreate(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch("/api/admin/businesses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        businessName,
+        ownerName: ownerName || businessName,
+        email,
+        password,
+        planName,
+        expiresDays: Number(expiresDays || 30),
+        subscriptionStatus: "active",
+        phoneNumberId: phoneNumberId || null,
+        wabaId: wabaId || null,
+        accessToken: accessToken || null,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      notify(data.error || "Error creando negocio");
+      return;
+    }
+    setShowCreate(false);
+    setBusinessName("");
+    setOwnerName("");
+    setEmail("");
+    setPassword("");
+    setPhoneNumberId("");
+    setWabaId("");
+    setAccessToken("");
+    notify("Cliente creado con productos demo listos");
+    loadBusinesses();
+  }
+
+  async function toggleStatus(biz: BusinessItem) {
+    const next = biz.subscription_status === "suspended" ? "active" : "suspended";
+    await fetch("/api/admin/businesses", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: biz.id, subscriptionStatus: next }),
+    });
+    notify(`Negocio ${next === "active" ? "activado" : "suspendido"}`);
+    loadBusinesses();
+  }
+
+  async function saveMetaEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingBiz) return;
+    await fetch("/api/admin/businesses", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: editingBiz.id,
+        planName: editingBiz.plan_name,
+        phoneNumberId: editingBiz.phone_number_id || "",
+        wabaId: editingBiz.waba_id || "",
+        accessToken: editingBiz.access_token || "",
+      }),
+    });
+    setEditingBiz(null);
+    notify("Conexión Meta actualizada");
+    loadBusinesses();
+  }
+
+  const totalOrders = businesses.reduce((acc, b) => acc + (b.orders_count || 0), 0);
+  const totalMsgs = businesses.reduce((acc, b) => acc + (b.outbound_messages_count || 0), 0);
+  const activeCount = businesses.filter((b) => b.subscription_status === "active").length;
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6">
+      <div className="max-w-6xl mx-auto space-y-6">
+        {/* Header */}
+        <header className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <Building2 className="w-5 h-5 text-emerald-400" />
+              <h1 className="text-lg font-bold">Panel Super-Admin · WhatSaaS</h1>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Sesión: {adminEmail} · Administra los negocios a los que vendes chatbots
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setShowCreate((v) => !v)}
+              className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Nuevo Cliente
+            </button>
+            <button
+              onClick={handleLogout}
+              className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              Salir
+            </button>
+          </div>
+        </header>
+
+        {toast && (
+          <div className="p-3 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-medium">
+            {toast}
+          </div>
+        )}
+
+        {/* Webhook Info Banner for Meta Developers */}
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+          <div className="space-y-1">
+            <div className="font-semibold text-slate-200">
+              Endpoint Webhook único para todos tus clientes (Meta Developers)
+            </div>
+            <div className="text-slate-400 flex flex-wrap items-center gap-3">
+              <span>
+                URL: <code className="text-emerald-400">{webhookUrl}</code>
+              </span>
+              <span>
+                Verify Token: <code className="text-emerald-400">{verifyToken}</code>
+              </span>
+            </div>
+          </div>
+          <button
+            onClick={() => {
+              navigator.clipboard.writeText(webhookUrl);
+              notify("URL del webhook copiada");
+            }}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 flex items-center gap-1.5 cursor-pointer"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            Copiar Webhook
+          </button>
+        </div>
+
+        {/* Stats */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+            <div className="text-xs text-slate-400">Clientes Totales</div>
+            <div className="text-2xl font-bold mt-1">{businesses.length}</div>
+          </div>
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+            <div className="text-xs text-slate-400">Suscripciones Activas</div>
+            <div className="text-2xl font-bold text-emerald-400 mt-1">{activeCount}</div>
+          </div>
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+            <div className="text-xs text-slate-400">Pedidos Generados</div>
+            <div className="text-2xl font-bold mt-1">{totalOrders}</div>
+          </div>
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+            <div className="text-xs text-slate-400">Mensajes Enviados Bot</div>
+            <div className="text-2xl font-bold mt-1">{totalMsgs}</div>
+          </div>
+        </div>
+
+        {/* Create Client Modal / Card */}
+        {showCreate && (
+          <form
+            onSubmit={handleCreate}
+            className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-5 space-y-4"
+          >
+            <h2 className="text-sm font-semibold">Dar de alta nuevo negocio cliente</h2>
+            <div className="grid md:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="block text-slate-400 mb-1">Nombre del negocio *</label>
+                <input
+                  required
+                  value={businessName}
+                  onChange={(e) => setBusinessName(e.target.value)}
+                  placeholder="Ej. Burger Barrio"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Nombre del dueño</label>
+                <input
+                  value={ownerName}
+                  onChange={(e) => setOwnerName(e.target.value)}
+                  placeholder="Ej. Carlos Pérez"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Plan vendido</label>
+                <input
+                  value={planName}
+                  onChange={(e) => setPlanName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Correo de acceso *</label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="carlos@negocio.com"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Contraseña inicial *</label>
+                <input
+                  type="text"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Mínimo 6 caracteres"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Días de vigencia</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={expiresDays}
+                  onChange={(e) => setExpiresDays(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-800 grid md:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="block text-slate-400 mb-1">Meta Phone Number ID (opcional)</label>
+                <input
+                  value={phoneNumberId}
+                  onChange={(e) => setPhoneNumberId(e.target.value)}
+                  placeholder="Ej. 458123987123"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Meta WABA ID (opcional)</label>
+                <input
+                  value={wabaId}
+                  onChange={(e) => setWabaId(e.target.value)}
+                  placeholder="WhatsApp Business Account ID"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Meta Access Token (opcional)</label>
+                <input
+                  value={accessToken}
+                  onChange={(e) => setAccessToken(e.target.value)}
+                  placeholder="EAAG..."
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreate(false)}
+                className="px-3 py-2 rounded-lg border border-slate-700 text-xs cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs cursor-pointer"
+              >
+                Crear Cliente
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Edit Meta Credentials Modal */}
+        {editingBiz && (
+          <form
+            onSubmit={saveMetaEdit}
+            className="bg-slate-900 border border-amber-500/40 rounded-2xl p-5 space-y-3 text-xs"
+          >
+            <div className="font-semibold text-sm">
+              Conectar API Oficial Meta · {editingBiz.name}
+            </div>
+            <div className="grid md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-400 mb-1">Plan</label>
+                <input
+                  value={editingBiz.plan_name}
+                  onChange={(e) => setEditingBiz({ ...editingBiz, plan_name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Phone Number ID</label>
+                <input
+                  value={editingBiz.phone_number_id || ""}
+                  onChange={(e) =>
+                    setEditingBiz({ ...editingBiz, phone_number_id: e.target.value })
+                  }
+                  placeholder="ID numérico de Meta"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">WABA ID</label>
+                <input
+                  value={editingBiz.waba_id || ""}
+                  onChange={(e) => setEditingBiz({ ...editingBiz, waba_id: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Permanent Access Token</label>
+                <input
+                  value={editingBiz.access_token || ""}
+                  onChange={(e) => setEditingBiz({ ...editingBiz, access_token: e.target.value })}
+                  placeholder="Token de usuario del sistema Meta"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingBiz(null)}
+                className="px-3 py-1.5 rounded-lg border border-slate-700 cursor-pointer"
+              >
+                Cerrar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+              >
+                Guardar Conexión
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Businesses Table */}
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+          <div className="p-4 border-b border-slate-800 text-sm font-semibold">
+            Negocios registrados
+          </div>
+          {loading ? (
+            <div className="p-6 text-xs text-slate-400">Cargando clientes...</div>
+          ) : businesses.length === 0 ? (
+            <div className="p-6 text-xs text-slate-400">
+              Aún no hay negocios creados. Haz clic en <strong>+ Nuevo Cliente</strong> para vender tu primer chatbot.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="p-3">Negocio / Dueño</th>
+                    <th className="p-3">Plan / Estado</th>
+                    <th className="p-3">Meta Cloud API</th>
+                    <th className="p-3">Métricas</th>
+                    <th className="p-3 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {businesses.map((b) => (
+                    <tr key={b.id} className="hover:bg-slate-800/30">
+                      <td className="p-3">
+                        <div className="font-semibold text-white">{b.name}</div>
+                        <div className="text-slate-400">{b.owner_email}</div>
+                      </td>
+                      <td className="p-3">
+                        <div>{b.plan_name}</div>
+                        <span
+                          className={`inline-block mt-1 px-2 py-0.5 rounded-full font-medium ${
+                            b.subscription_status === "active"
+                              ? "bg-emerald-500/15 text-emerald-400"
+                              : b.subscription_status === "trial"
+                              ? "bg-amber-500/15 text-amber-300"
+                              : "bg-red-500/15 text-red-400"
+                          }`}
+                        >
+                          {b.subscription_status}
+                        </span>
+                      </td>
+                      <td className="p-3">
+                        {b.phone_number_id && b.access_token ? (
+                          <span className="text-emerald-400 flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Conectado ({b.phone_number_id})
+                          </span>
+                        ) : (
+                          <span className="text-amber-300">Pendiente credenciales Meta</span>
+                        )}
+                      </td>
+                      <td className="p-3 text-slate-300">
+                        <div>{b.products_count} productos</div>
+                        <div className="text-slate-400">
+                          {b.orders_count} pedidos · {b.outbound_messages_count} msgs
+                        </div>
+                      </td>
+                      <td className="p-3 text-right space-x-2 whitespace-nowrap">
+                        <button
+                          onClick={() => setEditingBiz(b)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          API Meta
+                        </button>
+                        <button
+                          onClick={() => toggleStatus(b)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 cursor-pointer"
+                        >
+                          <PauseCircle className="w-3.5 h-3.5" />
+                          {b.subscription_status === "suspended" ? "Activar" : "Suspender"}
+                        </button>
+                        <Link
+                          href={`/dashboard?businessId=${b.id}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25"
+                        >
+                          Panel
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
