@@ -11,7 +11,8 @@ import {
   CheckCircle2,
   PauseCircle,
   ExternalLink,
-  KeyRound,
+  Sliders,
+  X,
   Copy,
 } from "lucide-react";
 
@@ -184,7 +185,15 @@ export default function AdminDashboard({
   async function saveMetaEdit(e: React.FormEvent) {
     e.preventDefault();
     if (!editingBiz) return;
-    await fetch("/api/admin/businesses", {
+    if (
+      !editingBiz.enable_physical &&
+      !editingBiz.enable_digital &&
+      !editingBiz.enable_appointments
+    ) {
+      notify("Activa al menos un módulo (Físico, Digital o Turnos)");
+      return;
+    }
+    const res = await fetch("/api/admin/businesses", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -202,6 +211,10 @@ export default function AdminDashboard({
         enableAppointments: editingBiz.enable_appointments,
       }),
     });
+    if (!res.ok) {
+      notify("Error actualizando configuración");
+      return;
+    }
     setEditingBiz(null);
     notify("Configuración del cliente actualizada");
     loadBusinesses();
@@ -584,50 +597,130 @@ export default function AdminDashboard({
           </form>
         )}
 
-        {/* Edit Meta Credentials Modal */}
+        {/* Edit Modules & WhatsApp Floating Modal */}
         {editingBiz && (
-          <form
-            onSubmit={saveMetaEdit}
-            className="bg-slate-900 border border-amber-500/40 rounded-2xl p-5 space-y-3 text-xs"
-          >
-            <div className="font-semibold text-sm">
-              Módulos y Conexión WhatsApp · {editingBiz.name}
-            </div>
-            <div className="flex flex-wrap gap-4 p-3 rounded-xl bg-slate-950 border border-slate-800">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(editingBiz.enable_physical)}
-                  onChange={(e) =>
-                    setEditingBiz({ ...editingBiz, enable_physical: e.target.checked })
-                  }
-                  className="accent-emerald-500 w-4 h-4"
-                />
-                <span>📦 Productos Físicos</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(editingBiz.enable_digital)}
-                  onChange={(e) =>
-                    setEditingBiz({ ...editingBiz, enable_digital: e.target.checked })
-                  }
-                  className="accent-emerald-500 w-4 h-4"
-                />
-                <span>💻 Productos Digitales</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(editingBiz.enable_appointments)}
-                  onChange={(e) =>
-                    setEditingBiz({ ...editingBiz, enable_appointments: e.target.checked })
-                  }
-                  className="accent-emerald-500 w-4 h-4"
-                />
-                <span>📅 Servicios y Turnos</span>
-              </label>
-            </div>
+          <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+            <form
+              onSubmit={saveMetaEdit}
+              className="w-full max-w-2xl bg-slate-900 border border-emerald-500/40 rounded-2xl p-5 space-y-4 text-xs shadow-2xl my-auto"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-sm text-white">
+                    Configurar Módulos y WhatsApp · {editingBiz.name}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    Activa o desactiva qué servicios puede usar este cliente en su panel y chatbot
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingBiz(null)}
+                  className="p-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                  title="Cerrar"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-200">Módulos / Servicios activos:</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingBiz({
+                          ...editingBiz,
+                          enable_physical: true,
+                          enable_digital: false,
+                          enable_appointments: false,
+                        })
+                      }
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                    >
+                      🍔 Solo Físicos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingBiz({
+                          ...editingBiz,
+                          enable_physical: false,
+                          enable_digital: false,
+                          enable_appointments: true,
+                        })
+                      }
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                    >
+                      ✂️ Solo Turnos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingBiz({
+                          ...editingBiz,
+                          enable_physical: false,
+                          enable_digital: true,
+                          enable_appointments: false,
+                        })
+                      }
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                    >
+                      💻 Solo Digitales
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingBiz({
+                          ...editingBiz,
+                          enable_physical: true,
+                          enable_digital: true,
+                          enable_appointments: true,
+                        })
+                      }
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                    >
+                      🚀 Todo
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-4 pt-1">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingBiz.enable_physical)}
+                      onChange={(e) =>
+                        setEditingBiz({ ...editingBiz, enable_physical: e.target.checked })
+                      }
+                      className="accent-emerald-500 w-4 h-4"
+                    />
+                    <span>📦 Productos Físicos / Domicilios</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingBiz.enable_digital)}
+                      onChange={(e) =>
+                        setEditingBiz({ ...editingBiz, enable_digital: e.target.checked })
+                      }
+                      className="accent-emerald-500 w-4 h-4"
+                    />
+                    <span>💻 Productos Digitales</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingBiz.enable_appointments)}
+                      onChange={(e) =>
+                        setEditingBiz({ ...editingBiz, enable_appointments: e.target.checked })
+                      }
+                      className="accent-emerald-500 w-4 h-4"
+                    />
+                    <span>📅 Servicios y Turnos</span>
+                  </label>
+                </div>
+              </div>
 
             <div className="flex flex-wrap items-center gap-4 p-3 rounded-xl bg-slate-950 border border-slate-800">
               <span className="font-semibold text-slate-200">Proveedor activo:</span>
@@ -748,10 +841,11 @@ export default function AdminDashboard({
                 type="submit"
                 className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
               >
-                Guardar Conexión
+                Guardar Módulos y Conexión
               </button>
             </div>
           </form>
+          </div>
         )}
 
         {/* Businesses Table */}
@@ -783,7 +877,12 @@ export default function AdminDashboard({
                       <td className="p-3">
                         <div className="font-semibold text-white">{b.name}</div>
                         <div className="text-slate-400">{b.owner_email}</div>
-                        <div className="flex flex-wrap gap-1 mt-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingBiz({ ...b })}
+                          className="flex flex-wrap items-center gap-1 mt-1.5 cursor-pointer group"
+                          title="Clic para activar/desactivar Físico, Digital o Turnos"
+                        >
                           {b.enable_physical && (
                             <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300">Físico</span>
                           )}
@@ -793,7 +892,10 @@ export default function AdminDashboard({
                           {b.enable_appointments && (
                             <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300">Turnos</span>
                           )}
-                        </div>
+                          <span className="px-1.5 py-0.5 rounded border border-slate-700 text-slate-400 group-hover:text-white group-hover:border-slate-500 text-[10px]">
+                            Editar módulos ✎
+                          </span>
+                        </button>
                       </td>
                       <td className="p-3">
                         <div>{b.plan_name}</div>
@@ -857,11 +959,11 @@ export default function AdminDashboard({
                           +30d
                         </button>
                         <button
-                          onClick={() => setEditingBiz(b)}
+                          onClick={() => setEditingBiz({ ...b })}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 cursor-pointer"
                         >
-                          <KeyRound className="w-3.5 h-3.5" />
-                          Módulos / Meta
+                          <Sliders className="w-3.5 h-3.5" />
+                          Módulos / WhatsApp
                         </button>
                         <button
                           onClick={() => toggleStatus(b)}
