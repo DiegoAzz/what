@@ -89,6 +89,22 @@ export async function POST(request: Request) {
     );
   }
 
+  if (rawPhone.length >= 7) {
+    const dupRes = await query<{ turn_number: number }>(
+      `SELECT turn_number FROM appointments
+       WHERE business_id = $1 AND customer_phone = $2 AND appointment_date = $3
+         AND status IN ('confirmed', 'serving')
+       LIMIT 1`,
+      [ctx.business.id, rawPhone, dateStr]
+    );
+    if ((dupRes.rowCount || 0) > 0) {
+      return NextResponse.json(
+        { error: `Ese número ya tiene el Turno #${dupRes.rows[0].turn_number} activo hoy.` },
+        { status: 409 }
+      );
+    }
+  }
+
   const srvRes = await query<{ id: string; name: string; duration_minutes: number }>(
     "SELECT id, name, duration_minutes FROM services WHERE id = $1 AND business_id = $2 LIMIT 1",
     [serviceId, ctx.business.id]
@@ -148,14 +164,31 @@ export async function POST(request: Request) {
 }
 
 async function callNextConfirmedTurn(
-  business: Parameters<typeof notifyAppointmentWhatsApp>[0] & { name: string },
+  business: Parameters<typeof notifyAppointmentWhatsApp>[0] & {
+    name: string;
+    barbers_count?: number | null;
+  },
   todayBogota: string
 ) {
-  await query(
-    `UPDATE appointments SET status = 'completed'
-     WHERE business_id = $1 AND appointment_date = $2 AND status = 'serving'`,
+  const barbersCount = Math.min(20, Math.max(1, Number(business.barbers_count ?? 1) || 1));
+  const servingRes = await query<{ id: string }>(
+    `SELECT id FROM appointments
+     WHERE business_id = $1 AND appointment_date = $2 AND status = 'serving'
+     ORDER BY turn_number ASC, created_at ASC`,
     [business.id, todayBogota]
   );
+
+  // Solo finaliza el/los turnos más antiguos en silla cuando ya todos los barberos están ocupados
+  if ((servingRes.rowCount ?? 0) >= barbersCount) {
+    const toCompleteCount = (servingRes.rowCount ?? 0) - barbersCount + 1;
+    const idsToComplete = servingRes.rows.slice(0, toCompleteCount).map((r) => r.id);
+    if (idsToComplete.length > 0) {
+      await query(
+        `UPDATE appointments SET status = 'completed' WHERE id = ANY($1::uuid[])`,
+        [idsToComplete]
+      );
+    }
+  }
 
   const nextRes = await query<{
     id: string;
@@ -221,11 +254,35 @@ export async function PATCH(request: Request) {
   }
 
   if (status === "serving") {
-    await query(
-      `UPDATE appointments SET status = 'completed'
-       WHERE business_id = $1 AND appointment_date = $2 AND status = 'serving'`,
-      [ctx.business.id, todayBogota]
+    const targetRes = await query<{ date_str: string }>(
+      `SELECT appointment_date::text AS date_str FROM appointments WHERE id = $1 AND business_id = $2`,
+      [id, ctx.business.id]
     );
+    if (targetRes.rowCount === 0) {
+      return NextResponse.json({ error: "Turno no encontrado" }, { status: 404 });
+    }
+    const targetDate = targetRes.rows[0].date_str || todayBogota;
+    const barbersCount = Math.min(
+      20,
+      Math.max(1, Number((ctx.business as { barbers_count?: number | null }).barbers_count ?? 1) || 1)
+    );
+    const activeServingRes = await query<{ id: string }>(
+      `SELECT id FROM appointments
+       WHERE business_id = $1 AND appointment_date = $2 AND status = 'serving' AND id <> $3`,
+      [ctx.business.id, targetDate, id]
+    );
+    const activeCount = activeServingRes.rowCount ?? 0;
+    if (activeCount >= barbersCount) {
+      return NextResponse.json(
+        {
+          error:
+            barbersCount === 1
+              ? "Ya hay 1 turno en silla. Finalízalo antes de atender otro (o configura más barberos en Agenda)."
+              : `Ya están ocupados los ${barbersCount} barberos en silla. Finaliza uno antes de pasar otro turno.`,
+        },
+        { status: 409 }
+      );
+    }
   }
 
   const res = await query<{

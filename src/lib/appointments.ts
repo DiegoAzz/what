@@ -13,6 +13,7 @@ export interface AppointmentScheduleConfig {
   lunch_end?: string | null;
   closed_dates?: string | null;
   same_day_only?: boolean;
+  barbers_count?: number;
 }
 
 export interface QueueItemRow {
@@ -137,12 +138,16 @@ export async function getAvailableTimeSlots(
   const lunchStart = cfg.lunch_enabled ? parseTimeToMinutes(cfg.lunch_start) : null;
   const lunchEnd = cfg.lunch_enabled ? parseTimeToMinutes(cfg.lunch_end) : null;
 
+  const barbersCount = Math.max(1, Number(cfg.barbers_count ?? 1));
   const bookedRes = await query<{ appointment_time: string }>(
     `SELECT appointment_time FROM appointments
      WHERE business_id = $1 AND appointment_date = $2 AND status NOT IN ('cancelled', 'absent')`,
     [businessId, dateStr]
   );
-  const booked = new Set(bookedRes.rows.map((r) => r.appointment_time));
+  const bookedCounts = new Map<string, number>();
+  for (const r of bookedRes.rows) {
+    bookedCounts.set(r.appointment_time, (bookedCounts.get(r.appointment_time) || 0) + 1);
+  }
   const { dateStr: todayBogota, minutesNow } = getBogotaNow();
 
   const slots: string[] = [];
@@ -150,7 +155,7 @@ export async function getAvailableTimeSlots(
     if (dateStr === todayBogota && m <= minutesNow + 10) continue;
     if (lunchStart !== null && lunchEnd !== null && m >= lunchStart && m < lunchEnd) continue;
     const t = formatMinutesToHHMM(m);
-    if (!booked.has(t)) slots.push(t);
+    if ((bookedCounts.get(t) || 0) < barbersCount) slots.push(t);
     if (slots.length >= 10) break;
   }
   return slots;
@@ -162,6 +167,7 @@ export async function getQueueForDate(
   dateStr: string
 ): Promise<{
   current: QueueItemRow | null;
+  servingList: QueueItemRow[];
   waiting: QueueWaitingEntry[];
   nextWaitMin: number;
   nextEstimatedTime: string;
@@ -179,7 +185,8 @@ export async function getQueueForDate(
     [businessId, dateStr]
   );
 
-  const current = res.rows.find((r) => r.status === "serving") || null;
+  const servingList = res.rows.filter((r) => r.status === "serving");
+  const current = servingList[0] || null;
   const rawWaiting = res.rows.filter((r) => r.status === "confirmed");
 
   const { dateStr: todayBogota, minutesNow } = getBogotaNow();
@@ -198,28 +205,44 @@ export async function getQueueForDate(
     return minuteMark;
   };
 
-  let runningMin = adjustForLunch(baseMin);
-  if (current) {
-    // Tiempo estimado restante de quien ya está en silla
-    const remaining = Math.max(10, Math.ceil((current.duration_minutes || 30) * 0.5));
-    runningMin = adjustForLunch(runningMin + remaining);
+  const chairsCount = Math.max(1, Number(cfg.barbers_count ?? 1));
+  const chairAvailMin: number[] = [];
+  for (let i = 0; i < chairsCount; i++) {
+    const activeTurn = servingList[i];
+    if (activeTurn) {
+      const remaining = Math.max(10, Math.ceil((activeTurn.duration_minutes || 30) * 0.5));
+      chairAvailMin.push(adjustForLunch(baseMin + remaining));
+    } else {
+      chairAvailMin.push(adjustForLunch(baseMin));
+    }
   }
 
+  const pickEarliestChair = (): number => {
+    let minIdx = 0;
+    for (let i = 1; i < chairAvailMin.length; i++) {
+      if (chairAvailMin[i] < chairAvailMin[minIdx]) minIdx = i;
+    }
+    return minIdx;
+  };
+
   const waiting: QueueWaitingEntry[] = rawWaiting.map((item, index) => {
-    const waitMin = Math.max(0, runningMin - baseMin);
-    const estTime = `~${formatMinutesToHHMM(runningMin)}`;
+    const chairIdx = pickEarliestChair();
+    const availMin = chairAvailMin[chairIdx];
+    const waitMin = Math.max(0, availMin - baseMin);
+    const estTime = `~${formatMinutesToHHMM(availMin)}`;
     const entry: QueueWaitingEntry = {
       ...item,
-      ahead: index + (current ? 1 : 0),
+      ahead: index + servingList.length,
       estimatedWaitMin: waitMin,
       estimatedTime: estTime,
     };
-    runningMin = adjustForLunch(runningMin + (item.duration_minutes || 30));
+    chairAvailMin[chairIdx] = adjustForLunch(availMin + (item.duration_minutes || 30));
     return entry;
   });
 
-  const nextWaitMin = Math.max(0, runningMin - baseMin);
-  const nextEstimatedTime = `~${formatMinutesToHHMM(runningMin)}`;
+  const nextIdx = pickEarliestChair();
+  const nextWaitMin = Math.max(0, chairAvailMin[nextIdx] - baseMin);
+  const nextEstimatedTime = `~${formatMinutesToHHMM(chairAvailMin[nextIdx])}`;
 
-  return { current, waiting, nextWaitMin, nextEstimatedTime };
+  return { current, servingList, waiting, nextWaitMin, nextEstimatedTime };
 }

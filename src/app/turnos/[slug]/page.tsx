@@ -23,8 +23,10 @@ export default function PublicTurnosPage() {
     todayBogota: string;
     shopStatus?: { status: string; label: string; emoji: string };
     appointmentMode?: "queue" | "slots";
+    barbersCount?: number;
     lunchRange?: string | null;
     current: QueueItem | null;
+    currentList?: QueueItem[];
     waiting: QueueItem[];
   } | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -90,31 +92,70 @@ export default function PublicTurnosPage() {
           )}
         </header>
 
-        {/* Current Turn */}
-        <section className="bg-emerald-500/10 border-2 border-emerald-500/50 rounded-3xl p-8 text-center space-y-2">
-          <div className="text-xs uppercase tracking-widest text-emerald-300 font-semibold">
-            En atención ahora
-          </div>
-          {data.current ? (
-            <>
-              <div className="text-6xl font-black text-emerald-400">#{data.current.turn_number}</div>
-              <div className="text-2xl font-bold text-white">{data.current.name}</div>
-              <div className="text-sm text-slate-300">
-                {data.current.service}
-                {data.current.duration_minutes ? ` (${data.current.duration_minutes} min)` : ""} ·{" "}
-                {data.current.time}
+        {/* Current Turn(s) */}
+        {(() => {
+          const activeList =
+            data.currentList && data.currentList.length > 0
+              ? data.currentList
+              : data.current
+                ? [data.current]
+                : [];
+          const chairsCount = data.barbersCount || 1;
+          return (
+            <section className="bg-emerald-500/10 border-2 border-emerald-500/50 rounded-3xl p-8 text-center space-y-4">
+              <div className="text-xs uppercase tracking-widest text-emerald-300 font-semibold">
+                En atención ahora
+                {chairsCount > 1 ? ` (${activeList.length}/${chairsCount} sillas)` : ""}
               </div>
-            </>
-          ) : (
-            <div className="text-xl font-semibold text-slate-400 py-4">
-              {st?.status === "lunch"
-                ? "🍽️ Barbero en almuerzo — retomamos pronto"
-                : st?.status === "closed"
-                ? "🔴 Local cerrado por hoy"
-                : "Sin turno en atención en este momento"}
-            </div>
-          )}
-        </section>
+              {activeList.length === 1 ? (
+                <>
+                  <div className="text-6xl font-black text-emerald-400">
+                    #{activeList[0].turn_number}
+                  </div>
+                  <div className="text-2xl font-bold text-white">{activeList[0].name}</div>
+                  <div className="text-sm text-slate-300">
+                    {activeList[0].service}
+                    {activeList[0].duration_minutes
+                      ? ` (${activeList[0].duration_minutes} min)`
+                      : ""}{" "}
+                    · {activeList[0].time}
+                  </div>
+                </>
+              ) : activeList.length > 1 ? (
+                <div className="grid sm:grid-cols-2 gap-3 text-left">
+                  {activeList.map((item, idx) => (
+                    <div
+                      key={item.turn_number}
+                      className="rounded-2xl bg-slate-950/70 border border-emerald-500/30 p-4 flex items-center gap-4"
+                    >
+                      <div className="text-3xl font-black text-emerald-400 shrink-0">
+                        #{item.turn_number}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[11px] uppercase tracking-wider text-emerald-300">
+                          Silla {idx + 1}
+                        </div>
+                        <div className="text-lg font-bold text-white truncate">{item.name}</div>
+                        <div className="text-xs text-slate-300 truncate">
+                          {item.service}
+                          {item.duration_minutes ? ` · ${item.duration_minutes}m` : ""} · {item.time}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-xl font-semibold text-slate-400 py-4">
+                  {st?.status === "lunch"
+                    ? "🍽️ Barbero en almuerzo — retomamos pronto"
+                    : st?.status === "closed"
+                    ? "🔴 Local cerrado por hoy"
+                    : "Sin turno en atención en este momento"}
+                </div>
+              )}
+            </section>
+          );
+        })()}
 
         {/* Waiting Queue */}
         <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">

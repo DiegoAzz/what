@@ -17,7 +17,7 @@ export async function GET(
   const bizRes = await query<PublicBizRow>(
     `SELECT id, name, enable_appointments, work_start_hour, work_end_hour,
             slot_interval_minutes, work_days, appointment_mode, shop_status,
-            lunch_enabled, lunch_start, lunch_end, closed_dates
+            lunch_enabled, lunch_start, lunch_end, closed_dates, barbers_count
      FROM businesses WHERE slug = $1 LIMIT 1`,
     [slug]
   );
@@ -37,23 +37,29 @@ export async function GET(
     return `${parts[0]} ${parts[1][0]}.`;
   };
 
+  const barbersCount = Math.min(20, Math.max(1, Number(biz.barbers_count ?? 1) || 1));
+  const mapServing = (s: typeof queue.current) =>
+    s
+      ? {
+          turn_number: s.turn_number,
+          name: sanitizeName(s.customer_name),
+          time: s.appointment_time,
+          status: s.status,
+          service: s.service_name,
+          duration_minutes: s.duration_minutes,
+          source: s.source || "whatsapp",
+        }
+      : null;
+
   return NextResponse.json({
     businessName: biz.name,
     todayBogota,
     shopStatus: statusInfo,
     appointmentMode: biz.appointment_mode || "queue",
+    barbersCount,
     lunchRange: biz.lunch_enabled ? `${biz.lunch_start || "12:30"} - ${biz.lunch_end || "13:30"}` : null,
-    current: queue.current
-      ? {
-          turn_number: queue.current.turn_number,
-          name: sanitizeName(queue.current.customer_name),
-          time: queue.current.appointment_time,
-          status: queue.current.status,
-          service: queue.current.service_name,
-          duration_minutes: queue.current.duration_minutes,
-          source: queue.current.source || "whatsapp",
-        }
-      : null,
+    current: mapServing(queue.current),
+    currentList: (queue.servingList || []).map((s) => mapServing(s)).filter(Boolean),
     waiting: queue.waiting.map((w) => ({
       turn_number: w.turn_number,
       name: sanitizeName(w.customer_name),

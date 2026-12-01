@@ -51,6 +51,7 @@ export async function GET(request: Request) {
       lunch_end: business.lunch_end || "13:30",
       closed_dates: business.closed_dates || "",
       same_day_only: business.same_day_only ?? false,
+      barbers_count: Number(business.barbers_count ?? 1),
       wompi_enabled: business.wompi_enabled ?? false,
       wompi_public_key: business.wompi_public_key || "",
       has_wompi_integrity_secret: Boolean(business.wompi_integrity_secret),
@@ -117,7 +118,8 @@ export async function PATCH(request: Request) {
          wompi_public_key = COALESCE($29, wompi_public_key),
          wompi_integrity_secret = COALESCE($30, wompi_integrity_secret),
          wompi_events_secret = COALESCE($31, wompi_events_secret),
-         delivery_tracking_enabled = COALESCE($32, delivery_tracking_enabled)
+         delivery_tracking_enabled = COALESCE($32, delivery_tracking_enabled),
+         barbers_count = COALESCE($33, barbers_count)
      WHERE id = $1`,
     [
       ctx.business.id,
@@ -152,6 +154,9 @@ export async function PATCH(request: Request) {
       body.wompi_integrity_secret ? String(body.wompi_integrity_secret).trim() : null,
       body.wompi_events_secret ? String(body.wompi_events_secret).trim() : null,
       body.delivery_tracking_enabled !== undefined ? Boolean(body.delivery_tracking_enabled) : null,
+      body.barbers_count !== undefined
+        ? Math.min(20, Math.max(1, parseInt(String(body.barbers_count || "1"), 10)))
+        : null,
     ]
   );
 

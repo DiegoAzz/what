@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS businesses (
   lunch_end TEXT NOT NULL DEFAULT '13:30',
   closed_dates TEXT NOT NULL DEFAULT '',
   same_day_only BOOLEAN NOT NULL DEFAULT FALSE,
+  barbers_count INTEGER NOT NULL DEFAULT 1,
   wompi_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   wompi_public_key TEXT,
   wompi_integrity_secret TEXT,
@@ -114,6 +115,7 @@ ALTER TABLE businesses ADD COLUMN IF NOT EXISTS lunch_start TEXT NOT NULL DEFAUL
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS lunch_end TEXT NOT NULL DEFAULT '13:30';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS closed_dates TEXT NOT NULL DEFAULT '';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS same_day_only BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS barbers_count INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS wompi_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS wompi_public_key TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS wompi_integrity_secret TEXT;
@@ -252,9 +254,7 @@ CREATE INDEX IF NOT EXISTS idx_products_business_active ON products(business_id,
 CREATE INDEX IF NOT EXISTS idx_services_business_active ON services(business_id, active);
 CREATE INDEX IF NOT EXISTS idx_appointments_business_date ON appointments(business_id, appointment_date);
 DROP INDEX IF EXISTS idx_appointments_unique_slot;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_appointments_unique_slot
-  ON appointments(business_id, appointment_date, appointment_time)
-  WHERE status NOT IN ('cancelled', 'absent') AND appointment_time ~ '^\d{2}:\d{2}$';
+CREATE INDEX IF NOT EXISTS idx_appointments_biz_date_status ON appointments(business_id, appointment_date, status);
 CREATE INDEX IF NOT EXISTS idx_sessions_business_phone ON sessions(business_id, phone);
 CREATE INDEX IF NOT EXISTS idx_mensajes_session_created ON messages(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_orders_business_created ON orders(business_id, created_at DESC);

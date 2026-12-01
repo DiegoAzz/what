@@ -61,6 +61,7 @@ export interface BusinessRow {
   lunch_end?: string | null;
   closed_dates?: string | null;
   same_day_only?: boolean;
+  barbers_count?: number;
   wompi_enabled?: boolean;
   wompi_public_key?: string | null;
   wompi_integrity_secret?: string | null;
@@ -600,19 +601,24 @@ export async function processInboundMessage(
     const { dateStr: todayBogota } = getBogotaNow();
     const statusInfo = getEffectiveShopStatus(business);
     const queue = await getQueueForDate(business.id, business, todayBogota);
+    const servingList = queue.servingList || (queue.current ? [queue.current] : []);
+    const barbersCount = Math.max(1, Number(business.barbers_count ?? 1) || 1);
     const myTurn =
-      queue.current?.customer_phone === input.fromPhone
-        ? queue.current
-        : queue.waiting.find((w) => w.customer_phone === input.fromPhone);
+      servingList.find((s) => s.customer_phone === input.fromPhone) ||
+      queue.waiting.find((w) => w.customer_phone === input.fromPhone);
 
     const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
     const liveUrlLine = business.slug ? `\n📺 Fila en vivo: ${appBase}/turnos/${business.slug}` : "";
 
     let msg = `📊 *Estado de Turnos Hoy (${todayBogota})*\n`;
     msg += `Estado del punto: ${statusInfo.emoji} *${statusInfo.label}*\n`;
-    msg += queue.current
-      ? `🎙️ En atención ahora: *Turno #${queue.current.turn_number}* (${queue.current.service_name})`
-      : `🎙️ En atención ahora: *Ninguno todavía*`;
+    const servingLabel =
+      servingList.length === 0
+        ? "*Ninguno todavía*"
+        : servingList.length === 1
+          ? `*Turno #${servingList[0].turn_number}* (${servingList[0].service_name})`
+          : `*${servingList.map((s) => `#${s.turn_number}`).join(", ")}* (${servingList.length}/${barbersCount} sillas)`;
+    msg += `🎙️ En atención ahora: ${servingLabel}`;
     msg += `\n👥 Turnos en espera: *${queue.waiting.length}*`;
     if (queue.waiting.length > 0 && statusInfo.status !== "closed") {
       msg += `\n⏱️ Espera aproximada si pides turno ahora: *~${queue.nextWaitMin} min* (${queue.nextEstimatedTime})`;
@@ -629,12 +635,19 @@ export async function processInboundMessage(
     }
     msg += liveUrlLine;
 
-    await emit(
-      sendWhatsAppButtons(waConfig, input.fromPhone, msg, [
-        { id: "CAT_SERVICIOS", title: "📅 Agendar Turno" },
-        { id: "VOLVER_INICIO", title: "Menú principal" },
-      ])
-    );
+    const buttons = myTurn
+      ? myTurn.status === "confirmed"
+        ? [
+            { id: `CANCELAR_MI_TURNO_${myTurn.id}`, title: "❌ Cancelar mi turno" },
+            { id: "VOLVER_INICIO", title: "Menú principal" },
+          ]
+        : [{ id: "VOLVER_INICIO", title: "Menú principal" }]
+      : [
+          { id: "CAT_SERVICIOS", title: "📅 Agendar Turno" },
+          { id: "VOLVER_INICIO", title: "Menú principal" },
+        ];
+
+    await emit(sendWhatsAppButtons(waConfig, input.fromPhone, msg, buttons));
     return { session, replies };
   }
 
@@ -668,11 +681,90 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
+  const checkExistingActiveTurn = async (dateStr: string): Promise<boolean> => {
+    const existingRes = await query<{
+      id: string;
+      turn_number: number;
+      appointment_time: string;
+      status: string;
+      service_name: string;
+    }>(
+      `SELECT a.id, a.turn_number, a.appointment_time, a.status, s.name AS service_name
+       FROM appointments a
+       JOIN services s ON s.id = a.service_id
+       WHERE a.business_id = $1
+         AND a.customer_phone = $2
+         AND a.appointment_date = $3
+         AND a.status IN ('confirmed', 'serving')
+       LIMIT 1`,
+      [business.id, input.fromPhone, dateStr]
+    );
+    if ((existingRes.rowCount || 0) === 0) return false;
+    const ex = existingRes.rows[0];
+    const buttons: Array<{ id: string; title: string }> = [
+      { id: "VER_FILA_TURNOS", title: "📊 Ver mi turno" },
+    ];
+    if (ex.status === "confirmed") {
+      buttons.push({ id: `CANCELAR_MI_TURNO_${ex.id}`, title: "❌ Cancelar turno" });
+    }
+    buttons.push({ id: "VOLVER_INICIO", title: "Menú principal" });
+
+    await emit(
+      sendWhatsAppButtons(
+        waConfig,
+        input.fromPhone,
+        `⚠️ *Ya tienes un turno activo para el ${dateStr}:*\n\n🎫 Turno: *#${ex.turn_number}* (${ex.status === "serving" ? "🎙️ ¡En silla ahora!" : "En espera"})\n✂️ Servicio: *${ex.service_name}*\n⏰ ${ex.appointment_time}\n\nSolo se permite *1 turno activo* por persona. Si deseas otro servicio, primero cancela el actual:`,
+        buttons
+      )
+    );
+    return true;
+  };
+
+  if (input.interactiveId?.startsWith("CANCELAR_MI_TURNO_")) {
+    const apptId = input.interactiveId.replace("CANCELAR_MI_TURNO_", "");
+    const upd = await query<{ turn_number: number }>(
+      `UPDATE appointments
+       SET status = 'cancelled'
+       WHERE id = $1 AND business_id = $2 AND customer_phone = $3 AND status = 'confirmed'
+       RETURNING turn_number`,
+      [apptId, business.id, input.fromPhone]
+    );
+    if ((upd.rowCount || 0) > 0) {
+      await emit(
+        sendWhatsAppButtons(
+          waConfig,
+          input.fromPhone,
+          `✅ Tu *Turno #${upd.rows[0].turn_number}* fue cancelado. Ya puedes agendar uno nuevo si lo deseas:`,
+          [
+            { id: "CAT_SERVICIOS", title: "📅 Agendar Turno" },
+            { id: "VOLVER_INICIO", title: "Menú principal" },
+          ]
+        )
+      );
+    } else {
+      await emit(
+        sendWhatsAppButtons(
+          waConfig,
+          input.fromPhone,
+          "Ese turno ya no está pendiente de atención o ya fue actualizado.",
+          [{ id: "VOLVER_INICIO", title: "Menú principal" }]
+        )
+      );
+    }
+    return { session, replies };
+  }
+
   // ---- FLUJO DE SERVICIOS Y TURNOS ----
   if (input.interactiveId === "CAT_SERVICIOS" || wantsAppointmentByText) {
     if (business.enable_appointments === false) {
       await sendWelcome();
       return { session, replies };
+    }
+    if (business.same_day_only) {
+      const { dateStr: todayBogota } = getBogotaNow();
+      if (await checkExistingActiveTurn(todayBogota)) {
+        return { session, replies };
+      }
     }
     const srvRes = await query<ServiceRow>(
       "SELECT * FROM services WHERE business_id = $1 AND active = TRUE ORDER BY created_at ASC LIMIT 10",
@@ -772,6 +864,9 @@ export async function processInboundMessage(
   };
 
   const handleDateSelection = async (dateStr: string) => {
+    if (await checkExistingActiveTurn(dateStr)) {
+      return;
+    }
     const isQueueMode = (business.appointment_mode || "queue") === "queue";
 
     if (isQueueMode) {
@@ -1326,6 +1421,9 @@ export async function processInboundMessage(
       : textValue;
     if (!serviceId || !date || !time || !finalName) {
       await sendWelcome();
+      return { session, replies };
+    }
+    if (await checkExistingActiveTurn(date)) {
       return { session, replies };
     }
     try {

@@ -63,6 +63,7 @@ interface BusinessData {
   lunch_end?: string;
   closed_dates?: string;
   same_day_only?: boolean;
+  barbers_count?: number;
   wompi_enabled?: boolean;
   wompi_public_key?: string;
   has_wompi_integrity_secret?: boolean;
@@ -527,6 +528,7 @@ export default function ClientDashboard({
         lunch_end: biz.lunch_end || "13:30",
         closed_dates: biz.closed_dates || "",
         same_day_only: Boolean(biz.same_day_only),
+        barbers_count: Math.min(20, Math.max(1, Number(biz.barbers_count || 1))),
         wompi_enabled: Boolean(biz.wompi_enabled),
         wompi_public_key: biz.wompi_public_key || "",
         ...(wompiIntegrityInput.trim() ? { wompi_integrity_secret: wompiIntegrityInput.trim() } : {}),
@@ -706,6 +708,7 @@ export default function ClientDashboard({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ businessId, appointmentId, status, advanceNext }),
     });
+    const data = await res.json().catch(() => ({}));
     if (res.ok) {
       notify(
         status === "serving"
@@ -721,6 +724,8 @@ export default function ClientDashboard({
           : "Turno completado"
       );
       loadAppointments();
+    } else {
+      notify(data.error || "No se pudo actualizar el turno");
     }
   }
 
@@ -1601,7 +1606,7 @@ export default function ClientDashboard({
                 <span className="text-slate-400">Hora Colombia (UTC-5)</span>
               </div>
 
-              <div className="grid md:grid-cols-4 gap-3">
+              <div className="grid md:grid-cols-5 gap-3">
                 <div className="md:col-span-2">
                   <label className="block text-slate-400 mb-1">Modo de turnos</label>
                   <select
@@ -1618,6 +1623,22 @@ export default function ClientDashboard({
                       📅 Citas por hora exacta (Peluquería / Consultorio)
                     </option>
                   </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Barberos / Sillas (1-20)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={biz.barbers_count ?? 1}
+                    onChange={(e) =>
+                      setBiz({
+                        ...biz,
+                        barbers_count: Math.min(20, Math.max(1, Number(e.target.value) || 1)),
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
                 </div>
                 <div>
                   <label className="block text-slate-400 mb-1">Hora apertura (0-23)</label>
@@ -1788,14 +1809,38 @@ export default function ClientDashboard({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-1">
                   <div className="font-semibold text-emerald-400 uppercase tracking-wider">
-                    Control de Turnos en Vivo (Hoy)
+                    Control de Turnos en Vivo (Hoy) ·{" "}
+                    {Math.max(1, Number(biz.barbers_count || 1))}{" "}
+                    {Math.max(1, Number(biz.barbers_count || 1)) === 1 ? "barbero" : "barberos"}
                   </div>
                   {(() => {
-                    const serving = appointments.find((a) => a.status === "serving");
-                    return serving ? (
-                      <div className="text-sm font-bold text-white">
-                        En silla ahora: <span className="text-emerald-400">#{serving.turn_number}</span> ·{" "}
-                        {serving.customer_name} ({serving.service_name} · {serving.duration_minutes}m)
+                    const servingList = appointments.filter((a) => a.status === "serving");
+                    const chairsCount = Math.max(1, Number(biz.barbers_count || 1));
+                    return servingList.length > 0 ? (
+                      <div className="space-y-1">
+                        <div className="text-[11px] text-slate-400">
+                          En silla ahora ({servingList.length}/{chairsCount}):
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {servingList.map((serving) => (
+                            <div
+                              key={serving.id}
+                              className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-white font-semibold"
+                            >
+                              <span className="text-emerald-400">#{serving.turn_number}</span>
+                              <span>
+                                {serving.customer_name} ({serving.service_name} · {serving.duration_minutes}m)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateAppointmentStatus(serving.id, "completed")}
+                                className="px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 text-[10px] font-bold hover:bg-emerald-400 cursor-pointer"
+                              >
+                                Finalizar
+                              </button>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     ) : (
                       <div className="text-slate-400">Ningún turno en silla todavía.</div>
