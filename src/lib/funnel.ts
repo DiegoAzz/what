@@ -186,6 +186,15 @@ async function getAvailableSlots(business: BusinessRow, dateStr: string): Promis
   return slots;
 }
 
+interface SavedMenuPrompt {
+  kind: "buttons" | "list";
+  body: string;
+  buttons?: Array<{ id: string; title: string }>;
+  buttonLabel?: string;
+  sectionTitle?: string;
+  rows?: Array<{ id: string; title: string; description?: string }>;
+}
+
 interface SessionRow {
   id: string;
   business_id: string;
@@ -400,13 +409,31 @@ export async function processInboundMessage(
   }
 
   const replies: OutboundUiMessage[] = [];
-  const emit = async (promise: Promise<OutboundUiMessage & { waMessageId?: string }>) => {
+  const emit = async (
+    promise: Promise<OutboundUiMessage & { waMessageId?: string }>,
+    persistMenu = true
+  ) => {
     const out = await promise;
     const optionItems = out.buttons?.length
       ? out.buttons.map((b) => ({ id: b.id, title: b.title }))
       : out.list?.rows?.length
       ? out.list.rows.map((r) => ({ id: r.id, title: r.title }))
       : [];
+    const savedMenu: SavedMenuPrompt | null = out.buttons?.length
+      ? {
+          kind: "buttons",
+          body: out.text,
+          buttons: out.buttons.map((b) => ({ id: b.id, title: b.title })),
+        }
+      : out.list?.rows?.length
+      ? {
+          kind: "list",
+          body: out.text,
+          buttonLabel: out.list.buttonLabel,
+          sectionTitle: out.list.sectionTitle,
+          rows: out.list.rows,
+        }
+      : null;
     const optionSummary = out.buttons?.length
       ? `\n[Botones: ${out.buttons.map((b) => b.title).join(" | ")}]`
       : out.list?.rows?.length
@@ -422,12 +449,14 @@ export async function processInboundMessage(
       content: `${out.text}${optionSummary}${errorNote}`,
       waMessageId: out.waMessageId,
     });
-    await query(
-      `UPDATE sessions
-       SET captured_data = COALESCE(captured_data, '{}'::jsonb) || jsonb_build_object('_options', $2::jsonb)
-       WHERE id = $1`,
-      [session.id, JSON.stringify(optionItems)]
-    );
+    if (persistMenu) {
+      await query(
+        `UPDATE sessions
+         SET captured_data = COALESCE(captured_data, '{}'::jsonb) || jsonb_build_object('_options', $2::jsonb, '_menu', $3::jsonb)
+         WHERE id = $1`,
+        [session.id, JSON.stringify(optionItems), JSON.stringify(savedMenu)]
+      );
+    }
     replies.push(out);
   };
 
@@ -589,8 +618,15 @@ export async function processInboundMessage(
   }
 
   // 1. Primer mensaje de un cliente nuevo, saludo natural, o botón de volver al inicio
+  const looksLikeInvalidNumberAtMenu =
+    session.step === "INICIO" &&
+    !input.interactiveId &&
+    savedOptions.length > 0 &&
+    /^\d+$/.test(trimmedText);
+
   if (
     !wantsAppointmentByText &&
+    !looksLikeInvalidNumberAtMenu &&
     (isFirstMessage ||
       isResetKeyword ||
       input.interactiveId === "VOLVER_INICIO" ||
@@ -1247,7 +1283,35 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
-  // Fallback determinístico sin IA
+  // Fallback determinístico: mantener al cliente en su paso actual y reenviar sus opciones
+  const rawSavedMenu = (session.captured_data as Record<string, unknown>)?._menu as
+    | SavedMenuPrompt
+    | null
+    | undefined;
+  if (rawSavedMenu && (rawSavedMenu.buttons?.length || rawSavedMenu.rows?.length)) {
+    const invalidLabel = trimmedText || input.interactiveId || "Esa";
+    const retryBody = `⚠️ *"${invalidLabel}" no es una opción válida.*\nElige una opción de la lista actual:\n\n${rawSavedMenu.body}`;
+    await emit(
+      rawSavedMenu.kind === "list" && rawSavedMenu.rows?.length
+        ? sendWhatsAppList(
+            waConfig,
+            input.fromPhone,
+            retryBody,
+            rawSavedMenu.buttonLabel || "Ver opciones",
+            rawSavedMenu.sectionTitle || "Opciones",
+            rawSavedMenu.rows
+          )
+        : sendWhatsAppButtons(
+            waConfig,
+            input.fromPhone,
+            retryBody,
+            rawSavedMenu.buttons || []
+          ),
+      false
+    );
+    return { session, replies };
+  }
+
   await emit(
     sendWhatsAppButtons(
       waConfig,
