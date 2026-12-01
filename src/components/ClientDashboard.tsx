@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
 import {
   Package,
   MessageSquare,
@@ -30,6 +31,7 @@ interface BusinessData {
   welcome_message: string;
   faq_text: string;
   human_handoff_text: string;
+  currency: string;
   shipping_cost: number;
   payment_instructions: string;
   verify_token: string;
@@ -108,7 +110,7 @@ export default function ClientDashboard({
   const [showAddProd, setShowAddProd] = useState(false);
   const [pName, setPName] = useState("");
   const [pType, setPType] = useState<"digital" | "fisico">("digital");
-  const [pPrice, setPPrice] = useState("15");
+  const [pPrice, setPPrice] = useState("15000");
   const [pStock, setPStock] = useState("10");
   const [pShort, setPShort] = useState("");
   const [pLong, setPLong] = useState("");
@@ -311,6 +313,7 @@ export default function ClientDashboard({
         faq_text: biz.faq_text,
         human_handoff_text: biz.human_handoff_text,
         shipping_cost: biz.shipping_cost,
+        currency: biz.currency,
         alert_phone: biz.alert_phone,
         payment_instructions: biz.payment_instructions,
       }),
@@ -566,10 +569,10 @@ export default function ClientDashboard({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-slate-400 mb-1">Precio *</label>
+                    <label className="block text-slate-400 mb-1">Precio ({biz.currency}) *</label>
                     <input
                       type="number"
-                      step="0.01"
+                      step={getCurrencyMeta(biz.currency).step}
                       required
                       value={pPrice}
                       onChange={(e) => setPPrice(e.target.value)}
@@ -715,7 +718,7 @@ export default function ClientDashboard({
                         <p className="text-slate-400 mt-1">{p.short_desc}</p>
                       </div>
                     </div>
-                    <span className="font-bold text-emerald-400 shrink-0">${Number(p.price).toFixed(2)}</span>
+                    <span className="font-bold text-emerald-400 shrink-0">{formatMoney(p.price, biz.currency)}</span>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
                     <span className="text-slate-400 truncate max-w-[230px]">
@@ -802,10 +805,24 @@ export default function ClientDashboard({
                 />
               </div>
               <div>
-                <label className="block text-slate-400 mb-1">Costo de envío productos físicos</label>
+                <label className="block text-slate-400 mb-1">Moneda del catálogo y chatbot</label>
+                <select
+                  value={biz.currency}
+                  onChange={(e) => setBiz({ ...biz, currency: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                >
+                  {CURRENCY_OPTIONS.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Costo de envío productos físicos ({biz.currency})</label>
                 <input
                   type="number"
-                  step="0.5"
+                  step={getCurrencyMeta(biz.currency).step}
                   value={biz.shipping_cost}
                   onChange={(e) => setBiz({ ...biz, shipping_cost: Number(e.target.value) })}
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
@@ -997,7 +1014,7 @@ export default function ClientDashboard({
                             `${o.customer_data?.ciudad || ""} ${o.customer_data?.direccion || ""}`}
                         </div>
                       </td>
-                      <td className="p-3 font-semibold text-emerald-400">${Number(o.total).toFixed(2)}</td>
+                      <td className="p-3 font-semibold text-emerald-400">{formatMoney(o.total, biz.currency)}</td>
                       <td className="p-3">
                         <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-200">
                           {o.status}

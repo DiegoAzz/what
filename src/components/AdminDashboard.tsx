@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { CURRENCY_OPTIONS } from "@/lib/currency";
 import {
   Building2,
   Plus,
@@ -52,7 +53,8 @@ export default function AdminDashboard({
   const [ownerName, setOwnerName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [planName, setPlanName] = useState("Emprendedor $25/mes");
+  const [planName, setPlanName] = useState("Emprendedor $79.000 COP/mes");
+  const [currency, setCurrency] = useState("COP");
   const [expiresDays, setExpiresDays] = useState("30");
   const [phoneNumberId, setPhoneNumberId] = useState("");
   const [wabaId, setWabaId] = useState("");
@@ -104,6 +106,7 @@ export default function AdminDashboard({
         email,
         password,
         planName,
+        currency,
         expiresDays: Number(expiresDays || 30),
         subscriptionStatus: "active",
         phoneNumberId: phoneNumberId || null,
@@ -324,6 +327,20 @@ export default function AdminDashboard({
                   onChange={(e) => setExpiresDays(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
                 />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Moneda</label>
+                <select
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                >
+                  {CURRENCY_OPTIONS.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
 

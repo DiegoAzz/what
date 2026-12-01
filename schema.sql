@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS businesses (
   welcome_message TEXT NOT NULL DEFAULT '¡Hola! 👋 Bienvenido a nuestro catálogo. Elige qué tipo de producto te interesa:',
   faq_text TEXT NOT NULL DEFAULT '✅ Pago seguro.\n⚡ Productos digitales se entregan al instante por este WhatsApp.\n📦 Productos físicos se despachan en 24h hábiles.',
   human_handoff_text TEXT NOT NULL DEFAULT 'Perfecto, pausé el bot automático. Un asesor te responderá en unos minutos. (Escribe *menu* cuando quieras volver al bot).',
-  shipping_cost NUMERIC(12,2) NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'COP',
+  shipping_cost NUMERIC(12,2) NOT NULL DEFAULT 5000,
   payment_instructions TEXT NOT NULL DEFAULT 'Realiza tu pago por transferencia o link y envíanos el comprobante o espera la confirmación automática.',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

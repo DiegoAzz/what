@@ -1,4 +1,5 @@
 import { query } from "./db";
+import { formatMoney } from "./currency";
 import {
   OutboundUiMessage,
   WhatsAppSendConfig,
@@ -19,6 +20,7 @@ export interface BusinessRow {
   welcome_message: string;
   faq_text: string;
   human_handoff_text: string;
+  currency?: string;
   shipping_cost: string;
   payment_instructions: string;
 }
@@ -54,10 +56,6 @@ export interface InboundInput {
   interactiveId?: string;
   waMessageId?: string;
   dryRun?: boolean;
-}
-
-function formatPrice(val: string | number): string {
-  return `$${Number(val).toFixed(2)}`;
 }
 
 async function saveMessage(params: {
@@ -307,7 +305,7 @@ export async function processInboundMessage(
         prodRes.rows.map((p) => ({
           id: `PROD_${p.id}`,
           title: p.name,
-          description: `${formatPrice(p.price)} · ${p.short_desc}`,
+          description: `${formatMoney(p.price, business.currency)} · ${p.short_desc}`,
         }))
       )
     );
@@ -332,9 +330,9 @@ export async function processInboundMessage(
     const extra =
       p.type === "digital"
         ? "⚡ Entrega digital automática tras confirmar pago"
-        : `📦 En stock: ${p.stock} | Envío: ${formatPrice(business.shipping_cost)}`;
+        : `📦 En stock: ${p.stock} | Envío: ${formatMoney(business.shipping_cost, business.currency)}`;
 
-    const pitch = `*${p.name}*\n💰 Precio: ${formatPrice(p.price)}\n${extra}\n\n${p.long_desc}`;
+    const pitch = `*${p.name}*\n💰 Precio: ${formatMoney(p.price, business.currency)}\n${extra}\n\n${p.long_desc}`;
     await emit(
       sendWhatsAppButtons(
         waConfig,
@@ -493,8 +491,8 @@ async function createOrderAndSendPayment(
 
   const summary =
     product.type === "digital"
-      ? `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nTotal a pagar: *${formatPrice(total)}*\n\n${business.payment_instructions}`
-      : `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nEnvío (${captured.ciudad}): ${formatPrice(shipping)}\nTotal a pagar: *${formatPrice(total)}*\n\n${business.payment_instructions}`;
+      ? `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nTotal a pagar: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}`
+      : `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nEnvío (${captured.ciudad}): ${formatMoney(shipping, business.currency)}\nTotal a pagar: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}`;
 
   await emit(
     sendWhatsAppButtons(waConfig, session.phone, summary, [
@@ -508,7 +506,7 @@ async function createOrderAndSendPayment(
     await sendWhatsAppText(
       waConfig,
       business.alert_phone,
-      `🔔 Nuevo pedido #${orderId} en *${business.name}*\nCliente: ${captured.nombre || session.phone}\nProducto: ${product.name}\nTotal: ${formatPrice(total)}`
+      `🔔 Nuevo pedido #${orderId} en *${business.name}*\nCliente: ${captured.nombre || session.phone}\nProducto: ${product.name}\nTotal: ${formatMoney(total, business.currency)}`
     );
   }
 }

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { query } from "@/lib/db";
+import { isValidCurrency } from "@/lib/currency";
 import { requireSuperAdmin } from "@/lib/tenant";
 
 function toSlug(name: string): string {
@@ -50,6 +51,8 @@ export async function POST(request: Request) {
     const wabaId = body.wabaId ? String(body.wabaId).trim() : null;
     const accessToken = body.accessToken ? String(body.accessToken).trim() : null;
     const expiresDays = Number(body.expiresDays || 30);
+    const currency = isValidCurrency(String(body.currency || "")) ? String(body.currency) : "COP";
+    const defaultShipping = currency === "COP" ? 5000 : 4;
 
     if (!businessName || !email || password.length < 6) {
       return NextResponse.json(
@@ -75,8 +78,8 @@ export async function POST(request: Request) {
     const bizRes = await query<{ id: string }>(
       `INSERT INTO businesses (
         owner_id, name, slug, phone_number_id, waba_id, access_token,
-        plan_name, subscription_status, expires_at, welcome_message
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        plan_name, subscription_status, expires_at, welcome_message, currency, shipping_cost
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
       RETURNING id`,
       [
         ownerId,
@@ -89,6 +92,8 @@ export async function POST(request: Request) {
         subscriptionStatus,
         expiresAt,
         `¡Hola! 👋 Bienvenido a *${businessName}*. Elige qué tipo de producto te interesa:`,
+        currency,
+        defaultShipping,
       ]
     );
     const businessId = bizRes.rows[0].id;
@@ -98,16 +103,20 @@ export async function POST(request: Request) {
       /\/$/,
       ""
     );
+    const digitalPrice = currency === "COP" ? 25000 : 10;
+    const physicalPrice = currency === "COP" ? 45000 : 25;
     await query(
       `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, delivery_url)
        VALUES
-         ($1, 'Guía Digital de Bienvenida', 'digital', 10.00, 999, 'Entrega inmediata en PDF al confirmar pago', 'Producto digital de prueba listo para tu embudo automático.', $2, $3),
-         ($1, 'Producto Físico Demo', 'fisico', 25.00, 10, 'Envío a domicilio en tu ciudad', 'Producto físico de ejemplo con control de stock y datos de envío.', $4, NULL)`,
+         ($1, 'Guía Digital de Bienvenida', 'digital', $5, 999, 'Entrega inmediata en PDF al confirmar pago', 'Producto digital de prueba listo para tu embudo automático.', $2, $3),
+         ($1, 'Producto Físico Demo', 'fisico', $6, 10, 'Envío a domicilio en tu ciudad', 'Producto físico de ejemplo con control de stock y datos de envío.', $4, NULL)`,
       [
         businessId,
         `${baseUrl}/demo/guia-digital.jpg`,
         `${baseUrl}/demo/guia-demo.pdf`,
         `${baseUrl}/demo/combo-perro.jpg`,
+        digitalPrice,
+        physicalPrice,
       ]
     );
 

@@ -49,10 +49,13 @@ CREATE TABLE IF NOT EXISTS businesses (
   welcome_message TEXT NOT NULL DEFAULT '¡Hola! 👋 Bienvenido a nuestro catálogo. Elige qué tipo de producto te interesa:',
   faq_text TEXT NOT NULL DEFAULT '✅ Pago seguro.\n⚡ Productos digitales se entregan al instante por este WhatsApp.\n📦 Productos físicos se despachan en 24h hábiles.',
   human_handoff_text TEXT NOT NULL DEFAULT 'Perfecto, pausé el bot automático. Un asesor te responderá en unos minutos. (Escribe *menu* cuando quieras volver al bot).',
-  shipping_cost NUMERIC(12,2) NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'COP',
+  shipping_cost NUMERIC(12,2) NOT NULL DEFAULT 5000,
   payment_instructions TEXT NOT NULL DEFAULT 'Realiza tu pago por transferencia o link y espera la confirmación automática.',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'COP';
 
 CREATE TABLE IF NOT EXISTS products (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -160,6 +163,29 @@ export async function ensureSchema(): Promise<void> {
         "UPDATE products SET delivery_url = $1 WHERE name = 'Guía Digital de Bienvenida' AND delivery_url = 'https://what.appzplay.online/ejemplo.pdf'",
         [`${baseUrl}/demo/guia-demo.pdf`]
       );
+
+      // Migrar precios demo antiguos en USD a COP cuando la moneda del negocio es COP
+      const copDemoPrices: Array<[string, number, number]> = [
+        ["Perro Especial Julio", 16, 18000],
+        ["Perro Sencillo Clásico", 10, 12000],
+        ["Hamburguesa Doble Carne", 22, 26000],
+        ["Salchipapa Mixta Grande", 24, 28000],
+        ["Combo Perro + Papas + Gaseosa", 19.5, 23000],
+        ["Guía Digital de Bienvenida", 10, 25000],
+        ["Producto Físico Demo", 25, 45000],
+      ];
+      for (const [prodName, oldUsd, newCop] of copDemoPrices) {
+        await pool.query(
+          `UPDATE products p
+           SET price = $3
+           FROM businesses b
+           WHERE p.business_id = b.id
+             AND b.currency = 'COP'
+             AND p.name = $1
+             AND p.price = $2`,
+          [prodName, oldUsd, newCop]
+        );
+      }
     })().catch((err) => {
       globalForPg.schemaReadyPromise = undefined;
       throw err;

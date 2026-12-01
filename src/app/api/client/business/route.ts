@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
+import { isValidCurrency } from "@/lib/currency";
 import { requireClientBusiness } from "@/lib/tenant";
 
 export async function GET(request: Request) {
@@ -20,6 +21,7 @@ export async function GET(request: Request) {
       welcome_message: business.welcome_message,
       faq_text: business.faq_text,
       human_handoff_text: business.human_handoff_text,
+      currency: business.currency || "COP",
       shipping_cost: Number(business.shipping_cost),
       payment_instructions: business.payment_instructions,
       verify_token: process.env.META_VERIFY_TOKEN || "what_appzplay_verify_2026",
@@ -32,6 +34,9 @@ export async function PATCH(request: Request) {
   const ctx = await requireClientBusiness(body.businessId);
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
+  const nextCurrency =
+    body.currency && isValidCurrency(String(body.currency)) ? String(body.currency) : null;
+
   await query(
     `UPDATE businesses
      SET name = COALESCE($2, name),
@@ -40,7 +45,8 @@ export async function PATCH(request: Request) {
          human_handoff_text = COALESCE($5, human_handoff_text),
          shipping_cost = COALESCE($6, shipping_cost),
          alert_phone = COALESCE($7, alert_phone),
-         payment_instructions = COALESCE($8, payment_instructions)
+         payment_instructions = COALESCE($8, payment_instructions),
+         currency = COALESCE($9, currency)
      WHERE id = $1`,
     [
       ctx.business.id,
@@ -51,6 +57,7 @@ export async function PATCH(request: Request) {
       body.shipping_cost !== undefined ? Number(body.shipping_cost) : null,
       body.alert_phone ?? null,
       body.payment_instructions ?? null,
+      nextCurrency,
     ]
   );
 
