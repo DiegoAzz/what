@@ -331,7 +331,7 @@ export async function processInboundMessage(
     !FREE_TEXT_STEPS.has(session.step) &&
     savedOptions.length > 0
   ) {
-    const numMatch = trimmedText.match(/^(?:opci[oó]n\s*)?(\d{1,2})\.?$/i);
+    const numMatch = trimmedText.match(/^(?:opci[oó]n\s*)?(\d{1,2})[\uFE0F\u20E3.]*$/i);
     if (numMatch) {
       const idx = Number(numMatch[1]);
       if (idx >= 1 && idx <= savedOptions.length) {

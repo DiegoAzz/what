@@ -206,6 +206,11 @@ export async function sendWhatsAppText(
   return { msgType: "text", text: body, metaPayload, waMessageId: res.waMessageId, sendError: res.error };
 }
 
+const KEYCAP_NUMS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"];
+function keycap(idx: number): string {
+  return KEYCAP_NUMS[idx] || `*${idx + 1}.*`;
+}
+
 export async function sendWhatsAppButtons(
   config: WhatsAppSendConfig,
   to: string,
@@ -238,8 +243,8 @@ export async function sendWhatsAppButtons(
 
   let res: { waMessageId?: string; error?: string };
   if (config.provider === "twilio") {
-    const numbered = sliced.map((b, i) => `*${i + 1}.* ${b.title}`).join("\n");
-    const twilioBody = `${body}\n\nResponde con el *número* de tu opción:\n${numbered}`;
+    const numbered = sliced.map((b, i) => `${keycap(i)} ${b.title}`).join("\n");
+    const twilioBody = `${body}\n\n👇 *Responde con el número de tu opción:*\n\n${numbered}`;
     res = await postToTwilio(config, to, { body: twilioBody, mediaUrl: headerImageUrl });
   } else {
     res = await postToMeta(config, metaPayload);
@@ -289,9 +294,9 @@ export async function sendWhatsAppList(
   let res: { waMessageId?: string; error?: string };
   if (config.provider === "twilio") {
     const numbered = sliced
-      .map((r, i) => `*${i + 1}.* ${r.title}${r.description ? ` (${r.description})` : ""}`)
+      .map((r, i) => `${keycap(i)} *${r.title}*${r.description ? `\n     ✅ ${r.description}` : ""}`)
       .join("\n");
-    const twilioBody = `${body}\n\n*${sectionTitle}* (responde con el *número*):\n${numbered}`;
+    const twilioBody = `${body}\n\n📋 *${sectionTitle}* _(responde con el número)_\n\n${numbered}`;
     res = await postToTwilio(config, to, { body: twilioBody });
   } else {
     res = await postToMeta(config, metaPayload);

@@ -2320,9 +2320,38 @@ export default function ClientDashboard({
             )}
 
             <div>
-              <label className="block text-slate-400 mb-1">Mensaje de Bienvenida (Paso INICIO)</label>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <label className="text-slate-400">Mensaje de Bienvenida (Paso INICIO)</label>
+                <div className="flex flex-wrap items-center gap-1">
+                  {["✅", "👋", "✂️", "🍔", "📅", "📍", "💳", "📩", "1️⃣", "2️⃣", "3️⃣"].map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() =>
+                        setBiz({ ...biz, welcome_message: `${biz.welcome_message}${em} ` })
+                      }
+                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                      title={`Insertar ${em}`}
+                    >
+                      {em}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const template = biz.enable_appointments && !biz.enable_physical && !biz.enable_digital
+                        ? `👋 ¡Hola! Gracias por comunicarte con *${biz.name}*\nSomos especialistas en atención ágil y profesional:\n\n✅ Cortes y estilos a tu medida\n✅ Turnos por WhatsApp sin hacer fila\n✅ Atención puntual y confiable\n\n📩 Elige una opción abajo para continuar:`
+                        : `👋 ¡Hola! Gracias por comunicarte con *${biz.name}*\nContamos con atención rápida y pedidos en línea:\n\n✅ Productos frescos y garantizados\n✅ Envío a domicilio / cálculo por mapa\n✅ Seguimiento en tiempo real\n\n📩 Elige una opción abajo para empezar:`;
+                      setBiz({ ...biz, welcome_message: template });
+                    }}
+                    className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-medium cursor-pointer"
+                  >
+                    ✨ Plantilla con chulitos ✅
+                  </button>
+                </div>
+              </div>
               <textarea
-                rows={3}
+                rows={5}
                 value={biz.welcome_message}
                 onChange={(e) => setBiz({ ...biz, welcome_message: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
