@@ -108,20 +108,34 @@ export async function PATCH(request: Request) {
   const id = String(body.id || "");
   if (!id) return NextResponse.json({ error: "Falta id" }, { status: 400 });
 
+  const nextName = body.name !== undefined ? String(body.name).trim() || null : null;
+  const nextShort =
+    body.short_desc !== undefined ? String(body.short_desc).trim().slice(0, 72) || null : null;
+  const nextLong = body.long_desc !== undefined ? String(body.long_desc).trim() || null : null;
+
   await query(
     `UPDATE services
      SET active = COALESCE($3, active),
-         price = COALESCE($4, price),
-         duration_minutes = COALESCE($5, duration_minutes),
-         image_url = COALESCE($6, image_url)
+         name = COALESCE($4, name),
+         price = COALESCE($5, price),
+         duration_minutes = COALESCE($6, duration_minutes),
+         short_desc = COALESCE($7, short_desc),
+         long_desc = COALESCE($8, long_desc),
+         image_url = CASE WHEN $9::boolean THEN $10 ELSE image_url END
      WHERE id = $1 AND business_id = $2`,
     [
       id,
       ctx.business.id,
       body.active !== undefined ? Boolean(body.active) : null,
+      nextName,
       body.price !== undefined ? Number(body.price) : null,
-      body.duration_minutes !== undefined ? Number(body.duration_minutes) : null,
-      body.image_url !== undefined ? (body.image_url || null) : null,
+      body.duration_minutes !== undefined
+        ? Math.max(10, parseInt(String(body.duration_minutes || "30"), 10))
+        : null,
+      nextShort,
+      nextLong,
+      body.image_url !== undefined,
+      body.image_url ? String(body.image_url).trim() : null,
     ]
   );
 

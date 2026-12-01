@@ -198,8 +198,9 @@ export default function ClientDashboard({
   const [toast, setToast] = useState("");
   const [humanReply, setHumanReply] = useState("");
 
-  // Add service form
+  // Add / Edit service form
   const [showAddSrv, setShowAddSrv] = useState(false);
+  const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
   const [sName, setSName] = useState("");
   const [sPrice, setSPrice] = useState("20000");
   const [sDuration, setSDuration] = useState("30");
@@ -533,13 +534,26 @@ export default function ClientDashboard({
     }
   }
 
-  async function addService(e: React.FormEvent) {
+  function startEditService(s: ServiceItem) {
+    setEditingServiceId(s.id);
+    setSName(s.name);
+    setSPrice(String(Number(s.price)));
+    setSDuration(String(s.duration_minutes));
+    setSShort(s.short_desc);
+    setSLong(s.long_desc);
+    setSImageUrl(s.image_url || "");
+    setShowAddSrv(true);
+  }
+
+  async function saveService(e: React.FormEvent) {
     e.preventDefault();
+    const isEdit = Boolean(editingServiceId);
     const res = await fetch("/api/client/services", {
-      method: "POST",
+      method: isEdit ? "PATCH" : "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         businessId,
+        ...(isEdit ? { id: editingServiceId } : {}),
         name: sName,
         price: Number(sPrice),
         duration_minutes: Number(sDuration),
@@ -550,15 +564,18 @@ export default function ClientDashboard({
     });
     if (!res.ok) {
       const d = await res.json();
-      notify(d.error || "Error creando servicio");
+      notify(d.error || "Error guardando servicio");
       return;
     }
     setShowAddSrv(false);
+    setEditingServiceId(null);
     setSName("");
+    setSPrice("20000");
+    setSDuration("30");
     setSShort("");
     setSLong("");
     setSImageUrl("");
-    notify("Servicio de turno creado");
+    notify(isEdit ? "Servicio actualizado" : "Servicio de turno creado");
     loadServices();
   }
 
@@ -1256,7 +1273,20 @@ export default function ClientDashboard({
                   ✂️ Cargar Demo Barbería
                 </button>
                 <button
-                  onClick={() => setShowAddSrv((v) => !v)}
+                  onClick={() => {
+                    if (showAddSrv && !editingServiceId) {
+                      setShowAddSrv(false);
+                    } else {
+                      setEditingServiceId(null);
+                      setSName("");
+                      setSPrice("20000");
+                      setSDuration("30");
+                      setSShort("");
+                      setSLong("");
+                      setSImageUrl("");
+                      setShowAddSrv(true);
+                    }
+                  }}
                   className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
@@ -1267,9 +1297,12 @@ export default function ClientDashboard({
 
             {showAddSrv && (
               <form
-                onSubmit={addService}
+                onSubmit={saveService}
                 className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 space-y-3 text-xs"
               >
+                <div className="font-semibold text-sm text-white">
+                  {editingServiceId ? "Editar Servicio" : "Nuevo Servicio"}
+                </div>
                 <div className="grid md:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-slate-400 mb-1">Nombre del servicio *</label>
@@ -1351,7 +1384,10 @@ export default function ClientDashboard({
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowAddSrv(false)}
+                    onClick={() => {
+                      setShowAddSrv(false);
+                      setEditingServiceId(null);
+                    }}
                     className="px-3 py-1.5 rounded-lg border border-slate-700 cursor-pointer"
                   >
                     Cancelar
@@ -1360,7 +1396,7 @@ export default function ClientDashboard({
                     type="submit"
                     className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
                   >
-                    Guardar Servicio
+                    {editingServiceId ? "Actualizar Servicio" : "Guardar Servicio"}
                   </button>
                 </div>
               </form>
@@ -1397,6 +1433,12 @@ export default function ClientDashboard({
                     </span>
                   </div>
                   <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
+                    <button
+                      onClick={() => startEditService(s)}
+                      className="text-sky-400 hover:underline cursor-pointer"
+                    >
+                      Editar
+                    </button>
                     <button
                       onClick={() => toggleService(s)}
                       className="text-emerald-400 hover:underline cursor-pointer"
