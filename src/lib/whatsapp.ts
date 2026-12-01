@@ -132,6 +132,20 @@ async function postToTwilio(
     const data = await res.json();
     if (!res.ok) {
       console.error("[Twilio WhatsApp API Error]", res.status, data);
+      if (form.has("MediaUrl")) {
+        // Reintentar sin MediaUrl por si Twilio rechazó la URL o certificado SSL de la imagen
+        form.delete("MediaUrl");
+        const retryRes = await fetch(url, {
+          method: "POST",
+          headers: {
+            Authorization: `Basic ${auth}`,
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: form.toString(),
+        });
+        const retryData = await retryRes.json();
+        if (retryRes.ok) return { waMessageId: retryData?.sid };
+      }
       return { error: data?.message || `HTTP ${res.status}` };
     }
     return { waMessageId: data?.sid };
