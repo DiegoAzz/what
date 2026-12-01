@@ -1,7 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { MapPin, Search } from "lucide-react";
+import { MapPin, Navigation, Search } from "lucide-react";
+
+const QUICK_CITIES = [
+  { name: "Cartagena", lat: 10.391049, lng: -75.479426 },
+  { name: "Bogotá", lat: 4.710989, lng: -74.072092 },
+  { name: "Medellín", lat: 6.244203, lng: -75.581212 },
+  { name: "Barranquilla", lat: 10.96854, lng: -74.78132 },
+  { name: "Cali", lat: 3.451647, lng: -76.531985 },
+];
 
 interface OsmLocationPickerProps {
   businessId?: string;
@@ -116,14 +124,58 @@ export default function OsmLocationPicker({
     }
   }
 
+  function useBrowserLocation() {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setSearchError("Tu navegador no permite geolocalización.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setSearchError("");
+        onChange(
+          Number(pos.coords.latitude.toFixed(6)),
+          Number(pos.coords.longitude.toFixed(6)),
+          searchText.trim() || "Mi ubicación actual"
+        );
+      },
+      () => setSearchError("No se pudo obtener tu GPS. Puedes elegir una ciudad o hacer clic en el mapa."),
+      { timeout: 5000 }
+    );
+  }
+
   return (
     <div className="space-y-2">
+      <div className="flex flex-wrap gap-1.5 items-center text-[11px]">
+        <span className="text-slate-400">Ir rápido a:</span>
+        {QUICK_CITIES.map((city) => (
+          <button
+            key={city.name}
+            type="button"
+            onClick={() => {
+              setSearchError("");
+              setSearchText(`${city.name}, Colombia`);
+              onChange(city.lat, city.lng, `${city.name}, Colombia`);
+            }}
+            className="px-2 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 cursor-pointer"
+          >
+            {city.name}
+          </button>
+        ))}
+        <button
+          type="button"
+          onClick={useBrowserLocation}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 cursor-pointer"
+        >
+          <Navigation className="w-3 h-3" />
+          Mi GPS
+        </button>
+      </div>
       <div className="flex flex-wrap gap-2">
         <input
           type="text"
           value={searchText}
           onChange={(e) => setSearchText(e.target.value)}
-          placeholder="Busca tu local ej: Calle 10 #43-20, Medellín, Colombia"
+          placeholder="Busca tu local ej: Los Caracoles, Cartagena, Colombia"
           className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs"
         />
         <button

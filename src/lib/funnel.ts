@@ -309,6 +309,7 @@ export async function processInboundMessage(
   const FREE_TEXT_STEPS = new Set([
     "BUSCAR_CEDULA",
     "CHECKOUT_CEDULA",
+    "REGISTRAR_CEDULA_ACTUAL",
     "CHECKOUT_NOMBRE",
     "CHECKOUT_CORREO",
     "CHECKOUT_CIUDAD",
@@ -1061,21 +1062,32 @@ export async function processInboundMessage(
       selectedProduct.type === "digital"
         ? `📧 Correo: ${cust.correo || "Sin correo"}`
         : `📍 Envío: ${cust.ciudad || ""} · ${cust.direccion || "Sin dirección"}`;
-    const cedulaLine = cust.cedula ? `\n🪪 Cédula: ${cust.cedula}` : "";
+    const cedulaLine = cust.cedula
+      ? `\n🪪 Cédula: ${cust.cedula}`
+      : `\n⚠️ *Sin cédula registrada todavía*`;
 
     await emit(
       sendWhatsAppButtons(
         waConfig,
         input.fromPhone,
         `¡Hola de nuevo, *${cust.nombre}*! 👋 Tengo guardados tus datos:${cedulaLine}\n${infoLine}\n\n¿Usamos estos mismos datos?`,
-        [
-          { id: "USAR_MIS_DATOS", title: "✅ Usar estos datos" },
-          {
-            id: selectedProduct.type === "digital" ? "CAMBIAR_CORREO" : "CAMBIAR_DIRECCION",
-            title: selectedProduct.type === "digital" ? "✏️ Cambiar correo" : "✏️ Otra dirección",
-          },
-          { id: "RECARGAR_DATOS", title: "🔄 Editar todo" },
-        ]
+        cust.cedula
+          ? [
+              { id: "USAR_MIS_DATOS", title: "✅ Usar estos datos" },
+              {
+                id: selectedProduct.type === "digital" ? "CAMBIAR_CORREO" : "CAMBIAR_DIRECCION",
+                title: selectedProduct.type === "digital" ? "✏️ Cambiar correo" : "✏️ Otra dirección",
+              },
+              { id: "RECARGAR_DATOS", title: "🔄 Editar todo" },
+            ]
+          : [
+              { id: "USAR_MIS_DATOS", title: "✅ Usar estos datos" },
+              {
+                id: selectedProduct.type === "digital" ? "CAMBIAR_CORREO" : "CAMBIAR_DIRECCION",
+                title: selectedProduct.type === "digital" ? "✏️ Cambiar correo" : "✏️ Otra dirección",
+              },
+              { id: "AGREGAR_CEDULA", title: "🪪 Registrar cédula" },
+            ]
       )
     );
   };
@@ -1107,7 +1119,7 @@ export async function processInboundMessage(
         "Para agilizar tu pedido, cuéntanos si ya has comprado antes con nosotros:",
         [
           { id: "CLIENTE_NUEVO", title: "🆕 Cliente nuevo" },
-          { id: "CLIENTE_RECURRENTE", title: "🔎 Buscar por cédula" },
+          { id: "CLIENTE_RECURRENTE", title: "🔎 Cédula o teléfono" },
         ]
       )
     );
@@ -1120,7 +1132,7 @@ export async function processInboundMessage(
       sendWhatsAppText(
         waConfig,
         input.fromPhone,
-        "¡Perfecto! 🙌 Escribe tu número de *cédula* (para recordar tus datos en futuras compras, o escribe *omitir*):"
+        "¡Perfecto! 🙌 Escribe tu número de *cédula* (o escribe *omitir* para registrarte solo con tu WhatsApp):"
       )
     );
     return { session, replies };
@@ -1129,7 +1141,23 @@ export async function processInboundMessage(
   if (input.interactiveId === "CLIENTE_RECURRENTE") {
     await updateSession(session.id, { step: "BUSCAR_CEDULA", capturedData: {} });
     await emit(
-      sendWhatsAppText(waConfig, input.fromPhone, "Escribe tu número de *cédula* para buscar tus datos:")
+      sendWhatsAppText(
+        waConfig,
+        input.fromPhone,
+        "Escribe tu número de *cédula* o *teléfono* para buscar tus datos:"
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "AGREGAR_CEDULA") {
+    await updateSession(session.id, { step: "REGISTRAR_CEDULA_ACTUAL" });
+    await emit(
+      sendWhatsAppText(
+        waConfig,
+        input.fromPhone,
+        "Escribe tu número de *cédula* para guardarlo en tu perfil y poder consultarte luego:"
+      )
     );
     return { session, replies };
   }
@@ -1179,10 +1207,12 @@ export async function processInboundMessage(
   const textValue = (input.textBody || "").trim();
 
   if (session.step === "BUSCAR_CEDULA" && textValue) {
-    const cleanCedula = textValue.replace(/[^a-zA-Z0-9]/g, "");
+    const cleanVal = textValue.replace(/[^a-zA-Z0-9]/g, "");
     const foundRes = await query<CustomerRow>(
-      "SELECT * FROM customers WHERE business_id = $1 AND cedula = $2 LIMIT 1",
-      [business.id, cleanCedula]
+      `SELECT * FROM customers
+       WHERE business_id = $1 AND (cedula = $2 OR phone = $2 OR phone = $3)
+       LIMIT 1`,
+      [business.id, cleanVal, `57${cleanVal}`]
     );
     if ((foundRes.rowCount || 0) > 0 && selectedProduct) {
       await promptSavedCustomer(foundRes.rows[0]);
@@ -1190,16 +1220,35 @@ export async function processInboundMessage(
     }
     await updateSession(session.id, {
       step: "CHECKOUT_NOMBRE",
-      capturedData: { cedula: cleanCedula },
+      capturedData: { cedula: cleanVal.length <= 12 ? cleanVal : "" },
     });
     await emit(
       sendWhatsAppText(
         waConfig,
         input.fromPhone,
-        "No encontré esa cédula registrada todavía. Te registro rápido: escribe tu *nombre completo*:"
+        "No encontré esa cédula o teléfono registrado todavía. Te registro rápido con tu WhatsApp actual: escribe tu *nombre completo*:"
       )
     );
     return { session, replies };
+  }
+
+  if (session.step === "REGISTRAR_CEDULA_ACTUAL" && textValue) {
+    const cleanCedula = textValue.replace(/[^a-zA-Z0-9]/g, "");
+    if (!cleanCedula) {
+      await emit(
+        sendWhatsAppText(waConfig, input.fromPhone, "Escribe un número de *cédula* válido:")
+      );
+      return { session, replies };
+    }
+    await upsertCustomer(business.id, input.fromPhone, { cedula: cleanCedula });
+    const updatedRes = await query<CustomerRow>(
+      "SELECT * FROM customers WHERE business_id = $1 AND phone = $2 LIMIT 1",
+      [business.id, input.fromPhone]
+    );
+    if (updatedRes.rows[0]) {
+      await promptSavedCustomer(updatedRes.rows[0]);
+      return { session, replies };
+    }
   }
 
   if (session.step === "CHECKOUT_CEDULA" && textValue) {
@@ -1215,7 +1264,11 @@ export async function processInboundMessage(
   }
 
   if (session.step === "CHECKOUT_NOMBRE" && textValue) {
-    const captured = { ...(session.captured_data || {}), nombre: textValue };
+    const captured: Record<string, string> = { ...(session.captured_data || {}), nombre: textValue };
+    await upsertCustomer(business.id, input.fromPhone, {
+      cedula: captured.cedula || null,
+      nombre: textValue,
+    });
     if (selectedProduct?.type === "digital") {
       await updateSession(session.id, { step: "CHECKOUT_CORREO", capturedData: captured });
       await emit(

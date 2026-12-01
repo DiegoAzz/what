@@ -144,6 +144,17 @@ interface Order {
   created_at: string;
 }
 
+interface CustomerItem {
+  id: string;
+  phone: string;
+  cedula: string | null;
+  nombre: string | null;
+  correo: string | null;
+  ciudad: string | null;
+  direccion: string | null;
+  updated_at: string;
+}
+
 interface SimReply {
   text: string;
   imageUrl?: string;
@@ -183,7 +194,9 @@ export default function ClientDashboard({
   isSuperAdmin: boolean;
 }) {
   const router = useRouter();
-  const [tab, setTab] = useState<"products" | "services" | "funnel" | "inbox" | "orders" | "sim">("products");
+  const [tab, setTab] = useState<
+    "products" | "services" | "funnel" | "inbox" | "orders" | "customers" | "sim"
+  >("products");
   const [biz, setBiz] = useState<BusinessData | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [services, setServices] = useState<ServiceItem[]>([]);
@@ -192,6 +205,16 @@ export default function ClientDashboard({
     Record<string, { ahead: number; estimatedWaitMin: number; estimatedTime: string }>
   >({});
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [customers, setCustomers] = useState<CustomerItem[]>([]);
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [showCustomerForm, setShowCustomerForm] = useState(false);
+  const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
+  const [cCedula, setCCedula] = useState("");
+  const [cNombre, setCNombre] = useState("");
+  const [cPhone, setCPhone] = useState("");
+  const [cCorreo, setCCorreo] = useState("");
+  const [cCiudad, setCCiudad] = useState("");
+  const [cDireccion, setCDireccion] = useState("");
 
   // Walk-in presencial form
   const [showWalkIn, setShowWalkIn] = useState(false);
@@ -291,6 +314,14 @@ export default function ClientDashboard({
     }
   }, [qSuffix]);
 
+  const loadCustomers = useCallback(async () => {
+    const res = await fetch(`/api/client/customers${qSuffix}`);
+    if (res.ok) {
+      const data = await res.json();
+      setCustomers(data.customers || []);
+    }
+  }, [qSuffix]);
+
   useEffect(() => {
     let cancelled = false;
     Promise.all([
@@ -299,7 +330,8 @@ export default function ClientDashboard({
       fetch(`/api/client/orders${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
       fetch(`/api/client/services${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
       fetch(`/api/client/appointments${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
-    ]).then(([bData, pData, oData, sData, aData]) => {
+      fetch(`/api/client/customers${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
+    ]).then(([bData, pData, oData, sData, aData, cData]) => {
       if (cancelled) return;
       if (bData?.business) {
         const b = bData.business as BusinessData;
@@ -320,6 +352,7 @@ export default function ClientDashboard({
         setAppointments(aData.appointments || []);
         setQueueInfo(aData.queueInfo || {});
       }
+      if (cData) setCustomers(cData.customers || []);
     });
     return () => {
       cancelled = true;
@@ -773,6 +806,59 @@ export default function ClientDashboard({
     loadInbox();
   }
 
+  function startEditCustomer(c: CustomerItem) {
+    setEditingCustomerId(c.id);
+    setCCedula(c.cedula || "");
+    setCNombre(c.nombre || "");
+    setCPhone(c.phone.startsWith("ced_") ? "" : c.phone);
+    setCCorreo(c.correo || "");
+    setCCiudad(c.ciudad || "");
+    setCDireccion(c.direccion || "");
+    setShowCustomerForm(true);
+  }
+
+  async function saveCustomer(e: React.FormEvent) {
+    e.preventDefault();
+    const isEdit = Boolean(editingCustomerId);
+    const res = await fetch("/api/client/customers", {
+      method: isEdit ? "PATCH" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        businessId,
+        ...(isEdit ? { id: editingCustomerId } : {}),
+        cedula: cCedula,
+        nombre: cNombre,
+        phone: cPhone,
+        correo: cCorreo,
+        ciudad: cCiudad,
+        direccion: cDireccion,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      notify(data.error || "Error guardando cliente");
+      return;
+    }
+    setShowCustomerForm(false);
+    setEditingCustomerId(null);
+    setCCedula("");
+    setCNombre("");
+    setCPhone("");
+    setCCorreo("");
+    setCCiudad("");
+    setCDireccion("");
+    notify(isEdit ? "Cliente actualizado" : "Cliente registrado con su cédula");
+    loadCustomers();
+  }
+
+  async function deleteCustomer(id: string) {
+    if (!window.confirm("¿Eliminar este cliente registrado?")) return;
+    const sep = qSuffix ? "&" : "?";
+    await fetch(`/api/client/customers${qSuffix}${sep}id=${id}`, { method: "DELETE" });
+    notify("Cliente eliminado");
+    loadCustomers();
+  }
+
   async function updateOrderStatus(
     orderId: string,
     status: string,
@@ -892,6 +978,7 @@ export default function ClientDashboard({
     }));
     loadOrders();
     loadAppointments();
+    loadCustomers();
   }
 
   async function simulateSimPayment() {
@@ -1004,6 +1091,7 @@ export default function ClientDashboard({
             ...(biz.enable_digital || biz.enable_physical
               ? [{ id: "orders", label: `Pedidos (${orders.length})`, icon: ShoppingCart }]
               : []),
+            { id: "customers", label: `Clientes (${customers.length})`, icon: Users },
             { id: "sim", label: "Probar mi Bot", icon: Play },
           ].map((item) => {
             const Icon = item.icon;
@@ -2546,6 +2634,195 @@ export default function ClientDashboard({
                         </tr>
                       );
                     })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4.5: CUSTOMERS / CEDULAS */}
+        {tab === "customers" && (
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap justify-between items-center gap-2">
+              <div>
+                <h2 className="text-sm font-semibold">Clientes Registrados (Búsqueda por Cédula y Teléfono)</h2>
+                <p className="text-slate-400">
+                  Cualquier cliente registrado aquí con su cédula será reconocido automáticamente por WhatsApp para autocompletar sus datos.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={customerSearch}
+                  onChange={(e) => setCustomerSearch(e.target.value)}
+                  placeholder="Buscar cédula, nombre o tel..."
+                  className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCustomerId(null);
+                    setCCedula("");
+                    setCNombre("");
+                    setCPhone("");
+                    setCCorreo("");
+                    setCCiudad("");
+                    setCDireccion("");
+                    setShowCustomerForm((v) => !v);
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  Nuevo Cliente
+                </button>
+              </div>
+            </div>
+
+            {showCustomerForm && (
+              <form
+                onSubmit={saveCustomer}
+                className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 space-y-3"
+              >
+                <div className="font-semibold text-sm text-white">
+                  {editingCustomerId ? "Editar Cliente" : "Registrar Cliente Nuevo"}
+                </div>
+                <div className="grid md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-slate-400 mb-1">Cédula (opcional si pones teléfono)</label>
+                    <input
+                      value={cCedula}
+                      onChange={(e) => setCCedula(e.target.value)}
+                      placeholder="Ej. 1098765432"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Nombre completo *</label>
+                    <input
+                      required
+                      value={cNombre}
+                      onChange={(e) => setCNombre(e.target.value)}
+                      placeholder="Ej. Carlos Pérez"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">WhatsApp / Teléfono (opcional si pones cédula)</label>
+                    <input
+                      value={cPhone}
+                      onChange={(e) => setCPhone(e.target.value)}
+                      placeholder="Ej. 573001234567"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Correo electrónico</label>
+                    <input
+                      value={cCorreo}
+                      onChange={(e) => setCCorreo(e.target.value)}
+                      placeholder="cliente@correo.com"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Ciudad</label>
+                    <input
+                      value={cCiudad}
+                      onChange={(e) => setCCiudad(e.target.value)}
+                      placeholder="Ej. Cartagena"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Dirección y barrio</label>
+                    <input
+                      value={cDireccion}
+                      onChange={(e) => setCDireccion(e.target.value)}
+                      placeholder="Ej. Los Caracoles Mz 4 Lt 8"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCustomerForm(false);
+                      setEditingCustomerId(null);
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-slate-700 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                  >
+                    {editingCustomerId ? "Actualizar Cliente" : "Guardar Cliente"}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="p-3">Cédula</th>
+                      <th className="p-3">Cliente</th>
+                      <th className="p-3">WhatsApp</th>
+                      <th className="p-3">Ciudad / Dirección / Correo</th>
+                      <th className="p-3 text-right">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800">
+                    {customers
+                      .filter((c) => {
+                        const q = customerSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          (c.cedula || "").toLowerCase().includes(q) ||
+                          (c.nombre || "").toLowerCase().includes(q) ||
+                          c.phone.toLowerCase().includes(q)
+                        );
+                      })
+                      .map((c) => (
+                        <tr key={c.id}>
+                          <td className="p-3 font-mono">
+                            {c.cedula ? (
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                                {c.cedula}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">Solo teléfono</span>
+                            )}
+                          </td>
+                          <td className="p-3 font-semibold text-white">{c.nombre || "Sin nombre"}</td>
+                          <td className="p-3 font-mono text-slate-300">
+                            {c.phone.startsWith("ced_") ? "Sin WhatsApp aún" : `+${c.phone}`}
+                          </td>
+                          <td className="p-3 text-slate-400">
+                            {[c.ciudad, c.direccion, c.correo].filter(Boolean).join(" · ") || "—"}
+                          </td>
+                          <td className="p-3 text-right space-x-2 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => startEditCustomer(c)}
+                              className="text-sky-400 hover:underline cursor-pointer"
+                            >
+                              Editar / Cédula
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteCustomer(c.id)}
+                              className="text-red-400 hover:text-red-300 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 inline" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
               </div>
