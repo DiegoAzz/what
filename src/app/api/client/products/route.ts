@@ -150,22 +150,50 @@ export async function PATCH(request: Request) {
   const id = String(body.id || "");
   if (!id) return NextResponse.json({ error: "Falta id" }, { status: 400 });
 
+  const nextType =
+    body.type !== undefined ? (body.type === "fisico" ? "fisico" : "digital") : null;
+  if (nextType === "fisico" && ctx.business.enable_physical === false) {
+    return NextResponse.json({ error: "Módulo de productos físicos no habilitado" }, { status: 403 });
+  }
+  if (nextType === "digital" && ctx.business.enable_digital === false) {
+    return NextResponse.json({ error: "Módulo de productos digitales no habilitado" }, { status: 403 });
+  }
+
+  const nextName = body.name !== undefined ? String(body.name || "").trim() : null;
+  const nextShortDesc =
+    body.short_desc !== undefined ? String(body.short_desc || "").trim().slice(0, 72) : null;
+  const nextLongDesc = body.long_desc !== undefined ? String(body.long_desc || "").trim() : null;
+  const nextStock =
+    nextType === "digital"
+      ? 999
+      : body.stock !== undefined
+      ? Math.max(0, parseInt(String(body.stock || "0"), 10) || 0)
+      : null;
+
   await query(
     `UPDATE products
-     SET active = COALESCE($3, active),
-         stock = COALESCE($4, stock),
-         price = COALESCE($5, price),
-         image_url = COALESCE($6, image_url),
-         delivery_url = COALESCE($7, delivery_url)
+     SET name = COALESCE(NULLIF($3, ''), name),
+         type = COALESCE($4, type),
+         short_desc = COALESCE(NULLIF($5, ''), short_desc),
+         long_desc = COALESCE(NULLIF($6, ''), long_desc),
+         active = COALESCE($7, active),
+         stock = COALESCE($8, stock),
+         price = COALESCE($9, price),
+         image_url = COALESCE($10, image_url),
+         delivery_url = COALESCE($11, delivery_url)
      WHERE id = $1 AND business_id = $2`,
     [
       id,
       ctx.business.id,
+      nextName,
+      nextType,
+      nextShortDesc,
+      nextLongDesc,
       body.active !== undefined ? Boolean(body.active) : null,
-      body.stock !== undefined ? Number(body.stock) : null,
+      nextStock,
       body.price !== undefined ? Number(body.price) : null,
-      body.image_url !== undefined ? (body.image_url || null) : null,
-      body.delivery_url !== undefined ? (body.delivery_url || null) : null,
+      body.image_url !== undefined ? body.image_url || null : null,
+      body.delivery_url !== undefined ? body.delivery_url || null : null,
     ]
   );
 

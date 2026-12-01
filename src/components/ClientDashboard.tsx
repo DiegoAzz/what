@@ -244,8 +244,9 @@ export default function ClientDashboard({
   const [sLong, setSLong] = useState("");
   const [sImageUrl, setSImageUrl] = useState("");
 
-  // Add product form
+  // Add / Edit product form
   const [showAddProd, setShowAddProd] = useState(false);
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [pName, setPName] = useState("");
   const [pType, setPType] = useState<"digital" | "fisico">("digital");
   const [pPrice, setPPrice] = useState("15000");
@@ -435,13 +436,29 @@ export default function ClientDashboard({
     }
   }
 
+  function startEditProduct(p: Product) {
+    setEditingProductId(p.id);
+    setPName(p.name);
+    setPType(p.type);
+    setPPrice(String(Number(p.price)));
+    setPStock(String(p.stock));
+    setPShort(p.short_desc);
+    setPLong(p.long_desc);
+    setPImageUrl(p.image_url || "");
+    setPDelivery(p.delivery_url || "");
+    setShowAddProd(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   async function addProduct(e: React.FormEvent) {
     e.preventDefault();
+    const isEdit = Boolean(editingProductId);
     const res = await fetch("/api/client/products", {
-      method: "POST",
+      method: isEdit ? "PATCH" : "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         businessId,
+        ...(isEdit ? { id: editingProductId } : {}),
         name: pName,
         type: pType,
         price: Number(pPrice),
@@ -454,16 +471,17 @@ export default function ClientDashboard({
     });
     if (!res.ok) {
       const d = await res.json();
-      notify(d.error || "Error agregando producto");
+      notify(d.error || "Error guardando producto");
       return;
     }
     setShowAddProd(false);
+    setEditingProductId(null);
     setPName("");
     setPShort("");
     setPLong("");
     setPImageUrl("");
     setPDelivery("");
-    notify("Producto guardado en catálogo");
+    notify(isEdit ? "Producto actualizado" : "Producto guardado en catálogo");
     loadProducts();
   }
 
@@ -1149,7 +1167,19 @@ export default function ClientDashboard({
                   </button>
                 )}
                 <button
-                  onClick={() => setShowAddProd((v) => !v)}
+                  onClick={() => {
+                    if (showAddProd && editingProductId) {
+                      setEditingProductId(null);
+                      setPName("");
+                      setPShort("");
+                      setPLong("");
+                      setPImageUrl("");
+                      setPDelivery("");
+                    } else {
+                      setEditingProductId(null);
+                      setShowAddProd((v) => !v);
+                    }
+                  }}
                   className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
@@ -1163,6 +1193,9 @@ export default function ClientDashboard({
                 onSubmit={addProduct}
                 className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 space-y-3 text-xs"
               >
+                <div className="font-semibold text-sm text-white">
+                  {editingProductId ? `Editar Producto: ${pName}` : "Nuevo Producto"}
+                </div>
                 <div className="grid md:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-slate-400 mb-1">Nombre *</label>
@@ -1287,7 +1320,10 @@ export default function ClientDashboard({
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowAddProd(false)}
+                    onClick={() => {
+                      setShowAddProd(false);
+                      setEditingProductId(null);
+                    }}
                     className="px-3 py-1.5 rounded-lg border border-slate-700 cursor-pointer"
                   >
                     Cancelar
@@ -1296,7 +1332,7 @@ export default function ClientDashboard({
                     type="submit"
                     className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
                   >
-                    Guardar
+                    {editingProductId ? "Actualizar Producto" : "Guardar"}
                   </button>
                 </div>
               </form>
@@ -1345,6 +1381,13 @@ export default function ClientDashboard({
                         : `Stock: ${p.stock}`}
                     </span>
                     <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => startEditProduct(p)}
+                        className="text-slate-200 hover:text-white hover:underline cursor-pointer font-medium"
+                      >
+                        Editar
+                      </button>
                       <label className="text-sky-300 hover:underline cursor-pointer">
                         {p.image_url ? "Cambiar foto" : "+ Foto"}
                         <input
