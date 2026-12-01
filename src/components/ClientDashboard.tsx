@@ -23,6 +23,9 @@ import {
   FileText,
   Calendar,
   MapPin,
+  Copy,
+  ExternalLink,
+  Users,
 } from "lucide-react";
 
 interface BusinessData {
@@ -132,6 +135,28 @@ interface SimReply {
   list?: { buttonLabel: string; sectionTitle: string; rows: Array<{ id: string; title: string; description?: string }> };
 }
 
+interface SimMsg {
+  from: "user" | "bot";
+  text: string;
+  imageUrl?: string;
+  documentUrl?: string;
+  documentFilename?: string;
+  buttons?: SimReply["buttons"];
+  list?: SimReply["list"];
+}
+
+interface SimThreadState {
+  messages: SimMsg[];
+  step: string;
+  pendingOrderId: string | null;
+}
+
+const DEMO_CUSTOMERS = [
+  { phone: "573001111111", name: "Cliente 1 (Ana)", shortName: "Ana" },
+  { phone: "573002222222", name: "Cliente 2 (Carlos)", shortName: "Carlos" },
+  { phone: "573003333333", name: "Cliente 3 (Luisa)", shortName: "Luisa" },
+];
+
 export default function ClientDashboard({
   businessId,
   isSuperAdmin,
@@ -174,22 +199,12 @@ export default function ClientDashboard({
   const [pDelivery, setPDelivery] = useState("");
   const [uploadingFile, setUploadingFile] = useState(false);
 
-  // Simulator state
-  const [simMessages, setSimMessages] = useState<
-    Array<{
-      from: "user" | "bot";
-      text: string;
-      imageUrl?: string;
-      documentUrl?: string;
-      documentFilename?: string;
-      buttons?: SimReply["buttons"];
-      list?: SimReply["list"];
-    }>
-  >([]);
+  // Simulator state (multi-customer threads keyed by phone)
+  const [simPhone, setSimPhone] = useState<string>("573001111111");
+  const [customSimPhone, setCustomSimPhone] = useState<string>("");
+  const [simThreads, setSimThreads] = useState<Record<string, SimThreadState>>({});
   const [simInput, setSimInput] = useState("");
   const [simDrawer, setSimDrawer] = useState<SimReply["list"] | null>(null);
-  const [simStep, setSimStep] = useState<string>("INICIO");
-  const [pendingSimOrderId, setPendingSimOrderId] = useState<string | null>(null);
 
   const qSuffix = businessId ? `?businessId=${encodeURIComponent(businessId)}` : "";
 
@@ -557,6 +572,24 @@ export default function ClientDashboard({
     }
   }
 
+  const activeSimThread: SimThreadState = simThreads[simPhone] || {
+    messages: [],
+    step: "INICIO",
+    pendingOrderId: null,
+  };
+  const simMessages = activeSimThread.messages;
+  const simStep = activeSimThread.step;
+  const pendingSimOrderId = activeSimThread.pendingOrderId;
+  const activeSimPreset = DEMO_CUSTOMERS.find((c) => c.phone === simPhone);
+  const activeSimCustomerName = activeSimPreset?.name || `Cliente (${simPhone.slice(-4)})`;
+
+  function updateSimThread(phone: string, updater: (prev: SimThreadState) => SimThreadState) {
+    setSimThreads((prev) => {
+      const current = prev[phone] || { messages: [], step: "INICIO", pendingOrderId: null };
+      return { ...prev, [phone]: updater(current) };
+    });
+  }
+
   async function sendSim(payload: {
     textBody?: string;
     interactiveId?: string;
@@ -564,16 +597,31 @@ export default function ClientDashboard({
     location?: { lat: number; lng: number; address?: string };
     resetSession?: boolean;
   }) {
+    const targetPhone = simPhone;
+    const preset = DEMO_CUSTOMERS.find((c) => c.phone === targetPhone);
+    const contactName = preset ? preset.shortName : `Cliente ${targetPhone.slice(-4)}`;
     const userLabel = payload.label || payload.textBody || payload.interactiveId || "";
-    if (userLabel) {
-      setSimMessages((prev) => [...prev, { from: "user", text: userLabel }]);
+
+    if (payload.resetSession) {
+      updateSimThread(targetPhone, () => ({
+        messages: userLabel ? [{ from: "user", text: userLabel }] : [],
+        step: "INICIO",
+        pendingOrderId: null,
+      }));
+    } else if (userLabel) {
+      updateSimThread(targetPhone, (prev) => ({
+        ...prev,
+        messages: [...prev.messages, { from: "user", text: userLabel }],
+      }));
     }
+
     const res = await fetch("/api/client/simulate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         businessId,
-        fromPhone: "573009998877",
+        fromPhone: targetPhone,
+        contactName,
         textBody: payload.textBody,
         interactiveId: payload.interactiveId,
         location: payload.location,
@@ -582,47 +630,53 @@ export default function ClientDashboard({
     });
     const data = await res.json();
     const replies: SimReply[] = data.replies || [];
-    if (data.currentStep) setSimStep(data.currentStep);
-    setPendingSimOrderId(data.pendingOrderId || null);
-    setSimMessages((prev) => [
-      ...prev,
-      ...replies.map((r) => ({
-        from: "bot" as const,
-        text: r.text,
-        imageUrl: r.imageUrl,
-        documentUrl: r.documentUrl,
-        documentFilename: r.documentFilename,
-        buttons: r.buttons,
-        list: r.list,
-      })),
-    ]);
-        loadOrders();
+    updateSimThread(targetPhone, (prev) => ({
+      messages: [
+        ...prev.messages,
+        ...replies.map((r) => ({
+          from: "bot" as const,
+          text: r.text,
+          imageUrl: r.imageUrl,
+          documentUrl: r.documentUrl,
+          documentFilename: r.documentFilename,
+          buttons: r.buttons,
+          list: r.list,
+        })),
+      ],
+      step: data.currentStep || prev.step,
+      pendingOrderId: data.pendingOrderId || null,
+    }));
+    loadOrders();
     loadAppointments();
   }
 
   async function simulateSimPayment() {
-    if (!pendingSimOrderId) return;
+    const targetPhone = simPhone;
+    const threadOrderId = simThreads[targetPhone]?.pendingOrderId;
+    if (!threadOrderId) return;
     const res = await fetch("/api/client/orders", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ businessId, orderId: pendingSimOrderId, status: "paid" }),
+      body: JSON.stringify({ businessId, orderId: threadOrderId, status: "paid" }),
     });
     if (res.ok) {
       const data = await res.json();
       const delivered = data.deliveredMessage as SimReply | undefined;
-      setSimMessages((prev) => [
-        ...prev,
-        {
-          from: "bot",
-          text:
-            delivered?.text ||
-            "✅ [Webhook de Pago Confirmado] Pedido pagado. Se actualizó el stock / entregó el producto y quedó registrado en Pedidos.",
-          documentUrl: delivered?.documentUrl,
-          documentFilename: delivered?.documentFilename,
-        },
-      ]);
-      setSimStep("ENTREGADO");
-      setPendingSimOrderId(null);
+      updateSimThread(targetPhone, (prev) => ({
+        messages: [
+          ...prev.messages,
+          {
+            from: "bot",
+            text:
+              delivered?.text ||
+              "✅ [Webhook de Pago Confirmado] Pedido pagado. Se actualizó el stock / entregó el producto y quedó registrado en Pedidos.",
+            documentUrl: delivered?.documentUrl,
+            documentFilename: delivered?.documentFilename,
+          },
+        ],
+        step: "ENTREGADO",
+        pendingOrderId: null,
+      }));
       notify("Pago simulado y pedido confirmado");
       loadOrders();
       loadProducts();
@@ -1721,27 +1775,107 @@ export default function ClientDashboard({
           <div className="grid md:grid-cols-2 gap-4 items-start">
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4 text-xs">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">Demo en vivo para mostrar al cliente</h2>
+                <h2 className="text-sm font-semibold">Simulador Multicliente en Vivo</h2>
                 <span className="px-2 py-0.5 rounded bg-slate-800 font-mono text-emerald-400">
                   Paso: {simStep}
                 </span>
               </div>
               <p className="text-slate-400">
-                Ejecuta el motor real contra tus productos en PostgreSQL y guarda la conversación en <strong>Inbox en Vivo</strong> y las compras en <strong>Pedidos</strong>.
+                Cambia entre varios clientes simultáneos para probar conversaciones independientes contra PostgreSQL (turnos en fila, cédulas recurrentes, stock y mensajes en <strong>Inbox en Vivo</strong>).
               </p>
+
+              {/* Multi-customer selector */}
+              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-emerald-400" />
+                    ¿Quién escribe ahora?
+                  </span>
+                  <span className="font-mono text-slate-400">Tel: {simPhone}</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {DEMO_CUSTOMERS.map((c) => {
+                    const count = simThreads[c.phone]?.messages.length || 0;
+                    const active = simPhone === c.phone;
+                    return (
+                      <button
+                        key={c.phone}
+                        type="button"
+                        onClick={() => {
+                          setSimPhone(c.phone);
+                          setSimDrawer(null);
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer ${
+                          active
+                            ? "bg-emerald-500 text-slate-950 border-emerald-400 font-semibold"
+                            : "bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500"
+                        }`}
+                      >
+                        {c.name}
+                        {count > 0 ? ` (${count})` : ""}
+                      </button>
+                    );
+                  })}
+                  {Object.keys(simThreads)
+                    .filter((p) => !DEMO_CUSTOMERS.some((c) => c.phone === p))
+                    .map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => {
+                          setSimPhone(p);
+                          setSimDrawer(null);
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg border font-mono cursor-pointer ${
+                          simPhone === p
+                            ? "bg-emerald-500 text-slate-950 border-emerald-400 font-semibold"
+                            : "bg-slate-900 text-slate-300 border-slate-700"
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const cleaned = customSimPhone.replace(/[^0-9]/g, "");
+                    if (cleaned.length < 7) return;
+                    setSimPhone(cleaned);
+                    setCustomSimPhone("");
+                    setSimDrawer(null);
+                  }}
+                  className="flex gap-1.5"
+                >
+                  <input
+                    value={customSimPhone}
+                    onChange={(e) => setCustomSimPhone(e.target.value)}
+                    placeholder="Otro # simulado (ej. 573105551234)"
+                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 cursor-pointer"
+                  >
+                    Usar número
+                  </button>
+                </form>
+              </div>
+
               <div className="flex flex-wrap gap-2">
                 <button
-                  onClick={() => {
-                    setSimMessages([]);
-                    sendSim({ textBody: "Buenas", resetSession: true });
-                  }}
+                  onClick={() => sendSim({ textBody: "Buenas", resetSession: true })}
                   className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
                 >
-                  ▶ Iniciar Demo como cliente nuevo
+                  ▶ Iniciar chat como {activeSimCustomerName}
                 </button>
                 <button
                   onClick={() => {
-                    setSimMessages([]);
+                    updateSimThread(simPhone, () => ({
+                      messages: [],
+                      step: "INICIO",
+                      pendingOrderId: null,
+                    }));
                     sendSim({ textBody: "hola" });
                   }}
                   className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 cursor-pointer"
@@ -1750,10 +1884,45 @@ export default function ClientDashboard({
                 </button>
               </div>
 
+              {/* Shareable public demo link */}
+              <div className="p-3 rounded-xl border border-sky-500/30 bg-sky-500/5 space-y-2">
+                <div className="font-semibold text-sky-300">
+                  Enlace público para que otras personas prueben este bot
+                </div>
+                <p className="text-slate-400">
+                  Envía este link por WhatsApp a socios o clientes piloto. Cada navegador genera un teléfono distinto automáticamente.
+                </p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <code className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-sky-300 font-mono">
+                    /demo/{biz.slug}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = `${window.location.origin}/demo/${biz.slug}`;
+                      navigator.clipboard?.writeText(url);
+                      notify("Enlace de demo copiado al portapapeles");
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    Copiar link
+                  </button>
+                  <Link
+                    href={`/demo/${biz.slug}`}
+                    target="_blank"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Abrir demo pública
+                  </Link>
+                </div>
+              </div>
+
               {pendingSimOrderId && (
                 <div className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-2">
                   <div className="font-semibold text-emerald-300">
-                    Pedido pendiente generado en la demo
+                    Pedido pendiente de {activeSimCustomerName}
                   </div>
                   <button
                     onClick={simulateSimPayment}
@@ -1765,16 +1934,21 @@ export default function ClientDashboard({
               )}
 
               <div className="pt-2 border-t border-slate-800 space-y-1.5 text-slate-300">
-                <div className="font-semibold text-white">Guion rápido de 3 min para vender:</div>
-                <div>1. Pulsa <strong>Iniciar Demo</strong> y deja que el cliente toque el menú y haga un pedido.</div>
-                <div>2. Muéstrale la orden creada al instante en la pestaña <strong>Pedidos</strong>.</div>
-                <div>3. Entra a <strong>Inbox en Vivo</strong> para enseñarle cómo pausa el bot y responde él.</div>
+                <div className="font-semibold text-white">Prueba multicliente en 3 pasos:</div>
+                <div>1. Reserva un turno o haz un pedido con <strong>Cliente 1 (Ana)</strong>.</div>
+                <div>2. Cambia arriba a <strong>Cliente 2 (Carlos)</strong> y reserva otro turno o pedido sin borrar el anterior.</div>
+                <div>3. Revisa <strong>Turnos</strong>, <strong>Pedidos</strong> e <strong>Inbox en Vivo</strong> para ver todos los clientes juntos.</div>
               </div>
             </div>
 
             <div className="relative bg-slate-900 border-2 border-slate-800 rounded-3xl h-[540px] flex flex-col overflow-hidden">
               <div className="p-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between text-xs">
-                <span className="font-semibold">{biz.name} · Prueba de Embudo</span>
+                <div>
+                  <div className="font-semibold">{biz.name} · Prueba de Embudo</div>
+                  <div className="text-[11px] text-slate-400">
+                    Simulando a: <span className="text-emerald-300 font-medium">{activeSimCustomerName}</span> ({simPhone})
+                  </div>
+                </div>
                 <span className="text-emerald-400">En línea</span>
               </div>
               <div className="flex-1 p-3 space-y-2.5 overflow-y-auto">

@@ -9,6 +9,7 @@ export async function POST(request: Request) {
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
   const phone = String(body.fromPhone || "573009998877");
+  const contactName = body.contactName ? String(body.contactName).slice(0, 60) : "Cliente Demo";
 
   if (body.resetSession) {
     await query("DELETE FROM sessions WHERE business_id = $1 AND phone = $2", [
@@ -19,7 +20,7 @@ export async function POST(request: Request) {
 
   const result = await processInboundMessage(ctx.business, {
     fromPhone: phone,
-    contactName: "Cliente Demo",
+    contactName,
     textBody: body.textBody ? String(body.textBody) : undefined,
     interactiveId: body.interactiveId ? String(body.interactiveId) : undefined,
     location:
