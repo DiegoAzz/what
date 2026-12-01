@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
+import OsmLocationPicker from "@/components/OsmLocationPicker";
+import OsmRouteModal from "@/components/OsmRouteModal";
 import {
   Package,
   MessageSquare,
@@ -20,6 +22,7 @@ import {
   Upload,
   FileText,
   Calendar,
+  MapPin,
 } from "lucide-react";
 
 interface BusinessData {
@@ -33,9 +36,14 @@ interface BusinessData {
   faq_text: string;
   human_handoff_text: string;
   currency: string;
-  shipping_mode: "fixed" | "on_delivery" | "zones";
+  shipping_mode: "fixed" | "on_delivery" | "zones" | "distance";
   shipping_cost: number;
   shipping_zones: string;
+  store_lat: number | null;
+  store_lng: number | null;
+  store_address: string;
+  price_per_km: number;
+  min_shipping_cost: number;
   payment_instructions: string;
   work_start_hour: number;
   work_end_hour: number;
@@ -135,6 +143,7 @@ export default function ClientDashboard({
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [mapOrder, setMapOrder] = useState<Order | null>(null);
   const [toast, setToast] = useState("");
   const [humanReply, setHumanReply] = useState("");
 
@@ -376,6 +385,11 @@ export default function ClientDashboard({
         shipping_mode: biz.shipping_mode,
         shipping_cost: biz.shipping_cost,
         shipping_zones: biz.shipping_zones,
+        store_lat: biz.store_lat,
+        store_lng: biz.store_lng,
+        store_address: biz.store_address,
+        price_per_km: biz.price_per_km,
+        min_shipping_cost: biz.min_shipping_cost,
         currency: biz.currency,
         alert_phone: biz.alert_phone,
         payment_instructions: biz.payment_instructions,
@@ -504,6 +518,7 @@ export default function ClientDashboard({
     textBody?: string;
     interactiveId?: string;
     label?: string;
+    location?: { lat: number; lng: number; address?: string };
     resetSession?: boolean;
   }) {
     const userLabel = payload.label || payload.textBody || payload.interactiveId || "";
@@ -518,6 +533,7 @@ export default function ClientDashboard({
         fromPhone: "573009998877",
         textBody: payload.textBody,
         interactiveId: payload.interactiveId,
+        location: payload.location,
         resetSession: Boolean(payload.resetSession),
       }),
     });
@@ -1280,10 +1296,35 @@ export default function ClientDashboard({
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
                 >
                   <option value="on_delivery">Según recorrido / barrio (se coordina al despachar)</option>
+                  <option value="distance">Por distancia exacta en km (OpenStreetMap)</option>
                   <option value="zones">Por zonas / barrios con precio configurado</option>
                   <option value="fixed">Tarifa fija única</option>
                 </select>
               </div>
+              {biz.shipping_mode === "distance" && (
+                <>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Valor por km ({biz.currency})</label>
+                    <input
+                      type="number"
+                      step={getCurrencyMeta(biz.currency).step}
+                      value={biz.price_per_km}
+                      onChange={(e) => setBiz({ ...biz, price_per_km: Number(e.target.value) })}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Domicilio mínimo ({biz.currency})</label>
+                    <input
+                      type="number"
+                      step={getCurrencyMeta(biz.currency).step}
+                      value={biz.min_shipping_cost}
+                      onChange={(e) => setBiz({ ...biz, min_shipping_cost: Number(e.target.value) })}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                </>
+              )}
               {biz.shipping_mode === "fixed" && (
                 <div>
                   <label className="block text-slate-400 mb-1">Tarifa fija de domicilio ({biz.currency})</label>
@@ -1327,6 +1368,27 @@ export default function ClientDashboard({
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
                 />
               </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
+              <div className="font-semibold text-white flex items-center gap-1.5">
+                <MapPin className="w-4 h-4 text-emerald-400" />
+                Ubicación de tu Local en OpenStreetMap (para medir distancia de domicilios)
+              </div>
+              <OsmLocationPicker
+                businessId={businessId}
+                lat={biz.store_lat}
+                lng={biz.store_lng}
+                address={biz.store_address}
+                onChange={(lat, lng, addr) =>
+                  setBiz({
+                    ...biz,
+                    store_lat: lat,
+                    store_lng: lng,
+                    store_address: addr !== undefined ? addr : biz.store_address,
+                  })
+                }
+              />
             </div>
 
             <div>
@@ -1495,6 +1557,11 @@ export default function ClientDashboard({
                           {o.customer_data?.correo ||
                             `${o.customer_data?.ciudad || ""} ${o.customer_data?.direccion || ""}`}
                         </div>
+                        {o.customer_data?.distance_km && (
+                          <div className="text-emerald-400 font-medium mt-0.5">
+                            📏 {o.customer_data.distance_km} km de distancia
+                          </div>
+                        )}
                       </td>
                       <td className="p-3 font-semibold text-emerald-400">{formatMoney(o.total, biz.currency)}</td>
                       <td className="p-3">
@@ -1502,7 +1569,16 @@ export default function ClientDashboard({
                           {o.status}
                         </span>
                       </td>
-                      <td className="p-3 text-right space-x-2">
+                      <td className="p-3 text-right space-x-2 whitespace-nowrap">
+                        {o.customer_data?.customer_lat && o.customer_data?.customer_lng && (
+                          <button
+                            onClick={() => setMapOrder(o)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-500/40 text-sky-300 hover:bg-sky-500/10 cursor-pointer"
+                          >
+                            <MapPin className="w-3.5 h-3.5" />
+                            Ver Mapa
+                          </button>
+                        )}
                         {o.status === "pending" && (
                           <button
                             onClick={() => updateOrderStatus(o.id, "paid")}
@@ -1669,24 +1745,46 @@ export default function ClientDashboard({
                   <span className="text-slate-400">
                     Dato solicitado: {simStep.replace("CHECKOUT_", "").replace("TURNO_", "").replace("BUSCAR_", "")}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const sample = ({
-                        CHECKOUT_CEDULA: "1098765432",
-                        BUSCAR_CEDULA: "1098765432",
-                        CHECKOUT_NOMBRE: "Carlos Demo",
-                        CHECKOUT_CORREO: "carlos@demo.com",
-                        CHECKOUT_CIUDAD: "Bogotá",
-                        CHECKOUT_DIRECCION: "Calle 45 #12-30",
-                        TURNO_NOMBRE: "Carlos Demo",
-                      } as Record<string, string>)[simStep];
-                      if (sample) sendSim({ textBody: sample });
-                    }}
-                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-400 cursor-pointer"
-                  >
-                    Autocompletar ejemplo
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {(simStep === "CHECKOUT_DIRECCION" || simStep === "CHECKOUT_CIUDAD") && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const baseLat = biz.store_lat ?? 6.2442;
+                          const baseLng = biz.store_lng ?? -75.5812;
+                          sendSim({
+                            label: "📍 Ubicación GPS enviada",
+                            location: {
+                              lat: Number((baseLat + 0.016).toFixed(6)),
+                              lng: Number((baseLng + 0.014).toFixed(6)),
+                              address: "Cra 43A #14-50 (Ubicación GPS)",
+                            },
+                          });
+                        }}
+                        className="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 cursor-pointer"
+                      >
+                        📍 Simular GPS
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sample = ({
+                          CHECKOUT_CEDULA: "1098765432",
+                          BUSCAR_CEDULA: "1098765432",
+                          CHECKOUT_NOMBRE: "Carlos Demo",
+                          CHECKOUT_CORREO: "carlos@demo.com",
+                          CHECKOUT_CIUDAD: "Medellín",
+                          CHECKOUT_DIRECCION: "Calle 10 #43-20",
+                          TURNO_NOMBRE: "Carlos Demo",
+                        } as Record<string, string>)[simStep];
+                        if (sample) sendSim({ textBody: sample });
+                      }}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-400 cursor-pointer"
+                    >
+                      Autocompletar ejemplo
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1743,6 +1841,20 @@ export default function ClientDashboard({
           </div>
         )}
       </div>
+
+      {mapOrder && mapOrder.customer_data?.customer_lat && mapOrder.customer_data?.customer_lng && (
+        <OsmRouteModal
+          storeLat={biz.store_lat}
+          storeLng={biz.store_lng}
+          storeName={biz.name}
+          customerLat={Number(mapOrder.customer_data.customer_lat)}
+          customerLng={Number(mapOrder.customer_data.customer_lng)}
+          customerName={mapOrder.customer_data.nombre || mapOrder.customer_phone}
+          customerAddress={`${mapOrder.customer_data.ciudad || ""} ${mapOrder.customer_data.direccion || ""}`}
+          distanceKm={mapOrder.customer_data.distance_km}
+          onClose={() => setMapOrder(null)}
+        />
+      )}
     </div>
   );
 }

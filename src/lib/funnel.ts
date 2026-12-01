@@ -1,6 +1,11 @@
 import { query } from "./db";
 import { formatMoney } from "./currency";
 import {
+  calculateDeliveryRoute,
+  calculateDistanceShippingCost,
+  geocodeAddress,
+} from "./geo";
+import {
   OutboundUiMessage,
   WhatsAppSendConfig,
   sendWhatsAppButtons,
@@ -21,9 +26,14 @@ export interface BusinessRow {
   faq_text: string;
   human_handoff_text: string;
   currency?: string;
-  shipping_mode?: "fixed" | "on_delivery" | "zones";
+  shipping_mode?: "fixed" | "on_delivery" | "zones" | "distance";
   shipping_cost: string;
   shipping_zones?: string | null;
+  store_lat?: number | null;
+  store_lng?: number | null;
+  store_address?: string | null;
+  price_per_km?: string;
+  min_shipping_cost?: string;
   payment_instructions: string;
   work_start_hour?: number;
   work_end_hour?: number;
@@ -50,6 +60,8 @@ interface CustomerRow {
   correo: string | null;
   ciudad: string | null;
   direccion: string | null;
+  lat: number | null;
+  lng: number | null;
 }
 
 async function upsertCustomer(
@@ -58,8 +70,8 @@ async function upsertCustomer(
   data: Partial<Omit<CustomerRow, "id" | "phone">>
 ) {
   await query(
-    `INSERT INTO customers (business_id, phone, cedula, nombre, correo, ciudad, direccion, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+    `INSERT INTO customers (business_id, phone, cedula, nombre, correo, ciudad, direccion, lat, lng, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
      ON CONFLICT (business_id, phone)
      DO UPDATE SET
        cedula = COALESCE(NULLIF(EXCLUDED.cedula, ''), customers.cedula),
@@ -67,6 +79,8 @@ async function upsertCustomer(
        correo = COALESCE(NULLIF(EXCLUDED.correo, ''), customers.correo),
        ciudad = COALESCE(NULLIF(EXCLUDED.ciudad, ''), customers.ciudad),
        direccion = COALESCE(NULLIF(EXCLUDED.direccion, ''), customers.direccion),
+       lat = COALESCE(EXCLUDED.lat, customers.lat),
+       lng = COALESCE(EXCLUDED.lng, customers.lng),
        updated_at = NOW()`,
     [
       businessId,
@@ -76,6 +90,8 @@ async function upsertCustomer(
       data.correo || null,
       data.ciudad || null,
       data.direccion || null,
+      data.lat ?? null,
+      data.lng ?? null,
     ]
   );
 }
@@ -208,6 +224,7 @@ export interface InboundInput {
   contactName?: string;
   textBody?: string;
   interactiveId?: string;
+  location?: { lat: number; lng: number; address?: string };
   waMessageId?: string;
   dryRun?: boolean;
 }
@@ -312,6 +329,8 @@ export async function processInboundMessage(
 
   const userDisplayText = input.interactiveId
     ? `[Opción] ${input.textBody || input.interactiveId}`
+    : input.location
+    ? `📍 Ubicación (${input.location.lat.toFixed(5)}, ${input.location.lng.toFixed(5)}) ${input.location.address || ""}`
     : (input.textBody || "").trim();
 
   await saveMessage({
@@ -754,6 +773,8 @@ export async function processInboundMessage(
       correo: cust.correo || "",
       ciudad: cust.ciudad || "",
       direccion: cust.direccion || "",
+      customer_lat: cust.lat != null ? String(cust.lat) : "",
+      customer_lng: cust.lng != null ? String(cust.lng) : "",
     };
     await updateSession(session.id, { step: "CHECKOUT_CONFIRMAR_CLIENTE", capturedData: merged });
 
@@ -940,14 +961,27 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
-  if (session.step === "CHECKOUT_CIUDAD" && textValue) {
+  if (session.step === "CHECKOUT_CIUDAD" && (textValue || input.location) && selectedProduct) {
+    if (input.location) {
+      const captured: Record<string, string> = {
+        ...(session.captured_data || {}),
+        ciudad: session.captured_data?.ciudad || "Ubicación GPS",
+        direccion:
+          input.location.address ||
+          `GPS (${input.location.lat.toFixed(5)}, ${input.location.lng.toFixed(5)})`,
+        customer_lat: String(input.location.lat),
+        customer_lng: String(input.location.lng),
+      };
+      await createOrderAndSendPayment(business, session, selectedProduct, captured, waConfig, emit);
+      return { session, replies };
+    }
     const captured = { ...(session.captured_data || {}), ciudad: textValue };
     await updateSession(session.id, { step: "CHECKOUT_DIRECCION", capturedData: captured });
     await emit(
       sendWhatsAppText(
         waConfig,
         input.fromPhone,
-        `Perfecto (${textValue}). Ahora escribe tu *dirección exacta y barrio*:`
+        `Perfecto (${textValue}). Ahora escribe tu *dirección exacta y barrio*, o envíanos tu 📍 *Ubicación de WhatsApp* (clip 📎 → Ubicación) para medir la distancia:`
       )
     );
     return { session, replies };
@@ -1001,8 +1035,32 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
-  if (session.step === "CHECKOUT_DIRECCION" && textValue && selectedProduct) {
-    const captured = { ...(session.captured_data || {}), direccion: textValue };
+  if (session.step === "CHECKOUT_DIRECCION" && (textValue || input.location) && selectedProduct) {
+    let customerLat = "";
+    let customerLng = "";
+    let addrText = textValue;
+
+    if (input.location) {
+      customerLat = String(input.location.lat);
+      customerLng = String(input.location.lng);
+      addrText =
+        input.location.address ||
+        `GPS (${input.location.lat.toFixed(5)}, ${input.location.lng.toFixed(5)})`;
+    } else if (textValue) {
+      const ciudad = session.captured_data?.ciudad || "";
+      const geo = await geocodeAddress(`${textValue}, ${ciudad}, Colombia`);
+      if (geo) {
+        customerLat = String(geo.lat);
+        customerLng = String(geo.lng);
+      }
+    }
+
+    const captured: Record<string, string> = {
+      ...(session.captured_data || {}),
+      direccion: addrText,
+      customer_lat: customerLat,
+      customer_lng: customerLng,
+    };
     const zones = parseShippingZones(business.shipping_zones);
     if (business.shipping_mode === "zones" && zones.length > 0) {
       await updateSession(session.id, { step: "CHECKOUT_ZONA", capturedData: captured });
@@ -1064,10 +1122,37 @@ async function createOrderAndSendPayment(
 ) {
   const subtotal = Number(product.price);
   const mode = business.shipping_mode || "on_delivery";
+  const finalCaptured: Record<string, string> = { ...captured };
+
+  // Calcular distancia con OpenStreetMap / OSRM si el negocio y el cliente tienen coordenadas
+  if (
+    product.type === "fisico" &&
+    business.store_lat != null &&
+    business.store_lng != null &&
+    finalCaptured.customer_lat &&
+    finalCaptured.customer_lng
+  ) {
+    const route = await calculateDeliveryRoute(
+      Number(business.store_lat),
+      Number(business.store_lng),
+      Number(finalCaptured.customer_lat),
+      Number(finalCaptured.customer_lng)
+    );
+    finalCaptured.distance_km = String(route.distanceKm);
+    if (route.durationMin) finalCaptured.duration_min = String(route.durationMin);
+  }
+
   let shipping = 0;
   if (product.type === "fisico") {
-    if (mode === "zones" && captured.shipping_override !== undefined) {
-      shipping = Number(captured.shipping_override || 0);
+    if (mode === "zones" && finalCaptured.shipping_override !== undefined) {
+      shipping = Number(finalCaptured.shipping_override || 0);
+    } else if (mode === "distance" && finalCaptured.distance_km) {
+      shipping = calculateDistanceShippingCost(
+        Number(finalCaptured.distance_km),
+        Number(business.price_per_km ?? 2000),
+        Number(business.min_shipping_cost ?? 4000),
+        business.currency
+      );
     } else if (mode === "fixed") {
       shipping = Number(business.shipping_cost || 0);
     } else {
@@ -1089,27 +1174,34 @@ async function createOrderAndSendPayment(
       subtotal,
       shipping,
       total,
-      JSON.stringify(captured),
+      JSON.stringify(finalCaptured),
     ]
   );
   const orderId = orderRes.rows[0].id.slice(0, 8).toUpperCase();
 
   await upsertCustomer(business.id, session.phone, {
-    cedula: captured.cedula,
-    nombre: captured.nombre,
-    correo: captured.correo,
-    ciudad: captured.ciudad,
-    direccion: captured.direccion,
+    cedula: finalCaptured.cedula,
+    nombre: finalCaptured.nombre,
+    correo: finalCaptured.correo,
+    ciudad: finalCaptured.ciudad,
+    direccion: finalCaptured.direccion,
+    lat: finalCaptured.customer_lat ? Number(finalCaptured.customer_lat) : null,
+    lng: finalCaptured.customer_lng ? Number(finalCaptured.customer_lng) : null,
   });
 
-  await updateSession(session.id, { step: "ESPERANDO_PAGO", capturedData: captured });
+  await updateSession(session.id, { step: "ESPERANDO_PAGO", capturedData: finalCaptured });
 
+  const distTag = finalCaptured.distance_km ? ` · 📏 ${finalCaptured.distance_km} km` : "";
   const shippingLine =
     mode === "on_delivery"
-      ? `🛵 Domicilio (${captured.ciudad}): *Según recorrido* (se coordina al despachar)`
+      ? `🛵 Domicilio (${finalCaptured.ciudad || ""}${distTag}): *Según recorrido*`
+      : mode === "distance"
+      ? finalCaptured.distance_km
+        ? `🛵 Domicilio (${finalCaptured.distance_km} km): ${formatMoney(shipping, business.currency)}`
+        : `🛵 Domicilio (${finalCaptured.ciudad || ""}): *Se confirma según ubicación*`
       : mode === "zones"
-      ? `🛵 Domicilio (${captured.zona || captured.ciudad}): ${shipping === 0 ? "Gratis" : formatMoney(shipping, business.currency)}`
-      : `🛵 Envío (${captured.ciudad}): ${formatMoney(shipping, business.currency)}`;
+      ? `🛵 Domicilio (${finalCaptured.zona || finalCaptured.ciudad}${distTag}): ${shipping === 0 ? "Gratis" : formatMoney(shipping, business.currency)}`
+      : `🛵 Envío (${finalCaptured.ciudad}${distTag}): ${formatMoney(shipping, business.currency)}`;
 
   const summary =
     product.type === "digital"
@@ -1128,7 +1220,7 @@ async function createOrderAndSendPayment(
     await sendWhatsAppText(
       waConfig,
       business.alert_phone,
-      `🔔 Nuevo pedido #${orderId} en *${business.name}*\nCliente: ${captured.nombre || session.phone}\nProducto: ${product.name}\nTotal: ${formatMoney(total, business.currency)}`
+      `🔔 Nuevo pedido #${orderId} en *${business.name}*\nCliente: ${finalCaptured.nombre || session.phone}\nProducto: ${product.name}${distTag}\nTotal: ${formatMoney(total, business.currency)}`
     );
   }
 }

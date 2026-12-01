@@ -50,9 +50,14 @@ CREATE TABLE IF NOT EXISTS businesses (
   faq_text TEXT NOT NULL DEFAULT '✅ Pago seguro.\n⚡ Productos digitales se entregan al instante por este WhatsApp.\n📦 Productos físicos se despachan en 24h hábiles.',
   human_handoff_text TEXT NOT NULL DEFAULT 'Perfecto, pausé el bot automático. Un asesor te responderá en unos minutos. (Escribe *menu* cuando quieras volver al bot).',
   currency TEXT NOT NULL DEFAULT 'COP',
-  shipping_mode TEXT NOT NULL DEFAULT 'on_delivery' CHECK (shipping_mode IN ('fixed', 'on_delivery', 'zones')),
+  shipping_mode TEXT NOT NULL DEFAULT 'on_delivery' CHECK (shipping_mode IN ('fixed', 'on_delivery', 'zones', 'distance')),
   shipping_cost NUMERIC(12,2) NOT NULL DEFAULT 5000,
   shipping_zones TEXT NOT NULL DEFAULT 'Recoger en local=0\nZona cercana=4000\nZona lejana=7000',
+  store_lat DOUBLE PRECISION,
+  store_lng DOUBLE PRECISION,
+  store_address TEXT,
+  price_per_km NUMERIC(12,2) NOT NULL DEFAULT 2000,
+  min_shipping_cost NUMERIC(12,2) NOT NULL DEFAULT 4000,
   payment_instructions TEXT NOT NULL DEFAULT 'Realiza tu pago por transferencia o link y espera la confirmación automática.',
   work_start_hour INTEGER NOT NULL DEFAULT 9,
   work_end_hour INTEGER NOT NULL DEFAULT 18,
@@ -64,6 +69,13 @@ CREATE TABLE IF NOT EXISTS businesses (
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'COP';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS shipping_mode TEXT NOT NULL DEFAULT 'on_delivery';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS shipping_zones TEXT NOT NULL DEFAULT 'Recoger en local=0\nZona cercana=4000\nZona lejana=7000';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS store_lat DOUBLE PRECISION;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS store_lng DOUBLE PRECISION;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS store_address TEXT;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS price_per_km NUMERIC(12,2) NOT NULL DEFAULT 2000;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS min_shipping_cost NUMERIC(12,2) NOT NULL DEFAULT 4000;
+ALTER TABLE businesses DROP CONSTRAINT IF EXISTS businesses_shipping_mode_check;
+ALTER TABLE businesses ADD CONSTRAINT businesses_shipping_mode_check CHECK (shipping_mode IN ('fixed', 'on_delivery', 'zones', 'distance'));
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS work_start_hour INTEGER NOT NULL DEFAULT 9;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS work_end_hour INTEGER NOT NULL DEFAULT 18;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS slot_interval_minutes INTEGER NOT NULL DEFAULT 60;
@@ -163,9 +175,14 @@ CREATE TABLE IF NOT EXISTS customers (
   correo TEXT,
   ciudad TEXT,
   direccion TEXT,
+  lat DOUBLE PRECISION,
+  lng DOUBLE PRECISION,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (business_id, phone)
 );
+
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION;
 
 CREATE INDEX IF NOT EXISTS idx_businesses_phone_id ON businesses(phone_number_id);
 CREATE INDEX IF NOT EXISTS idx_customers_biz_cedula ON customers(business_id, cedula);

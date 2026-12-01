@@ -26,6 +26,11 @@ export async function GET(request: Request) {
       shipping_cost: Number(business.shipping_cost),
       shipping_zones:
         business.shipping_zones || "Recoger en local=0\nZona cercana=4000\nZona lejana=7000",
+      store_lat: business.store_lat ?? null,
+      store_lng: business.store_lng ?? null,
+      store_address: business.store_address || "",
+      price_per_km: Number(business.price_per_km ?? 2000),
+      min_shipping_cost: Number(business.min_shipping_cost ?? 4000),
       payment_instructions: business.payment_instructions,
       work_start_hour: business.work_start_hour ?? 9,
       work_end_hour: business.work_end_hour ?? 18,
@@ -44,7 +49,8 @@ export async function PATCH(request: Request) {
   const nextCurrency =
     body.currency && isValidCurrency(String(body.currency)) ? String(body.currency) : null;
   const nextShippingMode =
-    body.shipping_mode && ["fixed", "on_delivery", "zones"].includes(String(body.shipping_mode))
+    body.shipping_mode &&
+    ["fixed", "on_delivery", "zones", "distance"].includes(String(body.shipping_mode))
       ? String(body.shipping_mode)
       : null;
 
@@ -63,7 +69,12 @@ export async function PATCH(request: Request) {
          slot_interval_minutes = COALESCE($12, slot_interval_minutes),
          work_days = COALESCE($13, work_days),
          shipping_mode = COALESCE($14, shipping_mode),
-         shipping_zones = COALESCE($15, shipping_zones)
+         shipping_zones = COALESCE($15, shipping_zones),
+         store_lat = COALESCE($16, store_lat),
+         store_lng = COALESCE($17, store_lng),
+         store_address = COALESCE($18, store_address),
+         price_per_km = COALESCE($19, price_per_km),
+         min_shipping_cost = COALESCE($20, min_shipping_cost)
      WHERE id = $1`,
     [
       ctx.business.id,
@@ -81,6 +92,11 @@ export async function PATCH(request: Request) {
       body.work_days ?? null,
       nextShippingMode,
       body.shipping_zones ?? null,
+      body.store_lat !== undefined && body.store_lat !== null ? Number(body.store_lat) : null,
+      body.store_lng !== undefined && body.store_lng !== null ? Number(body.store_lng) : null,
+      body.store_address ?? null,
+      body.price_per_km !== undefined ? Number(body.price_per_km) : null,
+      body.min_shipping_cost !== undefined ? Number(body.min_shipping_cost) : null,
     ]
   );
 

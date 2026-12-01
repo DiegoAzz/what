@@ -42,6 +42,12 @@ interface MetaWebhookBody {
           from?: string;
           type?: string;
           text?: { body?: string };
+          location?: {
+            latitude?: number;
+            longitude?: number;
+            name?: string;
+            address?: string;
+          };
           interactive?: {
             type?: string;
             button_reply?: { id?: string; title?: string };
@@ -90,6 +96,7 @@ export async function POST(request: Request) {
 
           let textBody = msg.text?.body;
           let interactiveId: string | undefined;
+          let location: { lat: number; lng: number; address?: string } | undefined;
 
           if (msg.type === "interactive") {
             if (msg.interactive?.button_reply) {
@@ -99,6 +106,16 @@ export async function POST(request: Request) {
               interactiveId = msg.interactive.list_reply.id;
               textBody = msg.interactive.list_reply.title;
             }
+          } else if (
+            msg.type === "location" &&
+            msg.location?.latitude !== undefined &&
+            msg.location?.longitude !== undefined
+          ) {
+            location = {
+              lat: Number(msg.location.latitude),
+              lng: Number(msg.location.longitude),
+              address: msg.location.address || msg.location.name,
+            };
           }
 
           await processInboundMessage(business, {
@@ -106,6 +123,7 @@ export async function POST(request: Request) {
             contactName,
             textBody,
             interactiveId,
+            location,
             waMessageId: msg.id,
           });
         }

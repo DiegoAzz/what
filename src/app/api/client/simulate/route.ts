@@ -22,6 +22,14 @@ export async function POST(request: Request) {
     contactName: "Cliente Demo",
     textBody: body.textBody ? String(body.textBody) : undefined,
     interactiveId: body.interactiveId ? String(body.interactiveId) : undefined,
+    location:
+      body.location && body.location.lat !== undefined && body.location.lng !== undefined
+        ? {
+            lat: Number(body.location.lat),
+            lng: Number(body.location.lng),
+            address: body.location.address ? String(body.location.address) : undefined,
+          }
+        : undefined,
     dryRun: true,
   });
 
