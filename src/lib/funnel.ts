@@ -58,6 +58,7 @@ export interface BusinessRow {
   lunch_start?: string | null;
   lunch_end?: string | null;
   closed_dates?: string | null;
+  same_day_only?: boolean;
   enable_digital?: boolean;
   enable_physical?: boolean;
   enable_appointments?: boolean;
@@ -652,7 +653,7 @@ export async function processInboundMessage(
         input.fromPhone,
         pitch,
         [
-          { id: "AGENDAR_TURNO", title: "📅 Elegir fecha" },
+          { id: "AGENDAR_TURNO", title: business.same_day_only ? "📅 Tomar turno hoy" : "📅 Elegir fecha" },
           { id: "VOLVER_INICIO", title: "Menú principal" },
         ],
         s.image_url || undefined
@@ -697,14 +698,81 @@ export async function processInboundMessage(
     );
   };
 
+  const handleDateSelection = async (dateStr: string) => {
+    const isQueueMode = (business.appointment_mode || "queue") === "queue";
+
+    if (isQueueMode) {
+      const queue = await getQueueForDate(business.id, business, dateStr);
+      const captured: Record<string, string> = {
+        ...(session.captured_data || {}),
+        date: dateStr,
+        time: queue.nextEstimatedTime,
+        aheadCount: String(queue.waiting.length + (queue.current ? 1 : 0)),
+        waitMin: String(queue.nextWaitMin),
+      };
+      const waitMsg = `Turno en fila para *${dateStr}* (${queue.waiting.length + (queue.current ? 1 : 0)} delante · espera aprox. *~${queue.nextWaitMin} min* / ${queue.nextEstimatedTime})`;
+      await promptTurnNameOrConfirm(captured, waitMsg);
+      return;
+    }
+
+    const slots = await getAvailableTimeSlots(business.id, business, dateStr);
+    if (slots.length === 0) {
+      await emit(
+        sendWhatsAppButtons(
+          waConfig,
+          input.fromPhone,
+          business.same_day_only
+            ? `Lo siento, ya no quedan horarios disponibles para hoy (*${dateStr}*) dentro de nuestro horario de atención.`
+            : `Lo siento, ya no quedan horarios disponibles para el *${dateStr}*. Elige otro día:`,
+          business.same_day_only
+            ? [
+                { id: "VER_FILA_TURNOS", title: "📊 Turno actual" },
+                { id: "VOLVER_INICIO", title: "Menú principal" },
+              ]
+            : [
+                { id: "AGENDAR_TURNO", title: "📅 Elegir otro día" },
+                { id: "VOLVER_INICIO", title: "Menú principal" },
+              ]
+        )
+      );
+      return;
+    }
+    const captured = { ...(session.captured_data || {}), date: dateStr };
+    await updateSession(session.id, { step: "TURNO_HORA", capturedData: captured });
+    await emit(
+      sendWhatsAppList(
+        waConfig,
+        input.fromPhone,
+        `Horarios disponibles para el *${dateStr}*:`,
+        "Elegir Hora",
+        "Horarios",
+        slots.map((t) => ({ id: `HORA_${t}`, title: t, description: "Disponible" }))
+      )
+    );
+  };
+
   if (input.interactiveId === "AGENDAR_TURNO") {
     const days = getNextWorkDaysForBusiness(business, 7);
     if (days.length === 0) {
+      const startH = business.work_start_hour ?? 9;
+      const endH = business.work_end_hour ?? 18;
+      const closedText = business.same_day_only
+        ? `⏰ Hoy no tenemos turnos disponibles en este momento (horario de atención: *${startH}:00 a ${endH}:00*). Solo se habilitan turnos dentro del mismo día.`
+        : "No hay días de atención abiertos en este momento.";
       await emit(
-        sendWhatsAppText(waConfig, input.fromPhone, "No hay días de atención abiertos en este momento.")
+        sendWhatsAppButtons(waConfig, input.fromPhone, closedText, [
+          { id: "VER_FILA_TURNOS", title: "📊 Turno actual" },
+          { id: "VOLVER_INICIO", title: "Menú principal" },
+        ])
       );
       return { session, replies };
     }
+
+    if (business.same_day_only && days.length === 1) {
+      await handleDateSelection(days[0].dateStr);
+      return { session, replies };
+    }
+
     const statusInfo = getEffectiveShopStatus(business);
     const isQueueMode = (business.appointment_mode || "queue") === "queue";
     const { dateStr: todayBogota } = getBogotaNow();
@@ -744,49 +812,7 @@ export async function processInboundMessage(
 
   if (input.interactiveId?.startsWith("FECHA_")) {
     const dateStr = input.interactiveId.replace("FECHA_", "");
-    const isQueueMode = (business.appointment_mode || "queue") === "queue";
-
-    if (isQueueMode) {
-      const queue = await getQueueForDate(business.id, business, dateStr);
-      const captured: Record<string, string> = {
-        ...(session.captured_data || {}),
-        date: dateStr,
-        time: queue.nextEstimatedTime,
-        aheadCount: String(queue.waiting.length + (queue.current ? 1 : 0)),
-        waitMin: String(queue.nextWaitMin),
-      };
-      const waitMsg = `Turno en fila para *${dateStr}* (${queue.waiting.length + (queue.current ? 1 : 0)} delante · espera aprox. *~${queue.nextWaitMin} min* / ${queue.nextEstimatedTime})`;
-      await promptTurnNameOrConfirm(captured, waitMsg);
-      return { session, replies };
-    }
-
-    const slots = await getAvailableTimeSlots(business.id, business, dateStr);
-    if (slots.length === 0) {
-      await emit(
-        sendWhatsAppButtons(
-          waConfig,
-          input.fromPhone,
-          `Lo siento, ya no quedan horarios disponibles para el *${dateStr}*. Elige otro día:`,
-          [
-            { id: "AGENDAR_TURNO", title: "📅 Elegir otro día" },
-            { id: "VOLVER_INICIO", title: "Menú principal" },
-          ]
-        )
-      );
-      return { session, replies };
-    }
-    const captured = { ...(session.captured_data || {}), date: dateStr };
-    await updateSession(session.id, { step: "TURNO_HORA", capturedData: captured });
-    await emit(
-      sendWhatsAppList(
-        waConfig,
-        input.fromPhone,
-        `Horarios disponibles para el *${dateStr}*:`,
-        "Elegir Hora",
-        "Horarios",
-        slots.map((t) => ({ id: `HORA_${t}`, title: t, description: "Disponible" }))
-      )
-    );
+    await handleDateSelection(dateStr);
     return { session, replies };
   }
 

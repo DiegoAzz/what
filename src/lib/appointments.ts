@@ -12,6 +12,7 @@ export interface AppointmentScheduleConfig {
   lunch_start?: string | null;
   lunch_end?: string | null;
   closed_dates?: string | null;
+  same_day_only?: boolean;
 }
 
 export interface QueueItemRow {
@@ -89,9 +90,11 @@ export function getNextWorkDaysForBusiness(
       .filter((n) => !Number.isNaN(n))
   );
   const closedSet = parseClosedDates(cfg.closed_dates);
-  const { dateStr: todayBogota } = getBogotaNow();
+  const { dateStr: todayBogota, minutesNow } = getBogotaNow();
   const [y, m, d] = todayBogota.split("-").map(Number);
   const baseDate = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const closingMin = Math.min(23, Number(cfg.work_end_hour ?? 18)) * 60;
+  const maxOffsets = cfg.same_day_only ? 1 : 30;
 
   const dayNames = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
   const monthNames = [
@@ -100,7 +103,7 @@ export function getNextWorkDaysForBusiness(
   ];
 
   const results: Array<{ dateStr: string; label: string; isToday: boolean }> = [];
-  for (let offset = 0; offset < 30 && results.length < count; offset++) {
+  for (let offset = 0; offset < maxOffsets && results.length < count; offset++) {
     const dt = new Date(baseDate.getTime() + offset * 86400000);
     const dow = dt.getUTCDay();
     const yyyy = dt.getUTCFullYear();
@@ -110,7 +113,7 @@ export function getNextWorkDaysForBusiness(
 
     if (!allowed.has(dow)) continue;
     if (closedSet.has(ds)) continue;
-    if (offset === 0 && cfg.shop_status === "closed") continue;
+    if (offset === 0 && (cfg.shop_status === "closed" || minutesNow >= closingMin)) continue;
 
     const prefix = offset === 0 ? "Hoy · " : offset === 1 ? "Mañana · " : "";
     results.push({

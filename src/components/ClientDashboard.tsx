@@ -62,6 +62,7 @@ interface BusinessData {
   lunch_start?: string;
   lunch_end?: string;
   closed_dates?: string;
+  same_day_only?: boolean;
   enable_digital: boolean;
   enable_physical: boolean;
   enable_appointments: boolean;
@@ -480,6 +481,7 @@ export default function ClientDashboard({
         lunch_start: biz.lunch_start || "12:30",
         lunch_end: biz.lunch_end || "13:30",
         closed_dates: biz.closed_dates || "",
+        same_day_only: Boolean(biz.same_day_only),
       }),
     });
     notify("Configuración guardada");
@@ -1505,6 +1507,15 @@ export default function ClientDashboard({
               {/* Lunch & Closed dates */}
               <div className="grid md:grid-cols-2 gap-4 pt-2 border-t border-slate-800">
                 <div className="space-y-2">
+                  <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(biz.same_day_only)}
+                      onChange={(e) => setBiz({ ...biz, same_day_only: e.target.checked })}
+                      className="accent-emerald-500 w-4 h-4"
+                    />
+                    <span>📌 Solo permitir turnos para HOY (mismo día dentro de mi horario)</span>
+                  </label>
                   <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-200">
                     <input
                       type="checkbox"

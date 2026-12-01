@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS businesses (
   lunch_start TEXT NOT NULL DEFAULT '12:30',
   lunch_end TEXT NOT NULL DEFAULT '13:30',
   closed_dates TEXT NOT NULL DEFAULT '',
+  same_day_only BOOLEAN NOT NULL DEFAULT FALSE,
   enable_digital BOOLEAN NOT NULL DEFAULT TRUE,
   enable_physical BOOLEAN NOT NULL DEFAULT TRUE,
   enable_appointments BOOLEAN NOT NULL DEFAULT FALSE,
@@ -107,6 +108,7 @@ ALTER TABLE businesses ADD COLUMN IF NOT EXISTS lunch_enabled BOOLEAN NOT NULL D
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS lunch_start TEXT NOT NULL DEFAULT '12:30';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS lunch_end TEXT NOT NULL DEFAULT '13:30';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS closed_dates TEXT NOT NULL DEFAULT '';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS same_day_only BOOLEAN NOT NULL DEFAULT FALSE;
 
 UPDATE businesses
 SET welcome_message = '¡Hola! 👋 Bienvenido a *' || name || '*. ¿En qué podemos ayudarte hoy?'

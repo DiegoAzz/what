@@ -50,6 +50,7 @@ export async function GET(request: Request) {
       lunch_start: business.lunch_start || "12:30",
       lunch_end: business.lunch_end || "13:30",
       closed_dates: business.closed_dates || "",
+      same_day_only: business.same_day_only ?? false,
       enable_digital: business.enable_digital ?? true,
       enable_physical: business.enable_physical ?? true,
       enable_appointments: business.enable_appointments ?? false,
@@ -105,7 +106,8 @@ export async function PATCH(request: Request) {
          lunch_enabled = COALESCE($23, lunch_enabled),
          lunch_start = COALESCE($24, lunch_start),
          lunch_end = COALESCE($25, lunch_end),
-         closed_dates = COALESCE($26, closed_dates)
+         closed_dates = COALESCE($26, closed_dates),
+         same_day_only = COALESCE($27, same_day_only)
      WHERE id = $1`,
     [
       ctx.business.id,
@@ -134,6 +136,7 @@ export async function PATCH(request: Request) {
       body.lunch_start ?? null,
       body.lunch_end ?? null,
       body.closed_dates ?? null,
+      body.same_day_only !== undefined ? Boolean(body.same_day_only) : null,
     ]
   );
 
