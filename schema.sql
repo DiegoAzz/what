@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS products (
   stock INTEGER NOT NULL DEFAULT 0,
   short_desc VARCHAR(72) NOT NULL,
   long_desc TEXT NOT NULL,
+  image_url TEXT,
   delivery_url TEXT,
   active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

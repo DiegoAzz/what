@@ -16,6 +16,8 @@ import {
   Send,
   ArrowLeft,
   CheckCircle2,
+  Upload,
+  FileText,
 } from "lucide-react";
 
 interface BusinessData {
@@ -41,6 +43,7 @@ interface Product {
   stock: number;
   short_desc: string;
   long_desc: string;
+  image_url: string | null;
   delivery_url: string | null;
   active: boolean;
 }
@@ -76,6 +79,9 @@ interface Order {
 
 interface SimReply {
   text: string;
+  imageUrl?: string;
+  documentUrl?: string;
+  documentFilename?: string;
   buttons?: Array<{ id: string; title: string }>;
   list?: { buttonLabel: string; sectionTitle: string; rows: Array<{ id: string; title: string; description?: string }> };
 }
@@ -106,11 +112,21 @@ export default function ClientDashboard({
   const [pStock, setPStock] = useState("10");
   const [pShort, setPShort] = useState("");
   const [pLong, setPLong] = useState("");
+  const [pImageUrl, setPImageUrl] = useState("");
   const [pDelivery, setPDelivery] = useState("");
+  const [uploadingFile, setUploadingFile] = useState(false);
 
   // Simulator state
   const [simMessages, setSimMessages] = useState<
-    Array<{ from: "user" | "bot"; text: string; buttons?: SimReply["buttons"]; list?: SimReply["list"] }>
+    Array<{
+      from: "user" | "bot";
+      text: string;
+      imageUrl?: string;
+      documentUrl?: string;
+      documentFilename?: string;
+      buttons?: SimReply["buttons"];
+      list?: SimReply["list"];
+    }>
   >([]);
   const [simInput, setSimInput] = useState("");
   const [simDrawer, setSimDrawer] = useState<SimReply["list"] | null>(null);
@@ -200,6 +216,28 @@ export default function ClientDashboard({
     router.refresh();
   }
 
+  async function uploadMediaFile(file: File): Promise<string | null> {
+    setUploadingFile(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      if (businessId) fd.append("businessId", businessId);
+      const res = await fetch("/api/client/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        notify(data.error || "Error subiendo archivo");
+        return null;
+      }
+      notify("Archivo subido correctamente");
+      return data.url as string;
+    } catch {
+      notify("Error de conexión al subir archivo");
+      return null;
+    } finally {
+      setUploadingFile(false);
+    }
+  }
+
   async function addProduct(e: React.FormEvent) {
     e.preventDefault();
     const res = await fetch("/api/client/products", {
@@ -213,6 +251,7 @@ export default function ClientDashboard({
         stock: Number(pStock),
         short_desc: pShort,
         long_desc: pLong,
+        image_url: pImageUrl || null,
         delivery_url: pDelivery,
       }),
     });
@@ -225,6 +264,7 @@ export default function ClientDashboard({
     setPName("");
     setPShort("");
     setPLong("");
+    setPImageUrl("");
     setPDelivery("");
     notify("Producto guardado en catálogo");
     loadProducts();
@@ -348,7 +388,15 @@ export default function ClientDashboard({
     setPendingSimOrderId(data.pendingOrderId || null);
     setSimMessages((prev) => [
       ...prev,
-      ...replies.map((r) => ({ from: "bot" as const, text: r.text, buttons: r.buttons, list: r.list })),
+      ...replies.map((r) => ({
+        from: "bot" as const,
+        text: r.text,
+        imageUrl: r.imageUrl,
+        documentUrl: r.documentUrl,
+        documentFilename: r.documentFilename,
+        buttons: r.buttons,
+        list: r.list,
+      })),
     ]);
     loadOrders();
   }
@@ -361,11 +409,17 @@ export default function ClientDashboard({
       body: JSON.stringify({ businessId, orderId: pendingSimOrderId, status: "paid" }),
     });
     if (res.ok) {
+      const data = await res.json();
+      const delivered = data.deliveredMessage as SimReply | undefined;
       setSimMessages((prev) => [
         ...prev,
         {
           from: "bot",
-          text: "✅ [Webhook de Pago Confirmado] Pedido pagado. Se actualizó el stock / entregó el producto y quedó registrado en Pedidos.",
+          text:
+            delivered?.text ||
+            "✅ [Webhook de Pago Confirmado] Pedido pagado. Se actualizó el stock / entregó el producto y quedó registrado en Pedidos.",
+          documentUrl: delivered?.documentUrl,
+          documentFilename: delivered?.documentFilename,
         },
       ]);
       setSimStep("ENTREGADO");
@@ -534,15 +588,60 @@ export default function ClientDashboard({
                     </div>
                   ) : (
                     <div>
-                      <label className="block text-slate-400 mb-1">Link/PDF de entrega</label>
-                      <input
-                        value={pDelivery}
-                        onChange={(e) => setPDelivery(e.target.value)}
-                        placeholder="https://.../archivo.pdf"
-                        className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                      />
+                      <label className="block text-slate-400 mb-1">Link o PDF de entrega</label>
+                      <div className="flex gap-1.5">
+                        <input
+                          value={pDelivery}
+                          onChange={(e) => setPDelivery(e.target.value)}
+                          placeholder="URL o sube PDF →"
+                          className="flex-1 min-w-0 px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                        />
+                        <label className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 cursor-pointer flex items-center gap-1 shrink-0">
+                          <FileText className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>PDF</span>
+                          <input
+                            type="file"
+                            accept="application/pdf,.pdf"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const f = e.target.files?.[0];
+                              if (!f) return;
+                              const url = await uploadMediaFile(f);
+                              if (url) setPDelivery(url);
+                            }}
+                          />
+                        </label>
+                      </div>
                     </div>
                   )}
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">
+                    Foto del producto (opcional · se envía por WhatsApp al elegir el producto)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={pImageUrl}
+                      onChange={(e) => setPImageUrl(e.target.value)}
+                      placeholder="https://... o sube JPG/PNG/WEBP →"
+                      className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                    <label className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 cursor-pointer flex items-center gap-1.5">
+                      <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>{uploadingFile ? "Subiendo..." : "Subir foto"}</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          const url = await uploadMediaFile(f);
+                          if (url) setPImageUrl(url);
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-slate-400 mb-1">
@@ -592,29 +691,81 @@ export default function ClientDashboard({
                     p.active ? "" : "opacity-55"
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <span
-                        className={`px-2 py-0.5 rounded font-medium mr-2 ${
-                          p.type === "digital"
-                            ? "bg-emerald-500/15 text-emerald-400"
-                            : "bg-sky-500/15 text-sky-300"
-                        }`}
-                      >
-                        {p.type}
-                      </span>
-                      <span className="font-semibold text-sm text-white">{p.name}</span>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      {p.image_url && (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={p.image_url}
+                          alt={p.name}
+                          className="w-14 h-14 rounded-lg object-cover border border-slate-700 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <span
+                          className={`px-2 py-0.5 rounded font-medium mr-2 ${
+                            p.type === "digital"
+                              ? "bg-emerald-500/15 text-emerald-400"
+                              : "bg-sky-500/15 text-sky-300"
+                          }`}
+                        >
+                          {p.type}
+                        </span>
+                        <span className="font-semibold text-sm text-white">{p.name}</span>
+                        <p className="text-slate-400 mt-1">{p.short_desc}</p>
+                      </div>
                     </div>
-                    <span className="font-bold text-emerald-400">${Number(p.price).toFixed(2)}</span>
+                    <span className="font-bold text-emerald-400 shrink-0">${Number(p.price).toFixed(2)}</span>
                   </div>
-                  <p className="text-slate-400">{p.short_desc}</p>
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-800">
-                    <span className="text-slate-400">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                    <span className="text-slate-400 truncate max-w-[230px]">
                       {p.type === "digital"
                         ? `Entrega: ${p.delivery_url || "Sin URL"}`
                         : `Stock: ${p.stock}`}
                     </span>
                     <div className="flex items-center gap-3">
+                      <label className="text-sky-300 hover:underline cursor-pointer">
+                        {p.image_url ? "Cambiar foto" : "+ Foto"}
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            const url = await uploadMediaFile(f);
+                            if (!url) return;
+                            await fetch("/api/client/products", {
+                              method: "PATCH",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ businessId, id: p.id, image_url: url }),
+                            });
+                            loadProducts();
+                          }}
+                        />
+                      </label>
+                      {p.type === "digital" && (
+                        <label className="text-amber-300 hover:underline cursor-pointer">
+                          + PDF
+                          <input
+                            type="file"
+                            accept="application/pdf,.pdf"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const f = e.target.files?.[0];
+                              if (!f) return;
+                              const url = await uploadMediaFile(f);
+                              if (!url) return;
+                              await fetch("/api/client/products", {
+                                method: "PATCH",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ businessId, id: p.id, delivery_url: url }),
+                              });
+                              loadProducts();
+                            }}
+                          />
+                        </label>
+                      )}
                       <button
                         onClick={() => toggleProduct(p)}
                         className="text-emerald-400 hover:underline cursor-pointer"
@@ -955,6 +1106,28 @@ export default function ClientDashboard({
                           : "bg-slate-800 text-slate-100 border border-slate-700"
                       }`}
                     >
+                      {m.imageUrl && (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={m.imageUrl}
+                          alt="Producto"
+                          className="w-full max-h-44 object-cover border-b border-slate-700"
+                        />
+                      )}
+                      {m.documentUrl && (
+                        <a
+                          href={m.documentUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="m-2 p-2 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-between gap-2 text-emerald-300 hover:underline"
+                        >
+                          <span className="flex items-center gap-1.5 truncate">
+                            <FileText className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{m.documentFilename || "archivo.pdf"}</span>
+                          </span>
+                          <span className="shrink-0">Abrir PDF</span>
+                        </a>
+                      )}
                       <div className={m.from === "bot" ? "p-3 whitespace-pre-wrap" : "whitespace-pre-wrap"}>
                         {m.text}
                       </div>

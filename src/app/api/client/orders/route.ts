@@ -39,8 +39,8 @@ export async function PATCH(request: Request) {
 
   if (status === "paid") {
     const dryRun = !ctx.business.phone_number_id || !ctx.business.access_token;
-    await fulfillOrderPaid(orderId, dryRun);
-    return NextResponse.json({ ok: true });
+    const result = await fulfillOrderPaid(orderId, dryRun);
+    return NextResponse.json(result);
   }
 
   if (["pending", "shipped", "delivered", "cancelled"].includes(status)) {

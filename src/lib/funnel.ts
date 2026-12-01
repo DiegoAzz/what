@@ -42,6 +42,7 @@ interface ProductRow {
   stock: number;
   short_desc: string;
   long_desc: string;
+  image_url: string | null;
   delivery_url: string | null;
   active: boolean;
 }
@@ -335,11 +336,17 @@ export async function processInboundMessage(
 
     const pitch = `*${p.name}*\n💰 Precio: ${formatPrice(p.price)}\n${extra}\n\n${p.long_desc}`;
     await emit(
-      sendWhatsAppButtons(waConfig, input.fromPhone, pitch, [
-        { id: "COMPRAR_AHORA", title: "Comprar ahora" },
-        { id: "VER_FAQ", title: "Dudas frecuentes" },
-        { id: "VOLVER_INICIO", title: "Menú principal" },
-      ])
+      sendWhatsAppButtons(
+        waConfig,
+        input.fromPhone,
+        pitch,
+        [
+          { id: "COMPRAR_AHORA", title: "Comprar ahora" },
+          { id: "VER_FAQ", title: "Dudas frecuentes" },
+          { id: "VOLVER_INICIO", title: "Menú principal" },
+        ],
+        p.image_url || undefined
+      )
     );
     return { session, replies };
   }
@@ -546,13 +553,13 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false) {
   };
 
   const shortId = order.id.slice(0, 8).toUpperCase();
+  let deliveredMessage: OutboundUiMessage;
   if (product.type === "digital") {
     const link = product.delivery_url || "https://what.appzplay.online";
     const msg = `✅ *¡Pago confirmado (#${shortId})!*\nGracias por comprar *${product.name}*.\nAquí tienes tu acceso/archivo digital:\n${link}`;
-    const sent =
-      link.toLowerCase().endsWith(".pdf")
-        ? await sendWhatsAppDocument(waConfig, order.customer_phone, msg, link, `${product.name}.pdf`)
-        : await sendWhatsAppText(waConfig, order.customer_phone, msg);
+    const sent = link.toLowerCase().includes(".pdf")
+      ? await sendWhatsAppDocument(waConfig, order.customer_phone, msg, link, `${product.name}.pdf`)
+      : await sendWhatsAppText(waConfig, order.customer_phone, msg);
 
     await saveMessage({
       businessId: business.id,
@@ -564,6 +571,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false) {
       waMessageId: sent.waMessageId,
     });
     await query("UPDATE orders SET status = 'delivered' WHERE id = $1", [order.id]);
+    deliveredMessage = sent;
   } else {
     const msg = `✅ *¡Pago confirmado (#${shortId})!*\nTu pedido de *${product.name}* pasó a despacho hacia *${order.customer_data?.direccion || ""}, ${order.customer_data?.ciudad || ""}*. Te avisaremos por aquí cuando salga.`;
     const sent = await sendWhatsAppText(waConfig, order.customer_phone, msg);
@@ -576,8 +584,9 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false) {
       content: sent.text,
       waMessageId: sent.waMessageId,
     });
+    deliveredMessage = sent;
   }
 
   await updateSession(order.session_id, { step: "ENTREGADO", botPaused: false });
-  return { ok: true };
+  return { ok: true, deliveredMessage };
 }

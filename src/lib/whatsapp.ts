@@ -18,8 +18,9 @@ export interface ListRow {
 }
 
 export interface OutboundUiMessage {
-  msgType: "text" | "interactive" | "document";
+  msgType: "text" | "interactive" | "document" | "image";
   text: string;
+  imageUrl?: string;
   buttons?: ReplyButton[];
   list?: {
     buttonLabel: string;
@@ -103,28 +104,35 @@ export async function sendWhatsAppButtons(
   config: WhatsAppSendConfig,
   to: string,
   body: string,
-  buttons: ReplyButton[]
+  buttons: ReplyButton[],
+  headerImageUrl?: string
 ): Promise<OutboundUiMessage & { waMessageId?: string }> {
   const safeButtons = buttons.slice(0, 3).map((b) => ({
     type: "reply",
     reply: { id: b.id, title: b.title.slice(0, 20) },
   }));
 
+  const interactive: Record<string, unknown> = {
+    type: "button",
+    body: { text: body.slice(0, 1024) },
+    action: { buttons: safeButtons },
+  };
+  if (headerImageUrl) {
+    interactive.header = { type: "image", image: { link: headerImageUrl } };
+  }
+
   const metaPayload = {
     messaging_product: "whatsapp",
     recipient_type: "individual",
     to,
     type: "interactive",
-    interactive: {
-      type: "button",
-      body: { text: body.slice(0, 1024) },
-      action: { buttons: safeButtons },
-    },
+    interactive,
   };
   const res = await postToMeta(config, metaPayload);
   return {
     msgType: "interactive",
     text: body,
+    imageUrl: headerImageUrl,
     buttons: buttons.slice(0, 3),
     metaPayload,
     waMessageId: res.waMessageId,
@@ -227,6 +235,32 @@ export async function sendWhatsAppDocument(
     text: caption,
     documentUrl,
     documentFilename: filename,
+    metaPayload,
+    waMessageId: res.waMessageId,
+  };
+}
+
+export async function sendWhatsAppImage(
+  config: WhatsAppSendConfig,
+  to: string,
+  caption: string,
+  imageUrl: string
+): Promise<OutboundUiMessage & { waMessageId?: string }> {
+  const metaPayload = {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to,
+    type: "image",
+    image: {
+      link: imageUrl,
+      caption: caption.slice(0, 1024),
+    },
+  };
+  const res = await postToMeta(config, metaPayload);
+  return {
+    msgType: "image",
+    text: caption,
+    imageUrl,
     metaPayload,
     waMessageId: res.waMessageId,
   };

@@ -79,6 +79,7 @@ export async function POST(request: Request) {
   const stock = type === "digital" ? 999 : Math.max(0, parseInt(String(body.stock || "0"), 10));
   const shortDesc = String(body.short_desc || "").trim().slice(0, 72);
   const longDesc = String(body.long_desc || "").trim();
+  const imageUrl = body.image_url ? String(body.image_url).trim() : null;
   const deliveryUrl = type === "digital" ? String(body.delivery_url || "").trim() : null;
 
   if (!name || !shortDesc || !longDesc) {
@@ -86,10 +87,10 @@ export async function POST(request: Request) {
   }
 
   const res = await query(
-    `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, delivery_url)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, delivery_url)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      RETURNING *`,
-    [ctx.business.id, name, type, price, stock, shortDesc, longDesc, deliveryUrl]
+    [ctx.business.id, name, type, price, stock, shortDesc, longDesc, imageUrl, deliveryUrl]
   );
 
   return NextResponse.json({ product: res.rows[0] }, { status: 201 });
@@ -107,7 +108,9 @@ export async function PATCH(request: Request) {
     `UPDATE products
      SET active = COALESCE($3, active),
          stock = COALESCE($4, stock),
-         price = COALESCE($5, price)
+         price = COALESCE($5, price),
+         image_url = COALESCE($6, image_url),
+         delivery_url = COALESCE($7, delivery_url)
      WHERE id = $1 AND business_id = $2`,
     [
       id,
@@ -115,6 +118,8 @@ export async function PATCH(request: Request) {
       body.active !== undefined ? Boolean(body.active) : null,
       body.stock !== undefined ? Number(body.stock) : null,
       body.price !== undefined ? Number(body.price) : null,
+      body.image_url !== undefined ? (body.image_url || null) : null,
+      body.delivery_url !== undefined ? (body.delivery_url || null) : null,
     ]
   );
 
