@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS businesses (
   work_end_hour INTEGER NOT NULL DEFAULT 18,
   slot_interval_minutes INTEGER NOT NULL DEFAULT 60,
   work_days TEXT NOT NULL DEFAULT '1,2,3,4,5,6',
+  enable_digital BOOLEAN NOT NULL DEFAULT TRUE,
+  enable_physical BOOLEAN NOT NULL DEFAULT TRUE,
+  enable_appointments BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

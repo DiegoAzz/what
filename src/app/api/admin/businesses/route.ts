@@ -53,6 +53,17 @@ export async function POST(request: Request) {
     const expiresDays = Number(body.expiresDays || 30);
     const currency = isValidCurrency(String(body.currency || "")) ? String(body.currency) : "COP";
     const defaultShipping = currency === "COP" ? 5000 : 4;
+    const enableDigital = body.enableDigital !== undefined ? Boolean(body.enableDigital) : true;
+    const enablePhysical = body.enablePhysical !== undefined ? Boolean(body.enablePhysical) : true;
+    const enableAppointments =
+      body.enableAppointments !== undefined ? Boolean(body.enableAppointments) : false;
+
+    if (!enableDigital && !enablePhysical && !enableAppointments) {
+      return NextResponse.json(
+        { error: "Activa al menos un módulo (Digital, Físico o Turnos)." },
+        { status: 400 }
+      );
+    }
 
     if (!businessName || !email || password.length < 6) {
       return NextResponse.json(
@@ -78,8 +89,9 @@ export async function POST(request: Request) {
     const bizRes = await query<{ id: string }>(
       `INSERT INTO businesses (
         owner_id, name, slug, phone_number_id, waba_id, access_token,
-        plan_name, subscription_status, expires_at, welcome_message, currency, shipping_cost
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        plan_name, subscription_status, expires_at, welcome_message, currency, shipping_cost,
+        enable_digital, enable_physical, enable_appointments
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
       RETURNING id`,
       [
         ownerId,
@@ -91,34 +103,45 @@ export async function POST(request: Request) {
         planName,
         subscriptionStatus,
         expiresAt,
-        `¡Hola! 👋 Bienvenido a *${businessName}*. Elige qué tipo de producto te interesa:`,
+        `¡Hola! 👋 Bienvenido a *${businessName}*. ¿En qué te podemos ayudar hoy?`,
         currency,
         defaultShipping,
+        enableDigital,
+        enablePhysical,
+        enableAppointments,
       ]
     );
     const businessId = bizRes.rows[0].id;
 
-    // Productos de ejemplo iniciales para que pueda probar su embudo enseguida
+    // Datos demo iniciales según los módulos contratados
     const baseUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(
       /\/$/,
       ""
     );
     const digitalPrice = currency === "COP" ? 25000 : 10;
     const physicalPrice = currency === "COP" ? 45000 : 25;
-    await query(
-      `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, delivery_url)
-       VALUES
-         ($1, 'Guía Digital de Bienvenida', 'digital', $5, 999, 'Entrega inmediata en PDF al confirmar pago', 'Producto digital de prueba listo para tu embudo automático.', $2, $3),
-         ($1, 'Producto Físico Demo', 'fisico', $6, 10, 'Envío a domicilio en tu ciudad', 'Producto físico de ejemplo con control de stock y datos de envío.', $4, NULL)`,
-      [
-        businessId,
-        `${baseUrl}/demo/guia-digital.jpg`,
-        `${baseUrl}/demo/guia-demo.pdf`,
-        `${baseUrl}/demo/combo-perro.jpg`,
-        digitalPrice,
-        physicalPrice,
-      ]
-    );
+    if (enableDigital) {
+      await query(
+        `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, delivery_url)
+         VALUES ($1, 'Guía Digital de Bienvenida', 'digital', $4, 999, 'Entrega inmediata en PDF al confirmar pago', 'Producto digital de prueba listo para tu embudo automático.', $2, $3)`,
+        [businessId, `${baseUrl}/demo/guia-digital.jpg`, `${baseUrl}/demo/guia-demo.pdf`, digitalPrice]
+      );
+    }
+    if (enablePhysical) {
+      await query(
+        `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, delivery_url)
+         VALUES ($1, 'Producto Físico Demo', 'fisico', $3, 10, 'Envío a domicilio en tu ciudad', 'Producto físico de ejemplo con control de stock y datos de envío.', $2, NULL)`,
+        [businessId, `${baseUrl}/demo/combo-perro.jpg`, physicalPrice]
+      );
+    }
+    if (enableAppointments) {
+      const srvPrice = currency === "COP" ? 20000 : 15;
+      await query(
+        `INSERT INTO services (business_id, name, price, duration_minutes, short_desc, long_desc, image_url)
+         VALUES ($1, 'Cita / Servicio Demo', $2, 30, 'Reserva tu turno al instante por WhatsApp', 'Servicio de ejemplo listo para agendar fecha y hora disponible.', $3)`,
+        [businessId, srvPrice, `${baseUrl}/demo/servicio-turno.jpg`]
+      );
+    }
 
     return NextResponse.json({ ok: true, businessId }, { status: 201 });
   } catch (err) {
@@ -158,7 +181,10 @@ export async function PATCH(request: Request) {
            phone_number_id = COALESCE($4, phone_number_id),
            waba_id = COALESCE($5, waba_id),
            access_token = COALESCE($6, access_token),
-           expires_at = COALESCE($7, expires_at)
+           expires_at = COALESCE($7, expires_at),
+           enable_digital = COALESCE($8, enable_digital),
+           enable_physical = COALESCE($9, enable_physical),
+           enable_appointments = COALESCE($10, enable_appointments)
        WHERE id = $1`,
       [
         id,
@@ -168,6 +194,9 @@ export async function PATCH(request: Request) {
         body.wabaId !== undefined ? (body.wabaId || null) : null,
         body.accessToken !== undefined ? (body.accessToken || null) : null,
         body.expiresAt ?? null,
+        body.enableDigital !== undefined ? Boolean(body.enableDigital) : null,
+        body.enablePhysical !== undefined ? Boolean(body.enablePhysical) : null,
+        body.enableAppointments !== undefined ? Boolean(body.enableAppointments) : null,
       ]
     );
 

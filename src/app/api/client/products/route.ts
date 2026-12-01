@@ -20,6 +20,9 @@ export async function POST(request: Request) {
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
   if (body.preset === "fastfood") {
+    if (ctx.business.enable_physical === false) {
+      return NextResponse.json({ error: "Módulo de productos físicos no habilitado" }, { status: 403 });
+    }
     const baseUrl = (
       process.env.NEXT_PUBLIC_APP_URL || new URL(request.url).origin
     ).replace(/\/$/, "");
@@ -105,6 +108,12 @@ export async function POST(request: Request) {
 
   const name = String(body.name || "").trim();
   const type = body.type === "fisico" ? "fisico" : "digital";
+  if (type === "fisico" && ctx.business.enable_physical === false) {
+    return NextResponse.json({ error: "Módulo de productos físicos no habilitado" }, { status: 403 });
+  }
+  if (type === "digital" && ctx.business.enable_digital === false) {
+    return NextResponse.json({ error: "Módulo de productos digitales no habilitado" }, { status: 403 });
+  }
   const price = Number(body.price || 0);
   const stock = type === "digital" ? 999 : Math.max(0, parseInt(String(body.stock || "0"), 10));
   const shortDesc = String(body.short_desc || "").trim().slice(0, 72);

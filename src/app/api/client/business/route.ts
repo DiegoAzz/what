@@ -36,6 +36,9 @@ export async function GET(request: Request) {
       work_end_hour: business.work_end_hour ?? 18,
       slot_interval_minutes: business.slot_interval_minutes ?? 60,
       work_days: business.work_days || "1,2,3,4,5,6",
+      enable_digital: business.enable_digital ?? true,
+      enable_physical: business.enable_physical ?? true,
+      enable_appointments: business.enable_appointments ?? false,
       verify_token: process.env.META_VERIFY_TOKEN || "what_appzplay_verify_2026",
     },
   });

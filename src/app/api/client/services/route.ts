@@ -18,6 +18,9 @@ export async function POST(request: Request) {
   const body = await request.json();
   const ctx = await requireClientBusiness(body.businessId);
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
+  if (ctx.business.enable_appointments === false) {
+    return NextResponse.json({ error: "Módulo de turnos no habilitado para tu plan" }, { status: 403 });
+  }
 
   if (body.preset === "barber") {
     const baseUrl = (

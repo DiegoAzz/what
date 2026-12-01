@@ -27,6 +27,9 @@ interface BusinessItem {
   plan_name: string;
   subscription_status: "active" | "trial" | "suspended";
   expires_at: string | null;
+  enable_digital: boolean;
+  enable_physical: boolean;
+  enable_appointments: boolean;
   products_count: number;
   orders_count: number;
   outbound_messages_count: number;
@@ -59,6 +62,9 @@ export default function AdminDashboard({
   const [phoneNumberId, setPhoneNumberId] = useState("");
   const [wabaId, setWabaId] = useState("");
   const [accessToken, setAccessToken] = useState("");
+  const [enableDigital, setEnableDigital] = useState(false);
+  const [enablePhysical, setEnablePhysical] = useState(true);
+  const [enableAppointments, setEnableAppointments] = useState(false);
 
   function notify(msg: string) {
     setToast(msg);
@@ -112,6 +118,9 @@ export default function AdminDashboard({
         phoneNumberId: phoneNumberId || null,
         wabaId: wabaId || null,
         accessToken: accessToken || null,
+        enableDigital,
+        enablePhysical,
+        enableAppointments,
       }),
     });
     const data = await res.json();
@@ -164,10 +173,13 @@ export default function AdminDashboard({
         phoneNumberId: editingBiz.phone_number_id || "",
         wabaId: editingBiz.waba_id || "",
         accessToken: editingBiz.access_token || "",
+        enableDigital: editingBiz.enable_digital,
+        enablePhysical: editingBiz.enable_physical,
+        enableAppointments: editingBiz.enable_appointments,
       }),
     });
     setEditingBiz(null);
-    notify("Conexión Meta actualizada");
+    notify("Configuración del cliente actualizada");
     loadBusinesses();
   }
 
@@ -344,6 +356,89 @@ export default function AdminDashboard({
               </div>
             </div>
 
+            <div className="pt-2 border-t border-slate-800 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-200">
+                  Módulos habilitados para este cliente (solo tú como Super-Admin los controlas)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEnablePhysical(true);
+                      setEnableDigital(false);
+                      setEnableAppointments(false);
+                    }}
+                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                  >
+                    🍔 Solo Físicos/Domicilios
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEnablePhysical(false);
+                      setEnableDigital(false);
+                      setEnableAppointments(true);
+                    }}
+                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                  >
+                    ✂️ Solo Turnos (Barbería)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEnablePhysical(false);
+                      setEnableDigital(true);
+                      setEnableAppointments(false);
+                    }}
+                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                  >
+                    💻 Solo Digitales
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEnablePhysical(true);
+                      setEnableDigital(true);
+                      setEnableAppointments(true);
+                    }}
+                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                  >
+                    🚀 Todo
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-4">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enablePhysical}
+                    onChange={(e) => setEnablePhysical(e.target.checked)}
+                    className="accent-emerald-500 w-4 h-4"
+                  />
+                  <span>📦 Productos Físicos / Domicilios</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enableDigital}
+                    onChange={(e) => setEnableDigital(e.target.checked)}
+                    className="accent-emerald-500 w-4 h-4"
+                  />
+                  <span>💻 Productos Digitales (PDF/Links)</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enableAppointments}
+                    onChange={(e) => setEnableAppointments(e.target.checked)}
+                    className="accent-emerald-500 w-4 h-4"
+                  />
+                  <span>📅 Servicios y Turnos</span>
+                </label>
+              </div>
+            </div>
+
             <div className="pt-2 border-t border-slate-800 grid md:grid-cols-3 gap-3 text-xs">
               <div>
                 <label className="block text-slate-400 mb-1">Meta Phone Number ID (opcional)</label>
@@ -399,7 +494,42 @@ export default function AdminDashboard({
             className="bg-slate-900 border border-amber-500/40 rounded-2xl p-5 space-y-3 text-xs"
           >
             <div className="font-semibold text-sm">
-              Conectar API Oficial Meta · {editingBiz.name}
+              Módulos y API Oficial Meta · {editingBiz.name}
+            </div>
+            <div className="flex flex-wrap gap-4 p-3 rounded-xl bg-slate-950 border border-slate-800">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editingBiz.enable_physical)}
+                  onChange={(e) =>
+                    setEditingBiz({ ...editingBiz, enable_physical: e.target.checked })
+                  }
+                  className="accent-emerald-500 w-4 h-4"
+                />
+                <span>📦 Productos Físicos</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editingBiz.enable_digital)}
+                  onChange={(e) =>
+                    setEditingBiz({ ...editingBiz, enable_digital: e.target.checked })
+                  }
+                  className="accent-emerald-500 w-4 h-4"
+                />
+                <span>💻 Productos Digitales</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editingBiz.enable_appointments)}
+                  onChange={(e) =>
+                    setEditingBiz({ ...editingBiz, enable_appointments: e.target.checked })
+                  }
+                  className="accent-emerald-500 w-4 h-4"
+                />
+                <span>📅 Servicios y Turnos</span>
+              </label>
             </div>
             <div className="grid md:grid-cols-2 gap-3">
               <div>
@@ -486,6 +616,17 @@ export default function AdminDashboard({
                       <td className="p-3">
                         <div className="font-semibold text-white">{b.name}</div>
                         <div className="text-slate-400">{b.owner_email}</div>
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {b.enable_physical && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300">Físico</span>
+                          )}
+                          {b.enable_digital && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">Digital</span>
+                          )}
+                          {b.enable_appointments && (
+                            <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300">Turnos</span>
+                          )}
+                        </div>
                       </td>
                       <td className="p-3">
                         <div>{b.plan_name}</div>
@@ -537,7 +678,7 @@ export default function AdminDashboard({
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 cursor-pointer"
                         >
                           <KeyRound className="w-3.5 h-3.5" />
-                          API Meta
+                          Módulos / Meta
                         </button>
                         <button
                           onClick={() => toggleStatus(b)}

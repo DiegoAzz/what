@@ -39,6 +39,9 @@ export interface BusinessRow {
   work_end_hour?: number;
   slot_interval_minutes?: number;
   work_days?: string;
+  enable_digital?: boolean;
+  enable_physical?: boolean;
+  enable_appointments?: boolean;
 }
 
 interface ServiceRow {
@@ -409,9 +412,13 @@ export async function processInboundMessage(
         [business.id]
       ),
     ]);
-    const hasDigital = typeCounts.rows.some((r) => r.type === "digital");
-    const hasFisico = typeCounts.rows.some((r) => r.type === "fisico");
-    const hasServices = (serviceCountRes.rows[0]?.cnt || 0) > 0;
+    const allowDigital = business.enable_digital ?? true;
+    const allowPhysical = business.enable_physical ?? true;
+    const allowAppointments = business.enable_appointments ?? false;
+
+    const hasDigital = allowDigital && typeCounts.rows.some((r) => r.type === "digital");
+    const hasFisico = allowPhysical && typeCounts.rows.some((r) => r.type === "fisico");
+    const hasServices = allowAppointments && (serviceCountRes.rows[0]?.cnt || 0) > 0;
 
     let initialButtons: Array<{ id: string; title: string }>;
     if (hasServices && !hasDigital && !hasFisico) {
@@ -480,6 +487,10 @@ export async function processInboundMessage(
 
   // ---- FLUJO DE SERVICIOS Y TURNOS ----
   if (input.interactiveId === "CAT_SERVICIOS") {
+    if (business.enable_appointments === false) {
+      await sendWelcome();
+      return { session, replies };
+    }
     const srvRes = await query<ServiceRow>(
       "SELECT * FROM services WHERE business_id = $1 AND active = TRUE ORDER BY created_at ASC LIMIT 10",
       [business.id]

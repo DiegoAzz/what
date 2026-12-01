@@ -49,6 +49,9 @@ interface BusinessData {
   work_end_hour: number;
   slot_interval_minutes: number;
   work_days: string;
+  enable_digital: boolean;
+  enable_physical: boolean;
+  enable_appointments: boolean;
   verify_token: string;
 }
 
@@ -247,7 +250,18 @@ export default function ClientDashboard({
       fetch(`/api/client/appointments${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
     ]).then(([bData, pData, oData, sData, aData]) => {
       if (cancelled) return;
-      if (bData) setBiz(bData.business);
+      if (bData?.business) {
+        const b = bData.business as BusinessData;
+        setBiz(b);
+        if (!b.enable_digital && !b.enable_physical && b.enable_appointments) {
+          setTab("services");
+        }
+        if (!b.enable_digital && b.enable_physical) {
+          setPType("fisico");
+        } else if (b.enable_digital && !b.enable_physical) {
+          setPType("digital");
+        }
+      }
       if (pData) setProducts(pData.products || []);
       if (oData) setOrders(oData.orders || []);
       if (sData) setServices(sData.services || []);
@@ -645,14 +659,20 @@ export default function ClientDashboard({
           </div>
         )}
 
-        {/* Navigation Tabs */}
+        {/* Navigation Tabs (filtradas según módulos habilitados por Super-Admin) */}
         <nav className="flex flex-wrap gap-2">
           {[
-            { id: "products", label: `Productos (${products.length})`, icon: Package },
-            { id: "services", label: `Turnos (${services.length} · ${appointments.length})`, icon: Calendar },
+            ...(biz.enable_digital || biz.enable_physical
+              ? [{ id: "products", label: `Productos (${products.length})`, icon: Package }]
+              : []),
+            ...(biz.enable_appointments
+              ? [{ id: "services", label: `Turnos (${services.length} · ${appointments.length})`, icon: Calendar }]
+              : []),
             { id: "funnel", label: "Embudo y Config", icon: Sliders },
             { id: "inbox", label: "Inbox en Vivo", icon: MessageSquare },
-            { id: "orders", label: `Pedidos (${orders.length})`, icon: ShoppingCart },
+            ...(biz.enable_digital || biz.enable_physical
+              ? [{ id: "orders", label: `Pedidos (${orders.length})`, icon: ShoppingCart }]
+              : []),
             { id: "sim", label: "Probar mi Bot", icon: Play },
           ].map((item) => {
             const Icon = item.icon;
@@ -675,17 +695,25 @@ export default function ClientDashboard({
         </nav>
 
         {/* TAB 1: PRODUCTS */}
-        {tab === "products" && (
+        {tab === "products" && (biz.enable_digital || biz.enable_physical) && (
           <div className="space-y-4">
             <div className="flex flex-wrap justify-between items-center gap-2">
-              <h2 className="text-sm font-semibold">Catálogo Digital y Físico</h2>
+              <h2 className="text-sm font-semibold">
+                {biz.enable_digital && biz.enable_physical
+                  ? "Catálogo Digital y Físico"
+                  : biz.enable_physical
+                  ? "Catálogo de Productos"
+                  : "Catálogo de Productos Digitales"}
+              </h2>
               <div className="flex items-center gap-2">
-                <button
-                  onClick={loadFastFoodDemo}
-                  className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-200 font-medium text-xs cursor-pointer"
-                >
-                  🍔 Cargar Demo Comidas Rápidas
-                </button>
+                {biz.enable_physical && (
+                  <button
+                    onClick={loadFastFoodDemo}
+                    className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-200 font-medium text-xs cursor-pointer"
+                  >
+                    🍔 Cargar Demo Comidas Rápidas
+                  </button>
+                )}
                 <button
                   onClick={() => setShowAddProd((v) => !v)}
                   className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
@@ -718,8 +746,8 @@ export default function ClientDashboard({
                       onChange={(e) => setPType(e.target.value as "digital" | "fisico")}
                       className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
                     >
-                      <option value="digital">Digital (entrega auto)</option>
-                      <option value="fisico">Físico (con envío)</option>
+                      {biz.enable_digital && <option value="digital">Digital (entrega auto)</option>}
+                      {biz.enable_physical && <option value="fisico">Físico (con envío)</option>}
                     </select>
                   </div>
                   <div>
@@ -944,7 +972,7 @@ export default function ClientDashboard({
         )}
 
         {/* TAB 1.5: SERVICES & APPOINTMENTS */}
-        {tab === "services" && (
+        {tab === "services" && biz.enable_appointments && (
           <div className="space-y-6">
             <div className="flex flex-wrap justify-between items-center gap-2">
               <div>
@@ -1286,22 +1314,24 @@ export default function ClientDashboard({
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block text-slate-400 mb-1">Modo de cobro del domicilio (productos físicos)</label>
-                <select
-                  value={biz.shipping_mode}
-                  onChange={(e) =>
-                    setBiz({ ...biz, shipping_mode: e.target.value as BusinessData["shipping_mode"] })
-                  }
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                >
-                  <option value="on_delivery">Según recorrido / barrio (se coordina al despachar)</option>
-                  <option value="distance">Por distancia exacta en km (OpenStreetMap)</option>
-                  <option value="zones">Por zonas / barrios con precio configurado</option>
-                  <option value="fixed">Tarifa fija única</option>
-                </select>
-              </div>
-              {biz.shipping_mode === "distance" && (
+              {biz.enable_physical && (
+                <div>
+                  <label className="block text-slate-400 mb-1">Modo de cobro del domicilio (productos físicos)</label>
+                  <select
+                    value={biz.shipping_mode}
+                    onChange={(e) =>
+                      setBiz({ ...biz, shipping_mode: e.target.value as BusinessData["shipping_mode"] })
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  >
+                    <option value="on_delivery">Según recorrido / barrio (se coordina al despachar)</option>
+                    <option value="distance">Por distancia exacta en km (OpenStreetMap)</option>
+                    <option value="zones">Por zonas / barrios con precio configurado</option>
+                    <option value="fixed">Tarifa fija única</option>
+                  </select>
+                </div>
+              )}
+              {biz.enable_physical && biz.shipping_mode === "distance" && (
                 <>
                   <div>
                     <label className="block text-slate-400 mb-1">Valor por km ({biz.currency})</label>
@@ -1325,7 +1355,7 @@ export default function ClientDashboard({
                   </div>
                 </>
               )}
-              {biz.shipping_mode === "fixed" && (
+              {biz.enable_physical && biz.shipping_mode === "fixed" && (
                 <div>
                   <label className="block text-slate-400 mb-1">Tarifa fija de domicilio ({biz.currency})</label>
                   <input
@@ -1337,7 +1367,7 @@ export default function ClientDashboard({
                   />
                 </div>
               )}
-              {biz.shipping_mode === "zones" && (
+              {biz.enable_physical && biz.shipping_mode === "zones" && (
                 <div className="md:col-span-2">
                   <label className="block text-slate-400 mb-1">
                     Zonas de domicilio (una por línea: <code>Nombre Zona=Precio</code>)
@@ -1370,26 +1400,28 @@ export default function ClientDashboard({
               </div>
             </div>
 
-            <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
-              <div className="font-semibold text-white flex items-center gap-1.5">
-                <MapPin className="w-4 h-4 text-emerald-400" />
-                Ubicación de tu Local en OpenStreetMap (para medir distancia de domicilios)
+            {biz.enable_physical && (
+              <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2">
+                <div className="font-semibold text-white flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4 text-emerald-400" />
+                  Ubicación de tu Local en OpenStreetMap (para medir distancia de domicilios)
+                </div>
+                <OsmLocationPicker
+                  businessId={businessId}
+                  lat={biz.store_lat}
+                  lng={biz.store_lng}
+                  address={biz.store_address}
+                  onChange={(lat, lng, addr) =>
+                    setBiz({
+                      ...biz,
+                      store_lat: lat,
+                      store_lng: lng,
+                      store_address: addr !== undefined ? addr : biz.store_address,
+                    })
+                  }
+                />
               </div>
-              <OsmLocationPicker
-                businessId={businessId}
-                lat={biz.store_lat}
-                lng={biz.store_lng}
-                address={biz.store_address}
-                onChange={(lat, lng, addr) =>
-                  setBiz({
-                    ...biz,
-                    store_lat: lat,
-                    store_lng: lng,
-                    store_address: addr !== undefined ? addr : biz.store_address,
-                  })
-                }
-              />
-            </div>
+            )}
 
             <div>
               <label className="block text-slate-400 mb-1">Mensaje de Bienvenida (Paso INICIO)</label>
@@ -1529,7 +1561,7 @@ export default function ClientDashboard({
         )}
 
         {/* TAB 4: ORDERS */}
-        {tab === "orders" && (
+        {tab === "orders" && (biz.enable_digital || biz.enable_physical) && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
