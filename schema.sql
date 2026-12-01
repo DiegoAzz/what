@@ -126,7 +126,8 @@ CREATE TABLE IF NOT EXISTS appointments (
   customer_name TEXT NOT NULL,
   appointment_date DATE NOT NULL,
   appointment_time TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'completed', 'cancelled')),
+  turn_number INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'serving', 'completed', 'cancelled')),
   notes TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

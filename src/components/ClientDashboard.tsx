@@ -28,6 +28,7 @@ import {
 interface BusinessData {
   id: string;
   name: string;
+  slug: string;
   phone_number_id: string | null;
   has_access_token: boolean;
   alert_phone: string | null;
@@ -68,14 +69,16 @@ interface ServiceItem {
 
 interface AppointmentItem {
   id: string;
+  turn_number: number;
   service_name: string;
   service_price: string;
   duration_minutes: number;
   customer_phone: string;
   customer_name: string;
   appointment_date: string;
+  appointment_date_str?: string;
   appointment_time: string;
-  status: "confirmed" | "completed" | "cancelled";
+  status: "confirmed" | "serving" | "completed" | "cancelled";
 }
 
 interface Product {
@@ -473,14 +476,40 @@ export default function ClientDashboard({
     loadServices();
   }
 
-  async function updateAppointmentStatus(appointmentId: string, status: "completed" | "cancelled") {
+  async function updateAppointmentStatus(
+    appointmentId: string,
+    status: "serving" | "completed" | "cancelled"
+  ) {
     const res = await fetch("/api/client/appointments", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ businessId, appointmentId, status }),
     });
     if (res.ok) {
-      notify(status === "cancelled" ? "Turno cancelado (horario liberado)" : "Turno completado");
+      notify(
+        status === "serving"
+          ? "Turno llamado y notificado por WhatsApp"
+          : status === "cancelled"
+          ? "Turno cancelado (horario liberado)"
+          : "Turno completado"
+      );
+      loadAppointments();
+    }
+  }
+
+  async function callNextTurn() {
+    const res = await fetch("/api/client/appointments", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ businessId, action: "call_next" }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      if (data.empty) {
+        notify("No hay turnos pendientes para hoy");
+      } else {
+        notify(`Turno #${data.servingTurn} llamado y avisado por WhatsApp`);
+      }
       loadAppointments();
     }
   }
@@ -1207,6 +1236,43 @@ export default function ClientDashboard({
               </button>
             </form>
 
+            {/* Control de Turno en Vivo (Hoy) */}
+            <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+              <div className="space-y-1">
+                <div className="font-semibold text-emerald-400 uppercase tracking-wider">
+                  Control de Turnos en Vivo (Hoy)
+                </div>
+                {(() => {
+                  const serving = appointments.find((a) => a.status === "serving");
+                  return serving ? (
+                    <div className="text-sm font-bold text-white">
+                      En atención ahora: <span className="text-emerald-400">#{serving.turn_number}</span> · {serving.customer_name} ({serving.appointment_time})
+                    </div>
+                  ) : (
+                    <div className="text-slate-400">Ningún turno en atención todavía.</div>
+                  );
+                })()}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {biz.slug && (
+                  <a
+                    href={`/turnos/${biz.slug}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-200 font-medium"
+                  >
+                    📺 Abrir Pantalla TV / Fila en Vivo
+                  </a>
+                )}
+                <button
+                  onClick={callNextTurn}
+                  className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer"
+                >
+                  ▶ Llamar Siguiente Turno
+                </button>
+              </div>
+            </div>
+
             {/* Appointments Agenda */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
               <div className="p-4 border-b border-slate-800 text-sm font-semibold">
@@ -1221,7 +1287,7 @@ export default function ClientDashboard({
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
                       <tr>
-                        <th className="p-3">Fecha y Hora</th>
+                        <th className="p-3">Turno / Fecha</th>
                         <th className="p-3">Servicio</th>
                         <th className="p-3">Cliente</th>
                         <th className="p-3">Estado</th>
@@ -1232,7 +1298,10 @@ export default function ClientDashboard({
                       {appointments.map((a) => (
                         <tr key={a.id}>
                           <td className="p-3 font-semibold text-white">
-                            {String(a.appointment_date).slice(0, 10)} · {a.appointment_time}
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-emerald-400 mr-2 font-mono">
+                              #{a.turn_number}
+                            </span>
+                            {(a.appointment_date_str || String(a.appointment_date)).slice(0, 10)} · {a.appointment_time}
                           </td>
                           <td className="p-3">
                             <div>{a.service_name}</div>
@@ -1247,18 +1316,28 @@ export default function ClientDashboard({
                           <td className="p-3">
                             <span
                               className={`px-2 py-0.5 rounded-full ${
-                                a.status === "confirmed"
+                                a.status === "serving"
+                                  ? "bg-amber-500/20 text-amber-300 font-semibold"
+                                  : a.status === "confirmed"
                                   ? "bg-emerald-500/15 text-emerald-400"
                                   : a.status === "completed"
                                   ? "bg-sky-500/15 text-sky-300"
                                   : "bg-red-500/15 text-red-400"
                               }`}
                             >
-                              {a.status}
+                              {a.status === "serving" ? "En atención" : a.status}
                             </span>
                           </td>
-                          <td className="p-3 text-right space-x-2">
+                          <td className="p-3 text-right space-x-2 whitespace-nowrap">
                             {a.status === "confirmed" && (
+                              <button
+                                onClick={() => updateAppointmentStatus(a.id, "serving")}
+                                className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 text-amber-300 hover:bg-amber-500/10 cursor-pointer"
+                              >
+                                Llamar
+                              </button>
+                            )}
+                            {(a.status === "confirmed" || a.status === "serving") && (
                               <>
                                 <button
                                   onClick={() => updateAppointmentStatus(a.id, "completed")}

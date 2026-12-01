@@ -13,6 +13,7 @@ export async function GET(request: Request) {
     business: {
       id: business.id,
       name: business.name,
+      slug: business.slug,
       phone_number_id: business.phone_number_id,
       has_access_token: Boolean(business.access_token),
       alert_phone: business.alert_phone,

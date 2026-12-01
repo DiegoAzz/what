@@ -4,6 +4,25 @@ export interface GeoPoint {
   displayName?: string;
 }
 
+export function getBogotaNow(): { dateStr: string; minutesNow: number } {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Bogota",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(now);
+
+  const map: Record<string, string> = {};
+  for (const p of parts) map[p.type] = p.value;
+  const dateStr = `${map.year}-${map.month}-${map.day}`;
+  const minutesNow = Number(map.hour || 0) * 60 + Number(map.minute || 0);
+  return { dateStr, minutesNow };
+}
+
 const OSM_HEADERS = {
   "User-Agent": "WhatSaaS-AppzPlay/1.0 (https://what.appzplay.online)",
   "Accept-Language": "es",
