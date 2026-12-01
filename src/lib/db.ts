@@ -50,12 +50,24 @@ CREATE TABLE IF NOT EXISTS businesses (
   faq_text TEXT NOT NULL DEFAULT '✅ Pago seguro.\n⚡ Productos digitales se entregan al instante por este WhatsApp.\n📦 Productos físicos se despachan en 24h hábiles.',
   human_handoff_text TEXT NOT NULL DEFAULT 'Perfecto, pausé el bot automático. Un asesor te responderá en unos minutos. (Escribe *menu* cuando quieras volver al bot).',
   currency TEXT NOT NULL DEFAULT 'COP',
+  shipping_mode TEXT NOT NULL DEFAULT 'on_delivery' CHECK (shipping_mode IN ('fixed', 'on_delivery', 'zones')),
   shipping_cost NUMERIC(12,2) NOT NULL DEFAULT 5000,
+  shipping_zones TEXT NOT NULL DEFAULT 'Recoger en local=0\nZona cercana=4000\nZona lejana=7000',
   payment_instructions TEXT NOT NULL DEFAULT 'Realiza tu pago por transferencia o link y espera la confirmación automática.',
+  work_start_hour INTEGER NOT NULL DEFAULT 9,
+  work_end_hour INTEGER NOT NULL DEFAULT 18,
+  slot_interval_minutes INTEGER NOT NULL DEFAULT 60,
+  work_days TEXT NOT NULL DEFAULT '1,2,3,4,5,6',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'COP';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS shipping_mode TEXT NOT NULL DEFAULT 'on_delivery';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS shipping_zones TEXT NOT NULL DEFAULT 'Recoger en local=0\nZona cercana=4000\nZona lejana=7000';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS work_start_hour INTEGER NOT NULL DEFAULT 9;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS work_end_hour INTEGER NOT NULL DEFAULT 18;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS slot_interval_minutes INTEGER NOT NULL DEFAULT 60;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS work_days TEXT NOT NULL DEFAULT '1,2,3,4,5,6';
 
 CREATE TABLE IF NOT EXISTS products (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -115,8 +127,52 @@ CREATE TABLE IF NOT EXISTS orders (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS services (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  price NUMERIC(12,2) NOT NULL CHECK (price >= 0),
+  duration_minutes INTEGER NOT NULL DEFAULT 30,
+  short_desc VARCHAR(72) NOT NULL,
+  long_desc TEXT NOT NULL,
+  image_url TEXT,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS appointments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  session_id UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  service_id UUID NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  customer_phone TEXT NOT NULL,
+  customer_name TEXT NOT NULL,
+  appointment_date DATE NOT NULL,
+  appointment_time TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'completed', 'cancelled')),
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS customers (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  phone TEXT NOT NULL,
+  cedula TEXT,
+  nombre TEXT,
+  correo TEXT,
+  ciudad TEXT,
+  direccion TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (business_id, phone)
+);
+
 CREATE INDEX IF NOT EXISTS idx_businesses_phone_id ON businesses(phone_number_id);
+CREATE INDEX IF NOT EXISTS idx_customers_biz_cedula ON customers(business_id, cedula);
 CREATE INDEX IF NOT EXISTS idx_products_business_active ON products(business_id, active);
+CREATE INDEX IF NOT EXISTS idx_services_business_active ON services(business_id, active);
+CREATE INDEX IF NOT EXISTS idx_appointments_business_date ON appointments(business_id, appointment_date);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_appointments_unique_slot ON appointments(business_id, appointment_date, appointment_time) WHERE status <> 'cancelled';
 CREATE INDEX IF NOT EXISTS idx_sessions_business_phone ON sessions(business_id, phone);
 CREATE INDEX IF NOT EXISTS idx_mensajes_session_created ON messages(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_orders_business_created ON orders(business_id, created_at DESC);

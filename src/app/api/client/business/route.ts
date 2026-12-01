@@ -22,8 +22,15 @@ export async function GET(request: Request) {
       faq_text: business.faq_text,
       human_handoff_text: business.human_handoff_text,
       currency: business.currency || "COP",
+      shipping_mode: business.shipping_mode || "on_delivery",
       shipping_cost: Number(business.shipping_cost),
+      shipping_zones:
+        business.shipping_zones || "Recoger en local=0\nZona cercana=4000\nZona lejana=7000",
       payment_instructions: business.payment_instructions,
+      work_start_hour: business.work_start_hour ?? 9,
+      work_end_hour: business.work_end_hour ?? 18,
+      slot_interval_minutes: business.slot_interval_minutes ?? 60,
+      work_days: business.work_days || "1,2,3,4,5,6",
       verify_token: process.env.META_VERIFY_TOKEN || "what_appzplay_verify_2026",
     },
   });
@@ -36,6 +43,10 @@ export async function PATCH(request: Request) {
 
   const nextCurrency =
     body.currency && isValidCurrency(String(body.currency)) ? String(body.currency) : null;
+  const nextShippingMode =
+    body.shipping_mode && ["fixed", "on_delivery", "zones"].includes(String(body.shipping_mode))
+      ? String(body.shipping_mode)
+      : null;
 
   await query(
     `UPDATE businesses
@@ -46,7 +57,13 @@ export async function PATCH(request: Request) {
          shipping_cost = COALESCE($6, shipping_cost),
          alert_phone = COALESCE($7, alert_phone),
          payment_instructions = COALESCE($8, payment_instructions),
-         currency = COALESCE($9, currency)
+         currency = COALESCE($9, currency),
+         work_start_hour = COALESCE($10, work_start_hour),
+         work_end_hour = COALESCE($11, work_end_hour),
+         slot_interval_minutes = COALESCE($12, slot_interval_minutes),
+         work_days = COALESCE($13, work_days),
+         shipping_mode = COALESCE($14, shipping_mode),
+         shipping_zones = COALESCE($15, shipping_zones)
      WHERE id = $1`,
     [
       ctx.business.id,
@@ -58,6 +75,12 @@ export async function PATCH(request: Request) {
       body.alert_phone ?? null,
       body.payment_instructions ?? null,
       nextCurrency,
+      body.work_start_hour !== undefined ? Number(body.work_start_hour) : null,
+      body.work_end_hour !== undefined ? Number(body.work_end_hour) : null,
+      body.slot_interval_minutes !== undefined ? Number(body.slot_interval_minutes) : null,
+      body.work_days ?? null,
+      nextShippingMode,
+      body.shipping_zones ?? null,
     ]
   );
 

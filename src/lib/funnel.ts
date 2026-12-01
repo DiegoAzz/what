@@ -21,8 +21,162 @@ export interface BusinessRow {
   faq_text: string;
   human_handoff_text: string;
   currency?: string;
+  shipping_mode?: "fixed" | "on_delivery" | "zones";
   shipping_cost: string;
+  shipping_zones?: string | null;
   payment_instructions: string;
+  work_start_hour?: number;
+  work_end_hour?: number;
+  slot_interval_minutes?: number;
+  work_days?: string;
+}
+
+interface ServiceRow {
+  id: string;
+  name: string;
+  price: string;
+  duration_minutes: number;
+  short_desc: string;
+  long_desc: string;
+  image_url: string | null;
+  active: boolean;
+}
+
+interface CustomerRow {
+  id: string;
+  phone: string;
+  cedula: string | null;
+  nombre: string | null;
+  correo: string | null;
+  ciudad: string | null;
+  direccion: string | null;
+}
+
+async function upsertCustomer(
+  businessId: string,
+  phone: string,
+  data: Partial<Omit<CustomerRow, "id" | "phone">>
+) {
+  await query(
+    `INSERT INTO customers (business_id, phone, cedula, nombre, correo, ciudad, direccion, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+     ON CONFLICT (business_id, phone)
+     DO UPDATE SET
+       cedula = COALESCE(NULLIF(EXCLUDED.cedula, ''), customers.cedula),
+       nombre = COALESCE(NULLIF(EXCLUDED.nombre, ''), customers.nombre),
+       correo = COALESCE(NULLIF(EXCLUDED.correo, ''), customers.correo),
+       ciudad = COALESCE(NULLIF(EXCLUDED.ciudad, ''), customers.ciudad),
+       direccion = COALESCE(NULLIF(EXCLUDED.direccion, ''), customers.direccion),
+       updated_at = NOW()`,
+    [
+      businessId,
+      phone,
+      data.cedula || null,
+      data.nombre || null,
+      data.correo || null,
+      data.ciudad || null,
+      data.direccion || null,
+    ]
+  );
+}
+
+interface ShippingZone {
+  label: string;
+  cost: number;
+}
+
+function parseShippingZones(raw?: string | null): ShippingZone[] {
+  if (!raw) return [];
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const sepIdx = line.lastIndexOf("=");
+      const altIdx = sepIdx >= 0 ? sepIdx : line.lastIndexOf(":");
+      if (altIdx <= 0) return null;
+      const label = line.slice(0, altIdx).trim();
+      const cost = Number(line.slice(altIdx + 1).replace(/[^0-9.]/g, ""));
+      if (!label || Number.isNaN(cost)) return null;
+      return { label, cost };
+    })
+    .filter((z): z is ShippingZone => z !== null);
+}
+
+function getBogotaNow(): { dateStr: string; minutesNow: number } {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Bogota",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(now);
+
+  const map: Record<string, string> = {};
+  for (const p of parts) map[p.type] = p.value;
+  const dateStr = `${map.year}-${map.month}-${map.day}`;
+  const minutesNow = Number(map.hour || 0) * 60 + Number(map.minute || 0);
+  return { dateStr, minutesNow };
+}
+
+function getNextWorkDays(workDaysStr?: string, count = 7): Array<{ dateStr: string; label: string }> {
+  const allowed = new Set(
+    (workDaysStr || "1,2,3,4,5,6")
+      .split(",")
+      .map((s) => Number(s.trim()))
+      .filter((n) => !Number.isNaN(n))
+  );
+  const { dateStr: todayBogota } = getBogotaNow();
+  const [y, m, d] = todayBogota.split("-").map(Number);
+  const baseDate = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+
+  const dayNames = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+  const monthNames = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+
+  const results: Array<{ dateStr: string; label: string }> = [];
+  for (let offset = 0; offset < 21 && results.length < count; offset++) {
+    const dt = new Date(baseDate.getTime() + offset * 86400000);
+    const dow = dt.getUTCDay();
+    if (!allowed.has(dow)) continue;
+    const yyyy = dt.getUTCFullYear();
+    const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+    const dd = String(dt.getUTCDate()).padStart(2, "0");
+    const ds = `${yyyy}-${mm}-${dd}`;
+    const prefix = offset === 0 ? "Hoy · " : offset === 1 ? "Mañana · " : "";
+    results.push({
+      dateStr: ds,
+      label: `${prefix}${dayNames[dow]} ${dd} ${monthNames[dt.getUTCMonth()]}`,
+    });
+  }
+  return results;
+}
+
+async function getAvailableSlots(business: BusinessRow, dateStr: string): Promise<string[]> {
+  const startMin = Math.max(0, Number(business.work_start_hour ?? 9)) * 60;
+  const endMin = Math.min(23, Number(business.work_end_hour ?? 18)) * 60;
+  const step = Math.max(15, Number(business.slot_interval_minutes ?? 60));
+
+  const bookedRes = await query<{ appointment_time: string }>(
+    `SELECT appointment_time FROM appointments
+     WHERE business_id = $1 AND appointment_date = $2 AND status <> 'cancelled'`,
+    [business.id, dateStr]
+  );
+  const booked = new Set(bookedRes.rows.map((r) => r.appointment_time));
+  const { dateStr: todayBogota, minutesNow } = getBogotaNow();
+
+  const slots: string[] = [];
+  for (let m = startMin; m < endMin; m += step) {
+    if (dateStr === todayBogota && m <= minutesNow + 15) continue;
+    const hh = String(Math.floor(m / 60)).padStart(2, "0");
+    const mm = String(m % 60).padStart(2, "0");
+    const t = `${hh}:${mm}`;
+    if (!booked.has(t)) slots.push(t);
+    if (slots.length >= 10) break;
+  }
+  return slots;
 }
 
 interface SessionRow {
@@ -225,16 +379,47 @@ export async function processInboundMessage(
       botPaused: false,
     });
 
-    const typeCounts = await query<{ type: "digital" | "fisico" }>(
-      `SELECT DISTINCT type FROM products
-       WHERE business_id = $1 AND active = TRUE AND (type = 'digital' OR stock > 0)`,
-      [business.id]
-    );
+    const [typeCounts, serviceCountRes] = await Promise.all([
+      query<{ type: "digital" | "fisico" }>(
+        `SELECT DISTINCT type FROM products
+         WHERE business_id = $1 AND active = TRUE AND (type = 'digital' OR stock > 0)`,
+        [business.id]
+      ),
+      query<{ cnt: number }>(
+        "SELECT COUNT(*)::int AS cnt FROM services WHERE business_id = $1 AND active = TRUE",
+        [business.id]
+      ),
+    ]);
     const hasDigital = typeCounts.rows.some((r) => r.type === "digital");
     const hasFisico = typeCounts.rows.some((r) => r.type === "fisico");
+    const hasServices = (serviceCountRes.rows[0]?.cnt || 0) > 0;
 
     let initialButtons: Array<{ id: string; title: string }>;
-    if (hasFisico && !hasDigital) {
+    if (hasServices && !hasDigital && !hasFisico) {
+      initialButtons = [
+        { id: "CAT_SERVICIOS", title: "📅 Agendar Turno" },
+        { id: "VER_FAQ_INICIO", title: "❓ Dudas frecuentes" },
+        { id: "MODO_ASESOR", title: "💬 Hablar con asesor" },
+      ];
+    } else if (hasServices && hasFisico && !hasDigital) {
+      initialButtons = [
+        { id: "CAT_FISICO", title: "🛍️ Ver Productos" },
+        { id: "CAT_SERVICIOS", title: "📅 Agendar Turno" },
+        { id: "MODO_ASESOR", title: "💬 Asesor" },
+      ];
+    } else if (hasServices && hasDigital && !hasFisico) {
+      initialButtons = [
+        { id: "CAT_DIGITAL", title: "💻 Ver Digitales" },
+        { id: "CAT_SERVICIOS", title: "📅 Agendar Turno" },
+        { id: "MODO_ASESOR", title: "💬 Asesor" },
+      ];
+    } else if (hasServices && hasDigital && hasFisico) {
+      initialButtons = [
+        { id: "CAT_ALL_PRODS", title: "🛍️ Ver Productos" },
+        { id: "CAT_SERVICIOS", title: "📅 Agendar Turno" },
+        { id: "MODO_ASESOR", title: "💬 Asesor" },
+      ];
+    } else if (hasFisico && !hasDigital) {
       initialButtons = [
         { id: "CAT_FISICO", title: "🍔 Ver Menú" },
         { id: "VER_FAQ_INICIO", title: "❓ Dudas y envíos" },
@@ -260,6 +445,181 @@ export async function processInboundMessage(
   // 1. Primer mensaje de un cliente nuevo, saludo natural, o botón de volver al inicio
   if (isFirstMessage || isResetKeyword || input.interactiveId === "VOLVER_INICIO" || (session.step === "INICIO" && !input.interactiveId)) {
     await sendWelcome();
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "CAT_ALL_PRODS") {
+    await emit(
+      sendWhatsAppButtons(waConfig, input.fromPhone, "¿Qué tipo de productos quieres ver?", [
+        { id: "CAT_DIGITAL", title: "💻 Digitales" },
+        { id: "CAT_FISICO", title: "📦 Físicos" },
+        { id: "VOLVER_INICIO", title: "⬅️ Menú" },
+      ])
+    );
+    return { session, replies };
+  }
+
+  // ---- FLUJO DE SERVICIOS Y TURNOS ----
+  if (input.interactiveId === "CAT_SERVICIOS") {
+    const srvRes = await query<ServiceRow>(
+      "SELECT * FROM services WHERE business_id = $1 AND active = TRUE ORDER BY created_at ASC LIMIT 10",
+      [business.id]
+    );
+    if (srvRes.rowCount === 0) {
+      await emit(
+        sendWhatsAppButtons(waConfig, input.fromPhone, "Por ahora no hay servicios disponibles.", [
+          { id: "VOLVER_INICIO", title: "Menú principal" },
+        ])
+      );
+      return { session, replies };
+    }
+    await updateSession(session.id, { step: "SERVICIOS" });
+    await emit(
+      sendWhatsAppList(
+        waConfig,
+        input.fromPhone,
+        "Elige el *servicio* que deseas agendar:",
+        "Ver Servicios",
+        "Servicios",
+        srvRes.rows.map((s) => ({
+          id: `SERV_${s.id}`,
+          title: s.name,
+          description: `${formatMoney(s.price, business.currency)} · ${s.duration_minutes} min · ${s.short_desc}`,
+        }))
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId?.startsWith("SERV_")) {
+    const serviceId = input.interactiveId.replace("SERV_", "");
+    const srvRes = await query<ServiceRow>(
+      "SELECT * FROM services WHERE id = $1 AND business_id = $2 AND active = TRUE",
+      [serviceId, business.id]
+    );
+    if (srvRes.rowCount === 0) {
+      await sendWelcome();
+      return { session, replies };
+    }
+    const s = srvRes.rows[0];
+    await updateSession(session.id, {
+      step: "SERVICIO_DETALLE",
+      capturedData: { serviceId: s.id, serviceName: s.name, servicePrice: s.price },
+    });
+    const pitch = `*${s.name}*\n💰 Precio: ${formatMoney(s.price, business.currency)}\n⏱️ Duración: ${s.duration_minutes} minutos\n\n${s.long_desc}`;
+    await emit(
+      sendWhatsAppButtons(
+        waConfig,
+        input.fromPhone,
+        pitch,
+        [
+          { id: "AGENDAR_TURNO", title: "📅 Elegir fecha" },
+          { id: "VOLVER_INICIO", title: "Menú principal" },
+        ],
+        s.image_url || undefined
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "AGENDAR_TURNO") {
+    const days = getNextWorkDays(business.work_days, 7);
+    if (days.length === 0) {
+      await emit(
+        sendWhatsAppText(waConfig, input.fromPhone, "No hay días de atención configurados actualmente.")
+      );
+      return { session, replies };
+    }
+    await updateSession(session.id, { step: "TURNO_FECHA" });
+    await emit(
+      sendWhatsAppList(
+        waConfig,
+        input.fromPhone,
+        "Selecciona el *día* en que deseas tu turno:",
+        "Elegir Día",
+        "Días disponibles",
+        days.map((d) => ({ id: `FECHA_${d.dateStr}`, title: d.label, description: d.dateStr }))
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId?.startsWith("FECHA_")) {
+    const dateStr = input.interactiveId.replace("FECHA_", "");
+    const slots = await getAvailableSlots(business, dateStr);
+    if (slots.length === 0) {
+      await emit(
+        sendWhatsAppButtons(
+          waConfig,
+          input.fromPhone,
+          `Lo siento, ya no quedan horarios disponibles para el *${dateStr}*. Elige otro día:`,
+          [
+            { id: "AGENDAR_TURNO", title: "📅 Elegir otro día" },
+            { id: "VOLVER_INICIO", title: "Menú principal" },
+          ]
+        )
+      );
+      return { session, replies };
+    }
+    const captured = { ...(session.captured_data || {}), date: dateStr };
+    await updateSession(session.id, { step: "TURNO_HORA", capturedData: captured });
+    await emit(
+      sendWhatsAppList(
+        waConfig,
+        input.fromPhone,
+        `Horarios disponibles para el *${dateStr}*:`,
+        "Elegir Hora",
+        "Horarios",
+        slots.map((t) => ({ id: `HORA_${t}`, title: t, description: "Disponible" }))
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId?.startsWith("HORA_")) {
+    const timeStr = input.interactiveId.replace("HORA_", "");
+    const captured: Record<string, string> = { ...(session.captured_data || {}), time: timeStr };
+    const custRes = await query<CustomerRow>(
+      "SELECT * FROM customers WHERE business_id = $1 AND phone = $2 LIMIT 1",
+      [business.id, input.fromPhone]
+    );
+    const existingCust = custRes.rows[0];
+    if (existingCust?.nombre) {
+      const merged: Record<string, string> = {
+        ...captured,
+        nombre: existingCust.nombre,
+        cedula: existingCust.cedula || "",
+      };
+      await updateSession(session.id, { step: "TURNO_CONFIRMAR", capturedData: merged });
+      await emit(
+        sendWhatsAppButtons(
+          waConfig,
+          input.fromPhone,
+          `¡Hola de nuevo, *${existingCust.nombre}*! 👋\nSeparando turno para el *${captured.date}* a las *${timeStr}*.\n¿Confirmamos la cita con tu nombre?`,
+          [
+            { id: "USAR_MIS_DATOS_TURNO", title: "✅ Confirmar turno" },
+            { id: "TURNO_CAMBIAR_NOMBRE", title: "✏️ Cambiar nombre" },
+          ]
+        )
+      );
+      return { session, replies };
+    }
+    await updateSession(session.id, { step: "TURNO_NOMBRE", capturedData: captured });
+    await emit(
+      sendWhatsAppText(
+        waConfig,
+        input.fromPhone,
+        `Perfecto, separando turno para el *${captured.date}* a las *${timeStr}*.\nEscribe tu *nombre completo* para confirmar la cita:`
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "TURNO_CAMBIAR_NOMBRE") {
+    await updateSession(session.id, { step: "TURNO_NOMBRE" });
+    await emit(
+      sendWhatsAppText(waConfig, input.fromPhone, "Escribe el *nombre completo* para tu turno:")
+    );
     return { session, replies };
   }
 
@@ -330,7 +690,11 @@ export async function processInboundMessage(
     const extra =
       p.type === "digital"
         ? "⚡ Entrega digital automática tras confirmar pago"
-        : `📦 En stock: ${p.stock} | Envío: ${formatMoney(business.shipping_cost, business.currency)}`;
+        : business.shipping_mode === "fixed"
+        ? `📦 En stock: ${p.stock} | Envío: ${formatMoney(business.shipping_cost, business.currency)}`
+        : business.shipping_mode === "zones"
+        ? `📦 En stock: ${p.stock} | Domicilio según zona`
+        : `📦 En stock: ${p.stock} | Domicilio según recorrido`;
 
     const pitch = `*${p.name}*\n💰 Precio: ${formatMoney(p.price, business.currency)}\n${extra}\n\n${p.long_desc}`;
     await emit(
@@ -370,25 +734,7 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
-  // 5. Iniciar Checkout
-  if (input.interactiveId === "COMPRAR_AHORA") {
-    if (!session.selected_product_id) {
-      await sendWelcome();
-      return { session, replies };
-    }
-    await updateSession(session.id, { step: "CHECKOUT_NOMBRE", capturedData: {} });
-    await emit(
-      sendWhatsAppText(
-        waConfig,
-        input.fromPhone,
-        "¡Perfecto! 🙌 Para registrar tu pedido, escribe tu *nombre completo*:"
-      )
-    );
-    return { session, replies };
-  }
-
-  // 6. Captura de datos según paso del embudo
-  const textValue = (input.textBody || "").trim();
+  // 5. Iniciar Checkout (con reconocimiento por celular o cédula)
   const prodRes = session.selected_product_id
     ? await query<ProductRow>("SELECT * FROM products WHERE id = $1 AND business_id = $2", [
         session.selected_product_id,
@@ -396,6 +742,177 @@ export async function processInboundMessage(
       ])
     : null;
   const selectedProduct = prodRes?.rows[0];
+
+  const promptSavedCustomer = async (cust: CustomerRow) => {
+    if (!selectedProduct) {
+      await sendWelcome();
+      return;
+    }
+    const merged: Record<string, string> = {
+      cedula: cust.cedula || "",
+      nombre: cust.nombre || "",
+      correo: cust.correo || "",
+      ciudad: cust.ciudad || "",
+      direccion: cust.direccion || "",
+    };
+    await updateSession(session.id, { step: "CHECKOUT_CONFIRMAR_CLIENTE", capturedData: merged });
+
+    const infoLine =
+      selectedProduct.type === "digital"
+        ? `📧 Correo: ${cust.correo || "Sin correo"}`
+        : `📍 Envío: ${cust.ciudad || ""} · ${cust.direccion || "Sin dirección"}`;
+    const cedulaLine = cust.cedula ? `\n🪪 Cédula: ${cust.cedula}` : "";
+
+    await emit(
+      sendWhatsAppButtons(
+        waConfig,
+        input.fromPhone,
+        `¡Hola de nuevo, *${cust.nombre}*! 👋 Tengo guardados tus datos:${cedulaLine}\n${infoLine}\n\n¿Usamos estos mismos datos?`,
+        [
+          { id: "USAR_MIS_DATOS", title: "✅ Usar estos datos" },
+          {
+            id: selectedProduct.type === "digital" ? "CAMBIAR_CORREO" : "CAMBIAR_DIRECCION",
+            title: selectedProduct.type === "digital" ? "✏️ Cambiar correo" : "✏️ Otra dirección",
+          },
+          { id: "RECARGAR_DATOS", title: "🔄 Editar todo" },
+        ]
+      )
+    );
+  };
+
+  if (input.interactiveId === "COMPRAR_AHORA") {
+    if (!selectedProduct) {
+      await sendWelcome();
+      return { session, replies };
+    }
+    const custRes = await query<CustomerRow>(
+      "SELECT * FROM customers WHERE business_id = $1 AND phone = $2 LIMIT 1",
+      [business.id, input.fromPhone]
+    );
+    const cust = custRes.rows[0];
+    const hasEnough =
+      cust?.nombre &&
+      (selectedProduct.type === "digital" ? Boolean(cust.correo) : Boolean(cust.direccion));
+
+    if (hasEnough && cust) {
+      await promptSavedCustomer(cust);
+      return { session, replies };
+    }
+
+    await updateSession(session.id, { step: "CHECKOUT_TIPO_CLIENTE", capturedData: {} });
+    await emit(
+      sendWhatsAppButtons(
+        waConfig,
+        input.fromPhone,
+        "Para agilizar tu pedido, cuéntanos si ya has comprado antes con nosotros:",
+        [
+          { id: "CLIENTE_NUEVO", title: "🆕 Cliente nuevo" },
+          { id: "CLIENTE_RECURRENTE", title: "🔎 Buscar por cédula" },
+        ]
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "CLIENTE_NUEVO" || input.interactiveId === "RECARGAR_DATOS") {
+    await updateSession(session.id, { step: "CHECKOUT_CEDULA", capturedData: {} });
+    await emit(
+      sendWhatsAppText(
+        waConfig,
+        input.fromPhone,
+        "¡Perfecto! 🙌 Escribe tu número de *cédula* (para recordar tus datos en futuras compras, o escribe *omitir*):"
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "CLIENTE_RECURRENTE") {
+    await updateSession(session.id, { step: "BUSCAR_CEDULA", capturedData: {} });
+    await emit(
+      sendWhatsAppText(waConfig, input.fromPhone, "Escribe tu número de *cédula* para buscar tus datos:")
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "CAMBIAR_DIRECCION") {
+    await updateSession(session.id, { step: "CHECKOUT_CIUDAD" });
+    await emit(
+      sendWhatsAppText(waConfig, input.fromPhone, "¿A qué *ciudad* enviamos este pedido?")
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "CAMBIAR_CORREO") {
+    await updateSession(session.id, { step: "CHECKOUT_CORREO" });
+    await emit(
+      sendWhatsAppText(waConfig, input.fromPhone, "Escribe el nuevo *correo electrónico*:")
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "USAR_MIS_DATOS" && selectedProduct) {
+    const captured = session.captured_data || {};
+    const zones = parseShippingZones(business.shipping_zones);
+    if (selectedProduct.type === "fisico" && business.shipping_mode === "zones" && zones.length > 0) {
+      await updateSession(session.id, { step: "CHECKOUT_ZONA", capturedData: captured });
+      await emit(
+        sendWhatsAppList(
+          waConfig,
+          input.fromPhone,
+          "Selecciona tu *zona o tipo de entrega* para calcular el domicilio:",
+          "Elegir Zona",
+          "Zonas de entrega",
+          zones.slice(0, 10).map((z, idx) => ({
+            id: `ZONA_${idx}`,
+            title: z.label,
+            description: z.cost === 0 ? "Gratis / Recoger" : formatMoney(z.cost, business.currency),
+          }))
+        )
+      );
+      return { session, replies };
+    }
+    await createOrderAndSendPayment(business, session, selectedProduct, captured, waConfig, emit);
+    return { session, replies };
+  }
+
+  // 6. Captura de datos según paso del embudo
+  const textValue = (input.textBody || "").trim();
+
+  if (session.step === "BUSCAR_CEDULA" && textValue) {
+    const cleanCedula = textValue.replace(/[^a-zA-Z0-9]/g, "");
+    const foundRes = await query<CustomerRow>(
+      "SELECT * FROM customers WHERE business_id = $1 AND cedula = $2 LIMIT 1",
+      [business.id, cleanCedula]
+    );
+    if ((foundRes.rowCount || 0) > 0 && selectedProduct) {
+      await promptSavedCustomer(foundRes.rows[0]);
+      return { session, replies };
+    }
+    await updateSession(session.id, {
+      step: "CHECKOUT_NOMBRE",
+      capturedData: { cedula: cleanCedula },
+    });
+    await emit(
+      sendWhatsAppText(
+        waConfig,
+        input.fromPhone,
+        "No encontré esa cédula registrada todavía. Te registro rápido: escribe tu *nombre completo*:"
+      )
+    );
+    return { session, replies };
+  }
+
+  if (session.step === "CHECKOUT_CEDULA" && textValue) {
+    const ced = textValue.toLowerCase() === "omitir" ? "" : textValue.replace(/[^a-zA-Z0-9]/g, "");
+    await updateSession(session.id, {
+      step: "CHECKOUT_NOMBRE",
+      capturedData: { ...(session.captured_data || {}), cedula: ced },
+    });
+    await emit(
+      sendWhatsAppText(waConfig, input.fromPhone, "Ahora escribe tu *nombre completo*:")
+    );
+    return { session, replies };
+  }
 
   if (session.step === "CHECKOUT_NOMBRE" && textValue) {
     const captured = { ...(session.captured_data || {}), nombre: textValue };
@@ -436,8 +953,88 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
+  if ((session.step === "TURNO_NOMBRE" && textValue) || input.interactiveId === "USAR_MIS_DATOS_TURNO") {
+    const { serviceId, serviceName, servicePrice, date, time } = session.captured_data || {};
+    const finalName = input.interactiveId === "USAR_MIS_DATOS_TURNO"
+      ? session.captured_data?.nombre || "Cliente"
+      : textValue;
+    if (!serviceId || !date || !time || !finalName) {
+      await sendWelcome();
+      return { session, replies };
+    }
+    try {
+      await query(
+        `INSERT INTO appointments (business_id, session_id, service_id, customer_phone, customer_name, appointment_date, appointment_time, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'confirmed')`,
+        [business.id, session.id, serviceId, session.phone, finalName, date, time]
+      );
+      await upsertCustomer(business.id, session.phone, { nombre: finalName });
+      await updateSession(session.id, {
+        step: "TURNO_CONFIRMADO",
+        capturedData: { ...(session.captured_data || {}), nombre: finalName },
+      });
+      await emit(
+        sendWhatsAppButtons(
+          waConfig,
+          input.fromPhone,
+          `✅ *¡Turno confirmado!*\n\n👤 Cliente: ${finalName}\n✂️ Servicio: *${serviceName}*\n💰 Valor: ${formatMoney(servicePrice || 0, business.currency)}\n📅 Fecha: *${date}*\n⏰ Hora: *${time}*\n\n¡Te esperamos en *${business.name}*!`,
+          [{ id: "VOLVER_INICIO", title: "Menú principal" }]
+        )
+      );
+      if (business.alert_phone && !waConfig.dryRun) {
+        await sendWhatsAppText(
+          waConfig,
+          business.alert_phone,
+          `📅 Nuevo turno en *${business.name}*\nCliente: ${finalName} (${session.phone})\nServicio: ${serviceName}\nFecha: ${date} · ${time}`
+        );
+      }
+    } catch {
+      await emit(
+        sendWhatsAppButtons(
+          waConfig,
+          input.fromPhone,
+          "⚠️ Alguien acaba de tomar ese mismo horario hace un segundo. Por favor elige otro horario:",
+          [{ id: "AGENDAR_TURNO", title: "📅 Elegir otro horario" }]
+        )
+      );
+    }
+    return { session, replies };
+  }
+
   if (session.step === "CHECKOUT_DIRECCION" && textValue && selectedProduct) {
     const captured = { ...(session.captured_data || {}), direccion: textValue };
+    const zones = parseShippingZones(business.shipping_zones);
+    if (business.shipping_mode === "zones" && zones.length > 0) {
+      await updateSession(session.id, { step: "CHECKOUT_ZONA", capturedData: captured });
+      await emit(
+        sendWhatsAppList(
+          waConfig,
+          input.fromPhone,
+          "Selecciona tu *zona o tipo de entrega* para calcular el domicilio:",
+          "Elegir Zona",
+          "Zonas de entrega",
+          zones.slice(0, 10).map((z, idx) => ({
+            id: `ZONA_${idx}`,
+            title: z.label,
+            description: z.cost === 0 ? "Gratis / Recoger" : formatMoney(z.cost, business.currency),
+          }))
+        )
+      );
+      return { session, replies };
+    }
+    await createOrderAndSendPayment(business, session, selectedProduct, captured, waConfig, emit);
+    return { session, replies };
+  }
+
+  if (session.step === "CHECKOUT_ZONA" && input.interactiveId?.startsWith("ZONA_") && selectedProduct) {
+    const idx = Number(input.interactiveId.replace("ZONA_", ""));
+    const zones = parseShippingZones(business.shipping_zones);
+    const chosen = zones[idx];
+    const captured = {
+      ...(session.captured_data || {}),
+      zona: chosen?.label || "Zona",
+      shipping_override: String(chosen?.cost ?? 0),
+    };
     await createOrderAndSendPayment(business, session, selectedProduct, captured, waConfig, emit);
     return { session, replies };
   }
@@ -466,7 +1063,17 @@ async function createOrderAndSendPayment(
   emit: (p: Promise<OutboundUiMessage & { waMessageId?: string }>) => Promise<void>
 ) {
   const subtotal = Number(product.price);
-  const shipping = product.type === "fisico" ? Number(business.shipping_cost || 0) : 0;
+  const mode = business.shipping_mode || "on_delivery";
+  let shipping = 0;
+  if (product.type === "fisico") {
+    if (mode === "zones" && captured.shipping_override !== undefined) {
+      shipping = Number(captured.shipping_override || 0);
+    } else if (mode === "fixed") {
+      shipping = Number(business.shipping_cost || 0);
+    } else {
+      shipping = 0;
+    }
+  }
   const total = subtotal + shipping;
 
   const orderRes = await query<{ id: string }>(
@@ -487,12 +1094,27 @@ async function createOrderAndSendPayment(
   );
   const orderId = orderRes.rows[0].id.slice(0, 8).toUpperCase();
 
+  await upsertCustomer(business.id, session.phone, {
+    cedula: captured.cedula,
+    nombre: captured.nombre,
+    correo: captured.correo,
+    ciudad: captured.ciudad,
+    direccion: captured.direccion,
+  });
+
   await updateSession(session.id, { step: "ESPERANDO_PAGO", capturedData: captured });
+
+  const shippingLine =
+    mode === "on_delivery"
+      ? `🛵 Domicilio (${captured.ciudad}): *Según recorrido* (se coordina al despachar)`
+      : mode === "zones"
+      ? `🛵 Domicilio (${captured.zona || captured.ciudad}): ${shipping === 0 ? "Gratis" : formatMoney(shipping, business.currency)}`
+      : `🛵 Envío (${captured.ciudad}): ${formatMoney(shipping, business.currency)}`;
 
   const summary =
     product.type === "digital"
       ? `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nTotal a pagar: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}`
-      : `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nEnvío (${captured.ciudad}): ${formatMoney(shipping, business.currency)}\nTotal a pagar: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}`;
+      : `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\n${shippingLine}\nTotal productos${shipping > 0 ? " + domicilio" : ""}: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}`;
 
   await emit(
     sendWhatsAppButtons(waConfig, session.phone, summary, [

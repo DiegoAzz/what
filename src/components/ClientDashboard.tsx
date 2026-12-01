@@ -19,6 +19,7 @@ import {
   CheckCircle2,
   Upload,
   FileText,
+  Calendar,
 } from "lucide-react";
 
 interface BusinessData {
@@ -32,9 +33,38 @@ interface BusinessData {
   faq_text: string;
   human_handoff_text: string;
   currency: string;
+  shipping_mode: "fixed" | "on_delivery" | "zones";
   shipping_cost: number;
+  shipping_zones: string;
   payment_instructions: string;
+  work_start_hour: number;
+  work_end_hour: number;
+  slot_interval_minutes: number;
+  work_days: string;
   verify_token: string;
+}
+
+interface ServiceItem {
+  id: string;
+  name: string;
+  price: string;
+  duration_minutes: number;
+  short_desc: string;
+  long_desc: string;
+  image_url: string | null;
+  active: boolean;
+}
+
+interface AppointmentItem {
+  id: string;
+  service_name: string;
+  service_price: string;
+  duration_minutes: number;
+  customer_phone: string;
+  customer_name: string;
+  appointment_date: string;
+  appointment_time: string;
+  status: "confirmed" | "completed" | "cancelled";
 }
 
 interface Product {
@@ -96,15 +126,26 @@ export default function ClientDashboard({
   isSuperAdmin: boolean;
 }) {
   const router = useRouter();
-  const [tab, setTab] = useState<"products" | "funnel" | "inbox" | "orders" | "sim">("products");
+  const [tab, setTab] = useState<"products" | "services" | "funnel" | "inbox" | "orders" | "sim">("products");
   const [biz, setBiz] = useState<BusinessData | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const [services, setServices] = useState<ServiceItem[]>([]);
+  const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [toast, setToast] = useState("");
   const [humanReply, setHumanReply] = useState("");
+
+  // Add service form
+  const [showAddSrv, setShowAddSrv] = useState(false);
+  const [sName, setSName] = useState("");
+  const [sPrice, setSPrice] = useState("20000");
+  const [sDuration, setSDuration] = useState("30");
+  const [sShort, setSShort] = useState("");
+  const [sLong, setSLong] = useState("");
+  const [sImageUrl, setSImageUrl] = useState("");
 
   // Add product form
   const [showAddProd, setShowAddProd] = useState(false);
@@ -171,17 +212,37 @@ export default function ClientDashboard({
     }
   }, [qSuffix]);
 
+  const loadServices = useCallback(async () => {
+    const res = await fetch(`/api/client/services${qSuffix}`);
+    if (res.ok) {
+      const data = await res.json();
+      setServices(data.services || []);
+    }
+  }, [qSuffix]);
+
+  const loadAppointments = useCallback(async () => {
+    const res = await fetch(`/api/client/appointments${qSuffix}`);
+    if (res.ok) {
+      const data = await res.json();
+      setAppointments(data.appointments || []);
+    }
+  }, [qSuffix]);
+
   useEffect(() => {
     let cancelled = false;
     Promise.all([
       fetch(`/api/client/business${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
       fetch(`/api/client/products${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
       fetch(`/api/client/orders${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
-    ]).then(([bData, pData, oData]) => {
+      fetch(`/api/client/services${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
+      fetch(`/api/client/appointments${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
+    ]).then(([bData, pData, oData, sData, aData]) => {
       if (cancelled) return;
       if (bData) setBiz(bData.business);
       if (pData) setProducts(pData.products || []);
       if (oData) setOrders(oData.orders || []);
+      if (sData) setServices(sData.services || []);
+      if (aData) setAppointments(aData.appointments || []);
     });
     return () => {
       cancelled = true;
@@ -312,13 +373,88 @@ export default function ClientDashboard({
         welcome_message: biz.welcome_message,
         faq_text: biz.faq_text,
         human_handoff_text: biz.human_handoff_text,
+        shipping_mode: biz.shipping_mode,
         shipping_cost: biz.shipping_cost,
+        shipping_zones: biz.shipping_zones,
         currency: biz.currency,
         alert_phone: biz.alert_phone,
         payment_instructions: biz.payment_instructions,
+        work_start_hour: biz.work_start_hour,
+        work_end_hour: biz.work_end_hour,
+        slot_interval_minutes: biz.slot_interval_minutes,
+        work_days: biz.work_days,
       }),
     });
-    notify("Embudo actualizado");
+    notify("Configuración guardada");
+  }
+
+  async function addService(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch("/api/client/services", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        businessId,
+        name: sName,
+        price: Number(sPrice),
+        duration_minutes: Number(sDuration),
+        short_desc: sShort,
+        long_desc: sLong,
+        image_url: sImageUrl || null,
+      }),
+    });
+    if (!res.ok) {
+      const d = await res.json();
+      notify(d.error || "Error creando servicio");
+      return;
+    }
+    setShowAddSrv(false);
+    setSName("");
+    setSShort("");
+    setSLong("");
+    setSImageUrl("");
+    notify("Servicio de turno creado");
+    loadServices();
+  }
+
+  async function loadBarberDemo() {
+    const res = await fetch("/api/client/services", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ businessId, preset: "barber" }),
+    });
+    if (res.ok) {
+      notify("Servicios demo de barbería/turnos cargados");
+      loadServices();
+    }
+  }
+
+  async function toggleService(s: ServiceItem) {
+    await fetch("/api/client/services", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ businessId, id: s.id, active: !s.active }),
+    });
+    loadServices();
+  }
+
+  async function deleteService(id: string) {
+    const sep = qSuffix ? "&" : "?";
+    await fetch(`/api/client/services${qSuffix}${sep}id=${id}`, { method: "DELETE" });
+    notify("Servicio eliminado");
+    loadServices();
+  }
+
+  async function updateAppointmentStatus(appointmentId: string, status: "completed" | "cancelled") {
+    const res = await fetch("/api/client/appointments", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ businessId, appointmentId, status }),
+    });
+    if (res.ok) {
+      notify(status === "cancelled" ? "Turno cancelado (horario liberado)" : "Turno completado");
+      loadAppointments();
+    }
   }
 
   async function toggleBotPause(session: ChatSession) {
@@ -401,7 +537,8 @@ export default function ClientDashboard({
         list: r.list,
       })),
     ]);
-    loadOrders();
+        loadOrders();
+    loadAppointments();
   }
 
   async function simulateSimPayment() {
@@ -496,6 +633,7 @@ export default function ClientDashboard({
         <nav className="flex flex-wrap gap-2">
           {[
             { id: "products", label: `Productos (${products.length})`, icon: Package },
+            { id: "services", label: `Turnos (${services.length} · ${appointments.length})`, icon: Calendar },
             { id: "funnel", label: "Embudo y Config", icon: Sliders },
             { id: "inbox", label: "Inbox en Vivo", icon: MessageSquare },
             { id: "orders", label: `Pedidos (${orders.length})`, icon: ShoppingCart },
@@ -789,6 +927,320 @@ export default function ClientDashboard({
           </div>
         )}
 
+        {/* TAB 1.5: SERVICES & APPOINTMENTS */}
+        {tab === "services" && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap justify-between items-center gap-2">
+              <div>
+                <h2 className="text-sm font-semibold">Servicios con Reserva de Turnos por WhatsApp</h2>
+                <p className="text-xs text-slate-400">
+                  Cuando agregues al menos 1 servicio activo, el chatbot habilitará automáticamente la opción &ldquo;📅 Agendar Turno&rdquo;.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={loadBarberDemo}
+                  className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-200 font-medium text-xs cursor-pointer"
+                >
+                  ✂️ Cargar Demo Barbería
+                </button>
+                <button
+                  onClick={() => setShowAddSrv((v) => !v)}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  Nuevo Servicio
+                </button>
+              </div>
+            </div>
+
+            {showAddSrv && (
+              <form
+                onSubmit={addService}
+                className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 space-y-3 text-xs"
+              >
+                <div className="grid md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-slate-400 mb-1">Nombre del servicio *</label>
+                    <input
+                      required
+                      value={sName}
+                      onChange={(e) => setSName(e.target.value)}
+                      placeholder="Ej. Corte de Cabello"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Precio ({biz.currency}) *</label>
+                    <input
+                      type="number"
+                      step={getCurrencyMeta(biz.currency).step}
+                      required
+                      value={sPrice}
+                      onChange={(e) => setSPrice(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 mb-1">Duración (minutos) *</label>
+                    <input
+                      type="number"
+                      min={10}
+                      step={5}
+                      required
+                      value={sDuration}
+                      onChange={(e) => setSDuration(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Descripción corta (máx 72 chars) *</label>
+                  <input
+                    required
+                    maxLength={72}
+                    value={sShort}
+                    onChange={(e) => setSShort(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Detalle del servicio *</label>
+                  <textarea
+                    required
+                    rows={2}
+                    value={sLong}
+                    onChange={(e) => setSLong(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={sImageUrl}
+                    onChange={(e) => setSImageUrl(e.target.value)}
+                    placeholder="Foto opcional URL o sube imagen →"
+                    className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                  <label className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 cursor-pointer flex items-center gap-1.5">
+                    <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>{uploadingFile ? "Subiendo..." : "Subir foto"}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        const url = await uploadMediaFile(f);
+                        if (url) setSImageUrl(url);
+                      }}
+                    />
+                  </label>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddSrv(false)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-700 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                  >
+                    Guardar Servicio
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="grid md:grid-cols-2 gap-3">
+              {services.map((s) => (
+                <div
+                  key={s.id}
+                  className={`bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2 text-xs ${
+                    s.active ? "" : "opacity-55"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      {s.image_url && (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={s.image_url}
+                          alt={s.name}
+                          className="w-14 h-14 rounded-lg object-cover border border-slate-700 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <span className="px-2 py-0.5 rounded font-medium mr-2 bg-purple-500/15 text-purple-300">
+                          {s.duration_minutes} min
+                        </span>
+                        <span className="font-semibold text-sm text-white">{s.name}</span>
+                        <p className="text-slate-400 mt-1">{s.short_desc}</p>
+                      </div>
+                    </div>
+                    <span className="font-bold text-emerald-400 shrink-0">
+                      {formatMoney(s.price, biz.currency)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
+                    <button
+                      onClick={() => toggleService(s)}
+                      className="text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      {s.active ? "Desactivar" : "Activar"}
+                    </button>
+                    <button
+                      onClick={() => deleteService(s.id)}
+                      className="text-red-400 hover:text-red-300 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Schedule Config */}
+            <form
+              onSubmit={saveFunnel}
+              className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3 text-xs"
+            >
+              <div className="font-semibold text-sm">Horario de atención para turnos (Hora Colombia)</div>
+              <div className="grid md:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-slate-400 mb-1">Hora apertura (0-23)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={22}
+                    value={biz.work_start_hour}
+                    onChange={(e) => setBiz({ ...biz, work_start_hour: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Hora cierre (1-23)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={23}
+                    value={biz.work_end_hour}
+                    onChange={(e) => setBiz({ ...biz, work_end_hour: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Intervalo entre turnos</label>
+                  <select
+                    value={biz.slot_interval_minutes}
+                    onChange={(e) => setBiz({ ...biz, slot_interval_minutes: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  >
+                    <option value={30}>Cada 30 minutos</option>
+                    <option value={45}>Cada 45 minutos</option>
+                    <option value={60}>Cada 60 minutos</option>
+                    <option value={90}>Cada 90 minutos</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">Días laborales (0=Dom..6=Sáb)</label>
+                  <input
+                    value={biz.work_days}
+                    onChange={(e) => setBiz({ ...biz, work_days: e.target.value })}
+                    placeholder="1,2,3,4,5,6"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+              >
+                Guardar horario de turnos
+              </button>
+            </form>
+
+            {/* Appointments Agenda */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+              <div className="p-4 border-b border-slate-800 text-sm font-semibold">
+                Agenda de Turnos Reservados ({appointments.length})
+              </div>
+              {appointments.length === 0 ? (
+                <div className="p-5 text-xs text-slate-400">
+                  Aún no hay turnos agendados. Pruébalo en <strong>Probar mi Bot</strong>.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="p-3">Fecha y Hora</th>
+                        <th className="p-3">Servicio</th>
+                        <th className="p-3">Cliente</th>
+                        <th className="p-3">Estado</th>
+                        <th className="p-3 text-right">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {appointments.map((a) => (
+                        <tr key={a.id}>
+                          <td className="p-3 font-semibold text-white">
+                            {String(a.appointment_date).slice(0, 10)} · {a.appointment_time}
+                          </td>
+                          <td className="p-3">
+                            <div>{a.service_name}</div>
+                            <div className="text-slate-400">
+                              {formatMoney(a.service_price, biz.currency)} · {a.duration_minutes} min
+                            </div>
+                          </td>
+                          <td className="p-3">
+                            <div>{a.customer_name}</div>
+                            <div className="text-slate-400">+{a.customer_phone}</div>
+                          </td>
+                          <td className="p-3">
+                            <span
+                              className={`px-2 py-0.5 rounded-full ${
+                                a.status === "confirmed"
+                                  ? "bg-emerald-500/15 text-emerald-400"
+                                  : a.status === "completed"
+                                  ? "bg-sky-500/15 text-sky-300"
+                                  : "bg-red-500/15 text-red-400"
+                              }`}
+                            >
+                              {a.status}
+                            </span>
+                          </td>
+                          <td className="p-3 text-right space-x-2">
+                            {a.status === "confirmed" && (
+                              <>
+                                <button
+                                  onClick={() => updateAppointmentStatus(a.id, "completed")}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                                >
+                                  Completado
+                                </button>
+                                <button
+                                  onClick={() => updateAppointmentStatus(a.id, "cancelled")}
+                                  className="px-2.5 py-1.5 rounded-lg border border-red-500/40 text-red-300 hover:bg-red-500/10 cursor-pointer"
+                                >
+                                  Cancelar
+                                </button>
+                              </>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* TAB 2: FUNNEL CONFIG */}
         {tab === "funnel" && (
           <form
@@ -819,15 +1271,45 @@ export default function ClientDashboard({
                 </select>
               </div>
               <div>
-                <label className="block text-slate-400 mb-1">Costo de envío productos físicos ({biz.currency})</label>
-                <input
-                  type="number"
-                  step={getCurrencyMeta(biz.currency).step}
-                  value={biz.shipping_cost}
-                  onChange={(e) => setBiz({ ...biz, shipping_cost: Number(e.target.value) })}
+                <label className="block text-slate-400 mb-1">Modo de cobro del domicilio (productos físicos)</label>
+                <select
+                  value={biz.shipping_mode}
+                  onChange={(e) =>
+                    setBiz({ ...biz, shipping_mode: e.target.value as BusinessData["shipping_mode"] })
+                  }
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                />
+                >
+                  <option value="on_delivery">Según recorrido / barrio (se coordina al despachar)</option>
+                  <option value="zones">Por zonas / barrios con precio configurado</option>
+                  <option value="fixed">Tarifa fija única</option>
+                </select>
               </div>
+              {biz.shipping_mode === "fixed" && (
+                <div>
+                  <label className="block text-slate-400 mb-1">Tarifa fija de domicilio ({biz.currency})</label>
+                  <input
+                    type="number"
+                    step={getCurrencyMeta(biz.currency).step}
+                    value={biz.shipping_cost}
+                    onChange={(e) => setBiz({ ...biz, shipping_cost: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
+                  />
+                </div>
+              )}
+              {biz.shipping_mode === "zones" && (
+                <div className="md:col-span-2">
+                  <label className="block text-slate-400 mb-1">
+                    Zonas de domicilio (una por línea: <code>Nombre Zona=Precio</code>)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={biz.shipping_zones}
+                    onChange={(e) => setBiz({ ...biz, shipping_zones: e.target.value })}
+                    placeholder={"Recoger en local=0\nZona cercana=4000\nZona norte=7000"}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 font-mono"
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-slate-400 mb-1">WhatsApp del dueño para alertas de pedidos</label>
                 <input
@@ -1175,21 +1657,29 @@ export default function ClientDashboard({
               </div>
 
               {({
+                CHECKOUT_CEDULA: "1098765432",
+                BUSCAR_CEDULA: "1098765432",
                 CHECKOUT_NOMBRE: "Carlos Demo",
                 CHECKOUT_CORREO: "carlos@demo.com",
                 CHECKOUT_CIUDAD: "Bogotá",
                 CHECKOUT_DIRECCION: "Calle 45 #12-30",
+                TURNO_NOMBRE: "Carlos Demo",
               } as Record<string, string>)[simStep] && (
                 <div className="px-3 py-1.5 bg-slate-950 border-t border-slate-800 flex items-center justify-between text-xs">
-                  <span className="text-slate-400">Dato solicitado: {simStep.replace("CHECKOUT_", "")}</span>
+                  <span className="text-slate-400">
+                    Dato solicitado: {simStep.replace("CHECKOUT_", "").replace("TURNO_", "").replace("BUSCAR_", "")}
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
                       const sample = ({
+                        CHECKOUT_CEDULA: "1098765432",
+                        BUSCAR_CEDULA: "1098765432",
                         CHECKOUT_NOMBRE: "Carlos Demo",
                         CHECKOUT_CORREO: "carlos@demo.com",
                         CHECKOUT_CIUDAD: "Bogotá",
                         CHECKOUT_DIRECCION: "Calle 45 #12-30",
+                        TURNO_NOMBRE: "Carlos Demo",
                       } as Record<string, string>)[simStep];
                       if (sample) sendSim({ textBody: sample });
                     }}
