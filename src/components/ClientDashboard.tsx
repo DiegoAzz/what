@@ -228,6 +228,18 @@ export default function ClientDashboard({
     loadProducts();
   }
 
+  async function loadFastFoodDemo() {
+    const res = await fetch("/api/client/products", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ businessId, preset: "fastfood" }),
+    });
+    if (res.ok) {
+      notify("Se agregaron 5 productos demo de comidas rápidas");
+      loadProducts();
+    }
+  }
+
   async function toggleProduct(p: Product) {
     await fetch("/api/client/products", {
       method: "PATCH",
@@ -421,15 +433,23 @@ export default function ClientDashboard({
         {/* TAB 1: PRODUCTS */}
         {tab === "products" && (
           <div className="space-y-4">
-            <div className="flex justify-between items-center">
+            <div className="flex flex-wrap justify-between items-center gap-2">
               <h2 className="text-sm font-semibold">Catálogo Digital y Físico</h2>
-              <button
-                onClick={() => setShowAddProd((v) => !v)}
-                className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                Agregar Producto
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={loadFastFoodDemo}
+                  className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-200 font-medium text-xs cursor-pointer"
+                >
+                  🍔 Cargar Demo Comidas Rápidas
+                </button>
+                <button
+                  onClick={() => setShowAddProd((v) => !v)}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  Agregar Producto
+                </button>
+              </div>
             </div>
 
             {showAddProd && (

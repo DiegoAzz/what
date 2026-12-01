@@ -201,13 +201,37 @@ export async function processInboundMessage(
       capturedData: {},
       botPaused: false,
     });
-    await emit(
-      sendWhatsAppButtons(waConfig, input.fromPhone, business.welcome_message, [
+
+    const typeCounts = await query<{ type: "digital" | "fisico" }>(
+      `SELECT DISTINCT type FROM products
+       WHERE business_id = $1 AND active = TRUE AND (type = 'digital' OR stock > 0)`,
+      [business.id]
+    );
+    const hasDigital = typeCounts.rows.some((r) => r.type === "digital");
+    const hasFisico = typeCounts.rows.some((r) => r.type === "fisico");
+
+    let initialButtons: Array<{ id: string; title: string }>;
+    if (hasFisico && !hasDigital) {
+      initialButtons = [
+        { id: "CAT_FISICO", title: "🍔 Ver Menú" },
+        { id: "VER_FAQ_INICIO", title: "❓ Dudas y envíos" },
+        { id: "MODO_ASESOR", title: "💬 Hablar con asesor" },
+      ];
+    } else if (hasDigital && !hasFisico) {
+      initialButtons = [
+        { id: "CAT_DIGITAL", title: "💻 Ver Catálogo" },
+        { id: "VER_FAQ_INICIO", title: "❓ Dudas frecuentes" },
+        { id: "MODO_ASESOR", title: "💬 Hablar con asesor" },
+      ];
+    } else {
+      initialButtons = [
         { id: "CAT_DIGITAL", title: "Digitales" },
         { id: "CAT_FISICO", title: "Físicos" },
         { id: "MODO_ASESOR", title: "Hablar con asesor" },
-      ])
-    );
+      ];
+    }
+
+    await emit(sendWhatsAppButtons(waConfig, input.fromPhone, business.welcome_message, initialButtons));
   };
 
   // 1. Comandos globales o botones de navegación
@@ -297,6 +321,16 @@ export async function processInboundMessage(
   }
 
   // 4. Preguntas frecuentes
+  if (input.interactiveId === "VER_FAQ_INICIO") {
+    await emit(
+      sendWhatsAppButtons(waConfig, input.fromPhone, business.faq_text, [
+        { id: "VOLVER_INICIO", title: "Menú principal" },
+        { id: "MODO_ASESOR", title: "Hablar con asesor" },
+      ])
+    );
+    return { session, replies };
+  }
+
   if (input.interactiveId === "VER_FAQ") {
     await emit(
       sendWhatsAppButtons(waConfig, input.fromPhone, business.faq_text, [

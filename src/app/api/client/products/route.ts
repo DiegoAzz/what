@@ -19,6 +19,60 @@ export async function POST(request: Request) {
   const ctx = await requireClientBusiness(body.businessId);
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
+  if (body.preset === "fastfood") {
+    const fastFoodDemo = [
+      {
+        name: "Perro Especial Julio",
+        type: "fisico",
+        price: 16.0,
+        stock: 50,
+        short_desc: "Salchicha americana, tocineta, queso fundido, ripio y salsas",
+        long_desc: "🌭 Nuestro perro caliente estrella.\nIncluye: salchicha americana a la plancha, doble queso mozzarella, tocineta crocante, cebolla caramelizada, papas ripio y salsas de la casa.",
+      },
+      {
+        name: "Perro Sencillo Clásico",
+        type: "fisico",
+        price: 10.0,
+        stock: 60,
+        short_desc: "Pan artesanal, salchicha, queso rallado, ripio y salsas",
+        long_desc: "🌭 El clásico de siempre para calmar el antojo.\nPan suave caliente, salchicha tradicional, queso costeño/mozzarella, papita ripio y salsas al gusto.",
+      },
+      {
+        name: "Hamburguesa Doble Carne",
+        type: "fisico",
+        price: 22.0,
+        stock: 35,
+        short_desc: "2 carnes 150g, doble cheddar, tocineta, vegetales y papas",
+        long_desc: "🍔 Doble carne artesanal a la parrilla con queso cheddar derretido, tocineta ahumada, lechuga, tomate, salsa especial y porción de papas francesas.",
+      },
+      {
+        name: "Salchipapa Mixta Grande",
+        type: "fisico",
+        price: 24.0,
+        stock: 40,
+        short_desc: "Papas crujientes, salchicha, pollo desmechado, carne y queso",
+        long_desc: "🍟 Para compartir o comer bien.\nBase grande de papas a la francesa, salchicha picada, pollo desmechado, trozos de carne, maíz tierno y gratinado de queso.",
+      },
+      {
+        name: "Combo Perro + Papas + Gaseosa",
+        type: "fisico",
+        price: 19.5,
+        stock: 45,
+        short_desc: "Perro Especial + porción de papas + bebida 400ml fría",
+        long_desc: "🥤 ¡El combo más pedido!\nLleva 1 Perro Especial Julio + papas a la francesa medianas + gaseosa 400ml bien fría.",
+      },
+    ];
+
+    for (const item of fastFoodDemo) {
+      await query(
+        `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, delivery_url)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NULL)`,
+        [ctx.business.id, item.name, item.type, item.price, item.stock, item.short_desc.slice(0, 72), item.long_desc]
+      );
+    }
+    return NextResponse.json({ ok: true, count: fastFoodDemo.length }, { status: 201 });
+  }
+
   const name = String(body.name || "").trim();
   const type = body.type === "fisico" ? "fisico" : "digital";
   const price = Number(body.price || 0);
