@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
+import { buildModuleDefaults } from "@/lib/templates";
 import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
 import {
@@ -2395,14 +2396,21 @@ export default function ClientDashboard({
                   <button
                     type="button"
                     onClick={() => {
-                      const template = biz.enable_appointments && !biz.enable_physical && !biz.enable_digital
-                        ? `👋 ¡Hola! Gracias por comunicarte con *${biz.name}*\nSomos especialistas en atención ágil y profesional:\n\n✅ Cortes y estilos a tu medida\n✅ Turnos por WhatsApp sin hacer fila\n✅ Atención puntual y confiable\n\n📩 Elige una opción abajo para continuar:`
-                        : `👋 ¡Hola! Gracias por comunicarte con *${biz.name}*\nContamos con atención rápida y pedidos en línea:\n\n✅ Productos frescos y garantizados\n✅ Envío a domicilio / cálculo por mapa\n✅ Seguimiento en tiempo real\n\n📩 Elige una opción abajo para empezar:`;
-                      setBiz({ ...biz, welcome_message: template });
+                      const defaults = buildModuleDefaults(biz.name, {
+                        enablePhysical: biz.enable_physical,
+                        enableDigital: biz.enable_digital,
+                        enableAppointments: biz.enable_appointments,
+                      });
+                      setBiz({
+                        ...biz,
+                        welcome_message: defaults.welcomeMessage,
+                        faq_text: defaults.faqText,
+                      });
+                      notify("Plantilla de bienvenida y preguntas adaptada al módulo actual (recuerda Guardar)");
                     }}
                     className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-medium cursor-pointer"
                   >
-                    ✨ Plantilla con chulitos ✅
+                    ✨ Plantilla según módulo ✅
                   </button>
                 </div>
               </div>

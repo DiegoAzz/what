@@ -58,6 +58,7 @@ export default function AdminDashboard({
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [editingBiz, setEditingBiz] = useState<BusinessItem | null>(null);
+  const [adaptTemplates, setAdaptTemplates] = useState(true);
   const [toast, setToast] = useState("");
 
   // Create form
@@ -209,6 +210,7 @@ export default function AdminDashboard({
         enableDigital: editingBiz.enable_digital,
         enablePhysical: editingBiz.enable_physical,
         enableAppointments: editingBiz.enable_appointments,
+        resetTemplates: adaptTemplates,
       }),
     });
     if (!res.ok) {
@@ -720,6 +722,17 @@ export default function AdminDashboard({
                     <span>📅 Servicios y Turnos</span>
                   </label>
                 </div>
+                <label className="flex items-center gap-2 pt-2 border-t border-slate-800/80 text-[11px] text-emerald-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={adaptTemplates}
+                    onChange={(e) => setAdaptTemplates(e.target.checked)}
+                    className="accent-emerald-500 w-3.5 h-3.5"
+                  />
+                  <span>
+                    ✨ Actualizar Bienvenida y Preguntas Frecuentes al cambiar de módulo (si se mantiene igual no toca tus textos)
+                  </span>
+                </label>
               </div>
 
             <div className="flex flex-wrap items-center gap-4 p-3 rounded-xl bg-slate-950 border border-slate-800">

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { query } from "@/lib/db";
 import { isValidCurrency } from "@/lib/currency";
+import { buildModuleDefaults } from "@/lib/templates";
 import { requireSuperAdmin } from "@/lib/tenant";
 
 function toSlug(name: string): string {
@@ -93,14 +94,19 @@ export async function POST(request: Request) {
     const ownerId = userRes.rows[0].id;
     const slug = toSlug(businessName);
     const expiresAt = new Date(Date.now() + expiresDays * 24 * 60 * 60 * 1000).toISOString();
+    const defaults = buildModuleDefaults(businessName, {
+      enablePhysical,
+      enableDigital,
+      enableAppointments,
+    });
 
     const bizRes = await query<{ id: string }>(
       `INSERT INTO businesses (
         owner_id, name, slug, phone_number_id, waba_id, access_token,
         messaging_provider, twilio_account_sid, twilio_auth_token, twilio_whatsapp_from,
-        plan_name, subscription_status, expires_at, welcome_message, currency, shipping_cost,
+        plan_name, subscription_status, expires_at, welcome_message, faq_text, currency, shipping_cost,
         enable_digital, enable_physical, enable_appointments
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
       RETURNING id`,
       [
         ownerId,
@@ -116,7 +122,8 @@ export async function POST(request: Request) {
         planName,
         subscriptionStatus,
         expiresAt,
-        `¡Hola! 👋 Bienvenido a *${businessName}*. ¿En qué te podemos ayudar hoy?`,
+        defaults.welcomeMessage,
+        defaults.faqText,
         currency,
         defaultShipping,
         enableDigital,
@@ -192,6 +199,39 @@ export async function PATCH(request: Request) {
         ? body.messagingProvider
         : null;
 
+    const prevRes = await query<{
+      name: string;
+      enable_digital: boolean;
+      enable_physical: boolean;
+      enable_appointments: boolean;
+    }>(
+      "SELECT name, enable_digital, enable_physical, enable_appointments FROM businesses WHERE id = $1",
+      [id]
+    );
+    const prev = prevRes.rows[0];
+    const nextDigital =
+      body.enableDigital !== undefined ? Boolean(body.enableDigital) : prev?.enable_digital;
+    const nextPhysical =
+      body.enablePhysical !== undefined ? Boolean(body.enablePhysical) : prev?.enable_physical;
+    const nextAppointments =
+      body.enableAppointments !== undefined
+        ? Boolean(body.enableAppointments)
+        : prev?.enable_appointments;
+    const modulesChanged =
+      prev &&
+      (nextDigital !== prev.enable_digital ||
+        nextPhysical !== prev.enable_physical ||
+        nextAppointments !== prev.enable_appointments);
+    const shouldUpdateTemplates = Boolean(modulesChanged && body.resetTemplates !== false);
+    const nextDefaults =
+      shouldUpdateTemplates && prev
+        ? buildModuleDefaults(prev.name, {
+            enablePhysical: nextPhysical,
+            enableDigital: nextDigital,
+            enableAppointments: nextAppointments,
+          })
+        : null;
+
     await query(
       `UPDATE businesses
        SET subscription_status = COALESCE($2, subscription_status),
@@ -206,7 +246,9 @@ export async function PATCH(request: Request) {
            messaging_provider = COALESCE($11, messaging_provider),
            twilio_account_sid = COALESCE($12, twilio_account_sid),
            twilio_auth_token = COALESCE($13, twilio_auth_token),
-           twilio_whatsapp_from = COALESCE($14, twilio_whatsapp_from)
+           twilio_whatsapp_from = COALESCE($14, twilio_whatsapp_from),
+           welcome_message = COALESCE($15, welcome_message),
+           faq_text = COALESCE($16, faq_text)
        WHERE id = $1`,
       [
         id,
@@ -225,6 +267,8 @@ export async function PATCH(request: Request) {
         body.twilioWhatsappFrom !== undefined
           ? (String(body.twilioWhatsappFrom).trim() || null)
           : null,
+        nextDefaults ? nextDefaults.welcomeMessage : null,
+        nextDefaults ? nextDefaults.faqText : null,
       ]
     );
 
