@@ -95,6 +95,13 @@ interface CustomerRow {
   lng: number | null;
 }
 
+function resolveCustomerPhoneKey(fallbackPhone: string, contactPhone?: string): string {
+  const digits = (contactPhone || "").replace(/[^0-9]/g, "");
+  if (!digits) return fallbackPhone;
+  if (digits.length === 10 && digits.startsWith("3")) return `57${digits}`;
+  return digits;
+}
+
 async function upsertCustomer(
   businessId: string,
   phone: string,
@@ -309,8 +316,11 @@ export async function processInboundMessage(
 
   const FREE_TEXT_STEPS = new Set([
     "BUSCAR_CEDULA",
+    "BUSCAR_CELULAR",
     "CHECKOUT_CEDULA",
     "CHECKOUT_CEDULA_CONFIRMAR",
+    "CHECKOUT_CELULAR",
+    "CHECKOUT_CELULAR_CONFIRMAR",
     "REGISTRAR_CEDULA_ACTUAL",
     "REGISTRAR_CEDULA_CONFIRMAR",
     "CHECKOUT_NOMBRE",
@@ -1157,6 +1167,7 @@ export async function processInboundMessage(
       return;
     }
     const merged: Record<string, string> = {
+      contactPhone: cust.phone || "",
       cedula: cust.cedula || "",
       nombre: cust.nombre || "",
       correo: cust.correo || "",
@@ -1236,24 +1247,99 @@ export async function processInboundMessage(
   }
 
   if (input.interactiveId === "CLIENTE_NUEVO" || input.interactiveId === "RECARGAR_DATOS") {
+    await updateSession(session.id, { step: "CHECKOUT_METODO_REGISTRO", capturedData: {} });
+    await emit(
+      sendWhatsAppButtons(
+        waConfig,
+        input.fromPhone,
+        "¿Cómo prefieres registrarte?\n\n1️⃣ Con tu *número de cédula*\n2️⃣ Solo con tu *número de celular*",
+        [
+          { id: "REGISTRAR_POR_CEDULA", title: "🪪 Con mi Cédula" },
+          { id: "REGISTRAR_POR_CELULAR", title: "📱 Con mi Celular" },
+        ]
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "REGISTRAR_POR_CEDULA") {
     await updateSession(session.id, { step: "CHECKOUT_CEDULA", capturedData: {} });
     await emit(
       sendWhatsAppText(
         waConfig,
         input.fromPhone,
-        "¡Perfecto! 🙌 Escribe tu número de *cédula* (o escribe *omitir* para registrarte solo con tu WhatsApp):"
+        "🪪 *Registro con Cédula*\nEscribe tu número de *cédula* (solo números, sin letras ni puntos):"
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "REGISTRAR_POR_CELULAR") {
+    await updateSession(session.id, {
+      step: "CHECKOUT_CELULAR",
+      capturedData: { cedula: "" },
+    });
+    await emit(
+      sendWhatsAppButtons(
+        waConfig,
+        input.fromPhone,
+        "📱 *Registro con Celular*\nEscribe tu *número de celular* (ej. `3001234567`, solo números) o usa tu WhatsApp actual:",
+        [{ id: "USAR_WHATSAPP_ACTUAL", title: "📱 Usar este WhatsApp" }]
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "USAR_WHATSAPP_ACTUAL") {
+    await updateSession(session.id, {
+      step: "CHECKOUT_NOMBRE",
+      capturedData: { ...(session.captured_data || {}), contactPhone: input.fromPhone, cedula: "" },
+    });
+    await emit(
+      sendWhatsAppText(
+        waConfig,
+        input.fromPhone,
+        `✅ Celular confirmado: *+${input.fromPhone}*.\nAhora escribe tu *nombre completo*:`
       )
     );
     return { session, replies };
   }
 
   if (input.interactiveId === "CLIENTE_RECURRENTE") {
+    await updateSession(session.id, { step: "CHECKOUT_METODO_BUSCAR", capturedData: {} });
+    await emit(
+      sendWhatsAppButtons(
+        waConfig,
+        input.fromPhone,
+        "¿Con qué dato quieres buscar tu registro anterior?\n\n1️⃣ Con tu *Cédula*\n2️⃣ Con tu *Celular*",
+        [
+          { id: "BUSCAR_POR_CEDULA", title: "🪪 Buscar por Cédula" },
+          { id: "BUSCAR_POR_CELULAR", title: "📱 Buscar por Celular" },
+        ]
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "BUSCAR_POR_CEDULA") {
     await updateSession(session.id, { step: "BUSCAR_CEDULA", capturedData: {} });
     await emit(
       sendWhatsAppText(
         waConfig,
         input.fromPhone,
-        "Escribe tu número de *cédula* o *teléfono* para buscar tus datos:"
+        "🪪 Escribe tu número de *cédula* (solo números) para buscar tus datos:"
+      )
+    );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "BUSCAR_POR_CELULAR") {
+    await updateSession(session.id, { step: "BUSCAR_CELULAR", capturedData: {} });
+    await emit(
+      sendWhatsAppText(
+        waConfig,
+        input.fromPhone,
+        "📱 Escribe tu número de *celular* (ej. `3001234567`, solo números) para buscar tus datos:"
       )
     );
     return { session, replies };
@@ -1322,62 +1408,91 @@ export async function processInboundMessage(
   };
 
   if (session.step === "BUSCAR_CEDULA" && textValue) {
-    if (textValue.toLowerCase() === "omitir") {
+    if (textValue.toLowerCase() === "omitir" || textValue.toLowerCase() === "celular") {
       await updateSession(session.id, {
-        step: "CHECKOUT_NOMBRE",
+        step: "CHECKOUT_CELULAR",
         capturedData: { cedula: "" },
       });
       await emit(
-        sendWhatsAppText(waConfig, input.fromPhone, "Perfecto. Escribe tu *nombre completo*:")
+        sendWhatsAppButtons(
+          waConfig,
+          input.fromPhone,
+          "📱 Escribe tu *número de celular* (solo números) o usa tu WhatsApp actual:",
+          [{ id: "USAR_WHATSAPP_ACTUAL", title: "📱 Usar este WhatsApp" }]
+        )
       );
       return { session, replies };
     }
-    const cleanVal = parseNumericDocument(textValue, 15);
-    if (!cleanVal) {
+    const cleanCed = parseNumericDocument(textValue, 12);
+    if (!cleanCed) {
       await emit(
         sendWhatsAppText(
           waConfig,
           input.fromPhone,
-          "⚠️ Escribe tu *cédula o teléfono* usando *solo números* (sin letras, mínimo 5 dígitos) o escribe *omitir*:"
+          "⚠️ Escribe tu *cédula* usando *solo números* (sin letras, entre 5 y 12 dígitos) o escribe *celular* para registrarte con celular:"
         )
       );
       return { session, replies };
     }
     const foundRes = await query<CustomerRow>(
       `SELECT * FROM customers
-       WHERE business_id = $1 AND (cedula = $2 OR phone = $2 OR phone = $3)
+       WHERE business_id = $1 AND cedula = $2
        LIMIT 1`,
-      [business.id, cleanVal, `57${cleanVal}`]
+      [business.id, cleanCed]
     );
     if ((foundRes.rowCount || 0) > 0 && selectedProduct) {
       await promptSavedCustomer(foundRes.rows[0]);
       return { session, replies };
     }
-    if (cleanVal.length <= 12) {
-      await updateSession(session.id, {
-        step: "CHECKOUT_CEDULA_CONFIRMAR",
-        capturedData: { pendingCedula: cleanVal },
-      });
+    await updateSession(session.id, {
+      step: "CHECKOUT_CEDULA_CONFIRMAR",
+      capturedData: { pendingCedula: cleanCed },
+    });
+    await emit(
+      sendWhatsAppText(
+        waConfig,
+        input.fromPhone,
+        `No encontré la cédula *${cleanCed}* registrada todavía.\n\nPara registrarte con esa *CÉDULA*, *vuelve a escribirla* exactamente igual para confirmarla (o escribe *celular* / *corregir*):`
+      )
+    );
+    return { session, replies };
+  }
+
+  if (session.step === "BUSCAR_CELULAR" && textValue) {
+    const cleanPhone = parseNumericDocument(textValue, 15);
+    if (!cleanPhone || cleanPhone.length < 7) {
       await emit(
         sendWhatsAppText(
           waConfig,
           input.fromPhone,
-          `No encontré el número *${cleanVal}* registrado todavía.\n\nPara registrarte con esa cédula, *vuelve a escribirla* exactamente igual para confirmarla (o escribe *corregir* / *omitir*):`
+          "⚠️ Escribe tu número de *celular* usando *solo números* (sin letras, entre 7 y 15 dígitos):"
         )
       );
-    } else {
-      await updateSession(session.id, {
-        step: "CHECKOUT_CEDULA",
-        capturedData: {},
-      });
-      await emit(
-        sendWhatsAppText(
-          waConfig,
-          input.fromPhone,
-          "No encontré ese teléfono registrado todavía.\n✍️ Escribe tu número de *cédula* (solo números) o escribe *omitir*:"
-        )
-      );
+      return { session, replies };
     }
+    const withPrefix =
+      cleanPhone.length === 10 && cleanPhone.startsWith("3") ? `57${cleanPhone}` : cleanPhone;
+    const foundRes = await query<CustomerRow>(
+      `SELECT * FROM customers
+       WHERE business_id = $1 AND (phone = $2 OR phone = $3)
+       LIMIT 1`,
+      [business.id, cleanPhone, withPrefix]
+    );
+    if ((foundRes.rowCount || 0) > 0 && selectedProduct) {
+      await promptSavedCustomer(foundRes.rows[0]);
+      return { session, replies };
+    }
+    await updateSession(session.id, {
+      step: "CHECKOUT_CELULAR_CONFIRMAR",
+      capturedData: { pendingPhone: cleanPhone, cedula: "" },
+    });
+    await emit(
+      sendWhatsAppText(
+        waConfig,
+        input.fromPhone,
+        `No encontré el celular *${cleanPhone}* registrado todavía.\n\nPara registrarte con ese *CELULAR*, *vuelve a escribirlo* exactamente igual para confirmarlo (o escribe *corregir*):`
+      )
+    );
     return { session, replies };
   }
 
@@ -1481,24 +1596,52 @@ export async function processInboundMessage(
       step: "CHECKOUT_CEDULA_CONFIRMAR",
       capturedData: { ...(session.captured_data || {}), pendingCedula: ced },
     });
+    const isLikelyMobile = /^3\d{9}$/.test(ced);
     await emit(
       sendWhatsAppText(
         waConfig,
         input.fromPhone,
-        `🪪 Recibí: *${ced}*\nPor seguridad, *vuelve a escribir tu número de cédula* exactamente igual para confirmarlo (o escribe *corregir* / *omitir*):`
+        isLikelyMobile
+          ? `🪪 Recibí *${ced}* en modo *Cédula*.\n*(Si ese número es tu celular y no tu cédula, escribe *celular*)*.\nSi sí es tu cédula, *vuelve a escribirla* para confirmar (o escribe *corregir*):`
+          : `🪪 Recibí: *${ced}*\nPor seguridad, *vuelve a escribir tu número de cédula* exactamente igual para confirmarlo (o escribe *corregir* / *celular*):`
       )
     );
     return { session, replies };
   }
 
   if (session.step === "CHECKOUT_CEDULA_CONFIRMAR" && textValue) {
-    if (textValue.toLowerCase() === "omitir") {
+    if (textValue.toLowerCase() === "celular" || textValue.toLowerCase() === "omitir") {
+      const pending = String((session.captured_data || {}).pendingCedula || "");
+      if (textValue.toLowerCase() === "celular" && pending.length >= 7) {
+        await updateSession(session.id, {
+          step: "CHECKOUT_NOMBRE",
+          capturedData: {
+            ...(session.captured_data || {}),
+            contactPhone: pending,
+            cedula: "",
+            pendingCedula: "",
+          },
+        });
+        await emit(
+          sendWhatsAppText(
+            waConfig,
+            input.fromPhone,
+            `✅ Celular confirmado: *${pending}*.\nAhora escribe tu *nombre completo*:`
+          )
+        );
+        return { session, replies };
+      }
       await updateSession(session.id, {
-        step: "CHECKOUT_NOMBRE",
+        step: "CHECKOUT_CELULAR",
         capturedData: { ...(session.captured_data || {}), cedula: "", pendingCedula: "" },
       });
       await emit(
-        sendWhatsAppText(waConfig, input.fromPhone, "Ahora escribe tu *nombre completo*:")
+        sendWhatsAppButtons(
+          waConfig,
+          input.fromPhone,
+          "📱 Escribe tu *número de celular* (solo números) o usa tu WhatsApp actual:",
+          [{ id: "USAR_WHATSAPP_ACTUAL", title: "📱 Usar este WhatsApp" }]
+        )
       );
       return { session, replies };
     }
@@ -1511,7 +1654,7 @@ export async function processInboundMessage(
         sendWhatsAppText(
           waConfig,
           input.fromPhone,
-          "✍️ Escribe nuevamente tu número de *cédula* (solo números) o *omitir*:"
+          "✍️ Escribe nuevamente tu número de *cédula* (solo números) o *celular*:"
         )
       );
       return { session, replies };
@@ -1523,7 +1666,7 @@ export async function processInboundMessage(
         sendWhatsAppText(
           waConfig,
           input.fromPhone,
-          `⚠️ Escribe *solo números* para confirmar tu cédula (*${pendingCedula}*), o escribe *corregir* / *omitir*:`
+          `⚠️ Escribe *solo números* para confirmar tu cédula (*${pendingCedula}*), o escribe *corregir* / *celular*:`
         )
       );
       return { session, replies };
@@ -1537,7 +1680,7 @@ export async function processInboundMessage(
         sendWhatsAppText(
           waConfig,
           input.fromPhone,
-          `❌ Las dos cédulas no coinciden (*${pendingCedula}* vs *${cedConfirm}*).\n✍️ Escribe tu número de *cédula* nuevamente (solo números) o *omitir*:`
+          `❌ Las dos cédulas no coinciden (*${pendingCedula}* vs *${cedConfirm}*).\n✍️ Escribe tu número de *cédula* nuevamente (solo números) o *celular*:`
         )
       );
       return { session, replies };
@@ -1556,9 +1699,96 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
+  if (session.step === "CHECKOUT_CELULAR" && textValue) {
+    const cel = parseNumericDocument(textValue, 15);
+    if (!cel || cel.length < 7) {
+      await emit(
+        sendWhatsAppText(
+          waConfig,
+          input.fromPhone,
+          "⚠️ El celular debe tener *solo números* (sin letras, entre 7 y 15 dígitos, ej. `3001234567`). Escríbelo nuevamente:"
+        )
+      );
+      return { session, replies };
+    }
+    await updateSession(session.id, {
+      step: "CHECKOUT_CELULAR_CONFIRMAR",
+      capturedData: { ...(session.captured_data || {}), pendingPhone: cel, cedula: "" },
+    });
+    await emit(
+      sendWhatsAppText(
+        waConfig,
+        input.fromPhone,
+        `📱 Recibí el celular: *${cel}*\nPor seguridad, *vuelve a escribir tu número de celular* para confirmarlo (o escribe *corregir*):`
+      )
+    );
+    return { session, replies };
+  }
+
+  if (session.step === "CHECKOUT_CELULAR_CONFIRMAR" && textValue) {
+    if (textValue.toLowerCase() === "corregir") {
+      await updateSession(session.id, {
+        step: "CHECKOUT_CELULAR",
+        capturedData: { ...(session.captured_data || {}), pendingPhone: "", cedula: "" },
+      });
+      await emit(
+        sendWhatsAppText(
+          waConfig,
+          input.fromPhone,
+          "✍️ Escribe nuevamente tu número de *celular* (solo números):"
+        )
+      );
+      return { session, replies };
+    }
+    const pendingPhone = String((session.captured_data || {}).pendingPhone || "");
+    const celConfirm = parseNumericDocument(textValue, 15);
+    if (!celConfirm || celConfirm.length < 7) {
+      await emit(
+        sendWhatsAppText(
+          waConfig,
+          input.fromPhone,
+          `⚠️ Escribe *solo números* para confirmar tu celular (*${pendingPhone}*), o escribe *corregir*:`
+        )
+      );
+      return { session, replies };
+    }
+    if (celConfirm !== pendingPhone) {
+      await updateSession(session.id, {
+        step: "CHECKOUT_CELULAR",
+        capturedData: { ...(session.captured_data || {}), pendingPhone: "", cedula: "" },
+      });
+      await emit(
+        sendWhatsAppText(
+          waConfig,
+          input.fromPhone,
+          `❌ Los números de celular no coinciden (*${pendingPhone}* vs *${celConfirm}*).\n✍️ Escríbelo nuevamente (solo números):`
+        )
+      );
+      return { session, replies };
+    }
+    await updateSession(session.id, {
+      step: "CHECKOUT_NOMBRE",
+      capturedData: {
+        ...(session.captured_data || {}),
+        contactPhone: celConfirm,
+        pendingPhone: "",
+        cedula: "",
+      },
+    });
+    await emit(
+      sendWhatsAppText(
+        waConfig,
+        input.fromPhone,
+        `✅ Celular confirmado: *${celConfirm}*.\nAhora escribe tu *nombre completo*:`
+      )
+    );
+    return { session, replies };
+  }
+
   if (session.step === "CHECKOUT_NOMBRE" && textValue) {
     const captured: Record<string, string> = { ...(session.captured_data || {}), nombre: textValue };
-    await upsertCustomer(business.id, input.fromPhone, {
+    const phoneKey = resolveCustomerPhoneKey(input.fromPhone, captured.contactPhone);
+    await upsertCustomer(business.id, phoneKey, {
       cedula: captured.cedula || null,
       nombre: textValue,
     });
@@ -1887,7 +2117,8 @@ async function createOrderAndSendPayment(
       ? `\n\n📍 *Sigue tu pedido en tiempo real aquí:*\n${appBase}/pedido/${fullOrderId}`
       : "";
 
-  await upsertCustomer(business.id, session.phone, {
+  const customerPhoneKey = resolveCustomerPhoneKey(session.phone, finalCaptured.contactPhone);
+  await upsertCustomer(business.id, customerPhoneKey, {
     cedula: finalCaptured.cedula,
     nombre: finalCaptured.nombre,
     correo: finalCaptured.correo,
