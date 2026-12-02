@@ -36,7 +36,7 @@ export async function GET(_request: Request, { params }: Context) {
   const { rows: [table] } = await query<Table>(tableQuery, [id]);
   if (!table) return unavailable();
   const products = await query(
-    `SELECT id, name, price, stock, short_desc, image_url ${menuProducts} ORDER BY created_at, id`,
+    `SELECT id, name, price, stock, short_desc, image_url, menu_category ${menuProducts} ORDER BY created_at, id`,
     [table.business_id]
   );
   return NextResponse.json({

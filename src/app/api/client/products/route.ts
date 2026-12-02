@@ -1,7 +1,19 @@
 import { NextResponse } from "next/server";
 import { query, seedFastFoodDemo } from "@/lib/db";
 import { fastFoodDemoItems } from "@/lib/fast-food-demo";
+import { maxMenuCategoryLength } from "@/lib/menu-categories";
 import { requireClientBusiness } from "@/lib/tenant";
+
+function parseCategory(value: unknown) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") return false;
+  const category = value.trim().replace(/\s+/g, " ");
+  return category.length <= maxMenuCategoryLength ? category || null : false;
+}
+
+function invalidCategory() {
+  return NextResponse.json({ error: `Escribe una categoría de hasta ${maxMenuCategoryLength} caracteres.` }, { status: 400 });
+}
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -52,16 +64,18 @@ export async function POST(request: Request) {
   const longDesc = String(body.long_desc || "").trim();
   const imageUrl = body.image_url ? String(body.image_url).trim() : null;
   const deliveryUrl = type === "digital" ? String(body.delivery_url || "").trim() : null;
+  const category = parseCategory(body.menu_category);
+  if (category === false) return invalidCategory();
 
   if (!name || !shortDesc || !longDesc) {
     return NextResponse.json({ error: "Completa nombre y descripciones." }, { status: 400 });
   }
 
   const res = await query(
-    `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, delivery_url)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, delivery_url, menu_category)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      RETURNING *`,
-    [ctx.business.id, name, type, price, stock, shortDesc, longDesc, imageUrl, deliveryUrl]
+    [ctx.business.id, name, type, price, stock, shortDesc, longDesc, imageUrl, deliveryUrl, type === "fisico" ? category : null]
   );
 
   return NextResponse.json({ product: res.rows[0] }, { status: 201 });
@@ -96,6 +110,8 @@ export async function PATCH(request: Request) {
       : null;
 
   const expectedStock = Number.isInteger(body.expectedStock) ? body.expectedStock : null;
+  const category = parseCategory(body.menu_category);
+  if (category === false) return invalidCategory();
   const updated = await query(
     `UPDATE products
      SET name = COALESCE(NULLIF($3, ''), name),
@@ -106,7 +122,9 @@ export async function PATCH(request: Request) {
          stock = COALESCE($8, stock),
          price = COALESCE($9, price),
          image_url = COALESCE($10, image_url),
-         delivery_url = COALESCE($11, delivery_url)
+         delivery_url = COALESCE($11, delivery_url),
+         menu_category = CASE WHEN COALESCE($4, type) = 'digital' THEN NULL
+                              WHEN $13 THEN $14 ELSE menu_category END
      WHERE id = $1 AND business_id = $2 AND ($12::integer IS NULL OR stock = $12)`,
     [
       id,
@@ -121,6 +139,8 @@ export async function PATCH(request: Request) {
       body.image_url !== undefined ? body.image_url || null : null,
       body.delivery_url !== undefined ? body.delivery_url || null : null,
       expectedStock,
+      body.menu_category !== undefined,
+      category,
     ]
   );
   if (!updated.rowCount && expectedStock !== null) {
