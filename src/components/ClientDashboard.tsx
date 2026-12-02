@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
@@ -195,6 +195,12 @@ interface SimThreadState {
   pendingOrderId: string | null;
 }
 
+const EMPTY_SIM_THREAD: SimThreadState = {
+  messages: [],
+  step: "INICIO",
+  pendingOrderId: null,
+};
+
 const DEMO_CUSTOMERS = [
   { phone: "573001111111", name: "Cliente 1 (Ana)", shortName: "Ana" },
   { phone: "573002222222", name: "Cliente 2 (Carlos)", shortName: "Carlos" },
@@ -274,6 +280,7 @@ export default function ClientDashboard({
   const [simPhone, setSimPhone] = useState<string>("573001111111");
   const [customSimPhone, setCustomSimPhone] = useState<string>("");
   const [simThreads, setSimThreads] = useState<Record<string, SimThreadState>>({});
+  const simMessagesRef = useRef<HTMLDivElement>(null);
   const [simInput, setSimInput] = useState("");
   const [simDrawer, setSimDrawer] = useState<SimReply["list"] | null>(null);
   const [simTyping, setSimTyping] = useState(false);
@@ -930,16 +937,17 @@ export default function ClientDashboard({
     }
   }
 
-  const activeSimThread: SimThreadState = simThreads[simPhone] || {
-    messages: [],
-    step: "INICIO",
-    pendingOrderId: null,
-  };
+  const activeSimThread = simThreads[simPhone] ?? EMPTY_SIM_THREAD;
   const simMessages = activeSimThread.messages;
   const simStep = activeSimThread.step;
   const pendingSimOrderId = activeSimThread.pendingOrderId;
   const activeSimPreset = DEMO_CUSTOMERS.find((c) => c.phone === simPhone);
   const activeSimCustomerName = activeSimPreset?.name || `Cliente (${simPhone.slice(-4)})`;
+
+  useLayoutEffect(() => {
+    const viewport = simMessagesRef.current;
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
+  }, [tab, simPhone, simMessages, simTyping, simStep]);
 
   function updateSimThread(phone: string, updater: (prev: SimThreadState) => SimThreadState) {
     setSimThreads((prev) => {
@@ -3217,7 +3225,7 @@ export default function ClientDashboard({
                   {simTyping ? "escribiendo..." : "En línea"}
                 </span>
               </div>
-              <div className="flex-1 p-3 space-y-2.5 overflow-y-auto">
+              <div ref={simMessagesRef} className="flex-1 p-3 space-y-2.5 overflow-y-auto">
                 {simMessages.length === 0 && !simTyping && (
                   <div className="text-center text-xs text-slate-500 mt-10">
                     Pulsa <strong>▶ Iniciar Demo como cliente nuevo</strong> o escribe cualquier saludo abajo.
