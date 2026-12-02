@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { isValidCurrency } from "@/lib/currency";
+import { readInvoiceDetails } from "@/lib/invoice-details";
 import { maxTransferAccountLength, transferProviders, type TransferAccounts } from "@/lib/payment-methods";
 import { requireClientBusiness } from "@/lib/tenant";
 
@@ -38,6 +39,7 @@ export async function GET(request: Request) {
       store_lat: business.store_lat ?? null,
       store_lng: business.store_lng ?? null,
       store_address: business.store_address || "",
+      invoice_details: business.invoice_details ?? {},
       price_per_km: Number(business.price_per_km ?? 2000),
       min_shipping_cost: Number(business.min_shipping_cost ?? 4000),
       payment_instructions: business.payment_instructions,
@@ -72,6 +74,16 @@ export async function PATCH(request: Request) {
   const body = await request.json();
   const ctx = await requireClientBusiness(body.businessId);
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
+
+  const invoiceDetails = body.invoice_details === undefined ? null : readInvoiceDetails(body.invoice_details);
+  if (body.invoice_details !== undefined) {
+    if (body.businessId && body.businessId !== ctx.business.id) {
+      return NextResponse.json({ error: "No autorizado" }, { status: 403 });
+    }
+    if (!invoiceDetails) {
+      return NextResponse.json({ error: "Revisa los datos fiscales y de contacto del negocio." }, { status: 400 });
+    }
+  }
 
   let transferAccounts: TransferAccounts | null = null;
   if (body.transfer_accounts !== undefined) {
@@ -141,7 +153,8 @@ export async function PATCH(request: Request) {
          delivery_tracking_enabled = COALESCE($32, delivery_tracking_enabled),
          barbers_count = COALESCE($33, barbers_count),
          cash_on_delivery_enabled = COALESCE($34, cash_on_delivery_enabled),
-         transfer_accounts = COALESCE($35::jsonb, transfer_accounts)
+         transfer_accounts = COALESCE($35::jsonb, transfer_accounts),
+         invoice_details = COALESCE($36::jsonb, invoice_details)
      WHERE id = $1`,
     [
       ctx.business.id,
@@ -181,6 +194,7 @@ export async function PATCH(request: Request) {
         : null,
       typeof body.cash_on_delivery_enabled === "boolean" ? body.cash_on_delivery_enabled : null,
       transferAccounts ? JSON.stringify(transferAccounts) : null,
+      invoiceDetails && JSON.stringify(invoiceDetails),
     ]
   );
 

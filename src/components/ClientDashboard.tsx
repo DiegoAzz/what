@@ -23,7 +23,10 @@ import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
 import PanelPushControl from "@/components/PanelPushControl";
 import RestaurantTables from "@/components/RestaurantTables";
-import InvoiceLogoSettings from "@/components/InvoiceLogoSettings";
+import InvoiceDetailsSettings from "@/components/InvoiceDetailsSettings";
+import DeliveryDrivers, { DeliveryDispatch } from "@/components/DeliveryDrivers";
+import type { DeliveryDriver } from "@/lib/delivery-drivers";
+import type { InvoiceDetails } from "@/lib/invoice-details";
 import {
   Package,
   MessageSquare,
@@ -76,6 +79,7 @@ interface BusinessData {
   store_lat: number | null;
   store_lng: number | null;
   store_address: string;
+  invoice_details: InvoiceDetails;
   price_per_km: number;
   min_shipping_cost: number;
   payment_instructions: string;
@@ -194,6 +198,7 @@ interface Order {
   paid_at: string | null;
   driver_name?: string | null;
   driver_phone?: string | null;
+  delivery_driver_id?: string | null;
   customer_data: Record<string, string>;
   created_at: string;
 }
@@ -479,8 +484,7 @@ export default function ClientDashboard({
   const inboxSendingRef = useRef(false);
   const [wompiIntegrityInput, setWompiIntegrityInput] = useState("");
   const [wompiEventsInput, setWompiEventsInput] = useState("");
-  const [driverNameInput, setDriverNameInput] = useState("");
-  const [driverPhoneInput, setDriverPhoneInput] = useState("");
+  const [drivers, setDrivers] = useState<DeliveryDriver[]>([]);
 
   // Add / Edit service form
   const [showAddSrv, setShowAddSrv] = useState(false);
@@ -1307,7 +1311,7 @@ export default function ClientDashboard({
   async function updateOrderStatus(
     orderId: string,
     status: string,
-    driver?: { name?: string; phone?: string }
+    driverId?: string,
   ) {
     const res = await fetch("/api/client/orders", {
       method: "PATCH",
@@ -1316,12 +1320,12 @@ export default function ClientDashboard({
         businessId,
         orderId,
         status,
-        driverName: driver?.name,
-        driverPhone: driver?.phone,
+        driverId,
       }),
-    });
-    if (!res.ok) {
-      notify("No se pudo actualizar el pedido.");
+    }).catch(() => null);
+    if (!res?.ok) {
+      const data = await res?.json().catch(() => null);
+      notify(data?.error || "No se pudo actualizar el pedido.");
       return false;
     }
 
@@ -1361,7 +1365,7 @@ export default function ClientDashboard({
           : status === "ready"
           ? "Pedido listo en el local (cliente notificado)"
           : status === "on_the_way"
-          ? "Domiciliario enviado (cliente notificado)"
+          ? "Despacho actualizado"
           : status === "delivered"
           ? "Pedido completado"
           : "Pedido actualizado"
@@ -1600,6 +1604,7 @@ export default function ClientDashboard({
   const dialNumber = activeSession?.phone.replace(/^\+/, "");
   const callHref = dialNumber && /^\d{7,15}$/.test(dialNumber) ? `tel:+${dialNumber}` : null;
   const search = inboxSearch.trim().toLocaleLowerCase("es");
+  const activeDrivers = drivers.filter(({ active }) => active);
   const visibleSessions = sessions.filter((session) => {
     const tableChat = isTableChatPhone(session.phone);
     if (inboxFilter === "human" && !session.bot_paused) return false;
@@ -2775,11 +2780,15 @@ export default function ClientDashboard({
 
         {/* TAB 2: FUNNEL CONFIG */}
         {tab === "funnel" && (
+          <InvoiceDetailsSettings key={biz.id} businessId={biz.id} details={biz.invoice_details} onSaved={(details) => {
+            setBiz((current) => current && { ...current, invoice_details: details });
+          }} />
+        )}
+        {tab === "funnel" && (
           <form
             onSubmit={saveFunnel}
             className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 text-xs"
           >
-            <InvoiceLogoSettings key={biz.id} businessId={biz.id} />
             <div className="grid md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-slate-400 mb-1">Nombre comercial</label>
@@ -3406,23 +3415,7 @@ export default function ClientDashboard({
         {/* TAB 4: ORDERS */}
         {tab === "orders" && (biz.enable_digital || biz.enable_physical) && (
           <div className="space-y-3">
-            {biz.enable_physical && (
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-slate-300 font-medium">🛵 Domiciliario por defecto (opcional al despachar):</span>
-                <input
-                  value={driverNameInput}
-                  onChange={(e) => setDriverNameInput(e.target.value)}
-                  placeholder="Nombre domiciliario (ej. Juan)"
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700"
-                />
-                <input
-                  value={driverPhoneInput}
-                  onChange={(e) => setDriverPhoneInput(e.target.value)}
-                  placeholder="Tel domiciliario (ej. 3001234567)"
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700"
-                />
-              </div>
-            )}
+            {biz.enable_physical && <DeliveryDrivers key={biz.id} businessId={biz.id} drivers={drivers} onChange={setDrivers} />}
 
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
               <div className="overflow-x-auto">
@@ -3439,6 +3432,7 @@ export default function ClientDashboard({
                   <tbody className="divide-y divide-slate-800">
                     {orders.map((o) => {
                       const local = isLocalFulfillment(o.fulfillment_mode);
+                      const enRoute = o.status === "on_the_way" || o.status === "shipped";
                       const statusMeta: Record<string, { label: string; cls: string }> = {
                         pending: { label: "Pendiente", cls: "bg-amber-500/20 text-amber-300" },
                         paid: { label: "Pagado", cls: "bg-emerald-500/20 text-emerald-300" },
@@ -3570,21 +3564,7 @@ export default function ClientDashboard({
                                 Marcar listo
                               </button>
                             )}
-                            {!local && (o.status === "preparing" || o.status === "paid") &&
-                              o.type === "fisico" && (
-                                <button
-                                  onClick={() =>
-                                    updateOrderStatus(o.id, "on_the_way", {
-                                      name: driverNameInput.trim() || undefined,
-                                      phone: driverPhoneInput.trim() || undefined,
-                                    })
-                                  }
-                                  className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 hover:bg-sky-500/30 font-semibold cursor-pointer"
-                                >
-                                  🛵 Enviar Domiciliario
-                                </button>
-                              )}
-                            {(local ? o.status === "ready" : o.status === "on_the_way" || o.status === "shipped") &&
+                            {(local ? o.status === "ready" : enRoute) &&
                               o.type === "fisico" && (
                                 <button
                                   onClick={() => updateOrderStatus(o.id, "delivered")}
@@ -3593,6 +3573,17 @@ export default function ClientDashboard({
                                   {local ? `Marcar ${orderCompletedLabel(o.fulfillment_mode).toLowerCase()}` : "✅ Entregado"}
                                 </button>
                               )}
+                            {!local && o.type === "fisico" && (o.status === "preparing" || o.status === "paid" || enRoute) && (
+                              <div className="mt-1.5">
+                                <DeliveryDispatch
+                                  key={`${o.status}:${o.delivery_driver_id ?? ""}`}
+                                  drivers={activeDrivers}
+                                  currentDriver={o.delivery_driver_id}
+                                  enRoute={enRoute}
+                                  onDispatch={(driverId) => updateOrderStatus(o.id, "on_the_way", driverId)}
+                                />
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );

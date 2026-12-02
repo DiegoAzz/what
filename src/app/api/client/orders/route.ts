@@ -7,6 +7,8 @@ import { requireClientBusiness } from "@/lib/tenant";
 import { isStorefrontPhone } from "@/lib/storefront-channel";
 import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
 
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const ctx = await requireClientBusiness(searchParams.get("businessId"));
@@ -34,23 +36,29 @@ export async function PATCH(request: Request) {
 
   const orderId = String(body.orderId || "");
   const status = String(body.status || "");
-  if (!orderId || !status) return NextResponse.json({ error: "Datos incompletos" }, { status: 400 });
+  if (!uuid.test(orderId) || !status) return NextResponse.json({ error: "Datos del pedido inválidos." }, { status: 400 });
 
   const ownRes = await query<{
     id: string;
     session_id: string;
     customer_phone: string;
+    status: string;
     type: "digital" | "fisico";
     fulfillment_mode: OrderFulfillment | null;
     restaurant_table_id: string | null;
   }>(
-    "SELECT id, session_id, customer_phone, type, fulfillment_mode, restaurant_table_id FROM orders WHERE id = $1 AND business_id = $2",
+    "SELECT id, session_id, customer_phone, status, type, fulfillment_mode, restaurant_table_id FROM orders WHERE id = $1 AND business_id = $2",
     [orderId, ctx.business.id]
   );
   if (ownRes.rowCount === 0) return NextResponse.json({ error: "Pedido no encontrado" }, { status: 404 });
   const ord = ownRes.rows[0];
   const local = isLocalFulfillment(ord.fulfillment_mode);
   const pickup = ord.fulfillment_mode === "pickup";
+  const driverId: unknown = body.driverId ?? null;
+  if (driverId !== null && (typeof driverId !== "string" || !uuid.test(driverId) ||
+    status !== "on_the_way" || local || ord.type !== "fisico")) {
+    return NextResponse.json({ error: "Solo puedes asignar un domiciliario a un pedido a domicilio." }, { status: 400 });
+  }
 
   const webOrder = isStorefrontPhone(ord.customer_phone);
   const waConfig = buildWhatsAppConfig(ctx.business, webOrder);
@@ -87,13 +95,22 @@ export async function PATCH(request: Request) {
     const driverPhone =
       body.driverPhone !== undefined ? String(body.driverPhone).trim() || null : null;
 
-    const updated = await query(
-      `UPDATE orders
+    const { rows: [updated] } = await query<{ driver_name: string | null; driver_phone: string | null }>(
+      `WITH selected_driver AS (
+         SELECT name, phone FROM delivery_drivers WHERE id = $5 AND business_id = $6 AND active FOR SHARE
+       )
+       UPDATE orders
        SET status = $2,
            status_updated_at = NOW(),
-           driver_name = COALESCE($3, driver_name),
-           driver_phone = COALESCE($4, driver_phone)
-       WHERE id = $1 AND CASE
+           delivery_driver_id = COALESCE($5, delivery_driver_id),
+           driver_name = COALESCE((SELECT name FROM selected_driver), $3, driver_name),
+           driver_phone = COALESCE((SELECT phone FROM selected_driver), $4, driver_phone)
+       WHERE id = $1 AND business_id = $6
+         AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM selected_driver))
+         AND ($2 <> 'on_the_way' OR status IN ('pending', 'paid', 'preparing') OR (
+           $5::uuid IS NOT NULL AND status IN ('on_the_way', 'shipped') AND delivery_driver_id IS DISTINCT FROM $5
+         ))
+         AND CASE
          WHEN fulfillment_mode IN ('dine_in', 'pickup') THEN CASE $2
            WHEN 'preparing' THEN status = 'paid' OR (status = 'pending' AND (payment_method = 'cash' OR restaurant_table_id IS NOT NULL))
            WHEN 'ready' THEN status = 'preparing'
@@ -105,13 +122,14 @@ export async function PATCH(request: Request) {
            $2 NOT IN ('preparing', 'on_the_way', 'shipped', 'delivered') OR status <> 'pending'
            OR payment_method IS NULL OR payment_method = 'cash'
          )
-       END`,
-      [orderId, status, local ? null : driverName, local ? null : driverPhone]
+       END RETURNING driver_name, driver_phone`,
+      [orderId, status, local ? null : driverName, local ? null : driverPhone, driverId, ctx.business.id]
     );
-    if (!updated.rowCount) {
+    if (!updated) {
       const error = local || status === "ready"
         ? "Este cambio no está disponible para el estado o la modalidad del pedido."
-        : "Confirma el pago antes de avanzar el pedido.";
+        : status === "on_the_way" ? "Revisa el estado del pedido y que el domiciliario elegido siga activo."
+          : "Confirma el pago antes de avanzar el pedido.";
       return NextResponse.json({ error }, { status: 409 });
     }
 
@@ -135,10 +153,13 @@ export async function PATCH(request: Request) {
         ? `📦 *¡Tu pedido #${shortId} está listo para recoger!*\nPuedes pasar por *${ctx.business.name}*.${ctx.business.store_address ? `\n📍 ${ctx.business.store_address}` : ""}${trackLine}`
         : `🍽️ *¡Tu pedido #${shortId} está listo en el local!*\nEstá listo para servir en *${ctx.business.name}*.${trackLine}`;
     } else if (status === "on_the_way" || status === "shipped") {
-      const driverPart = driverName
-        ? `\nDomiciliario: *${driverName}*${driverPhone ? ` (${driverPhone})` : ""}`
+      const driverPart = updated.driver_name
+        ? `\nDomiciliario: *${updated.driver_name}*${updated.driver_phone ? ` (${updated.driver_phone})` : ""}`
         : "";
-      notifyMsg = `🛵 *¡Tu pedido #${shortId} va en camino!*\nSalió de *${ctx.business.name}* hacia tu dirección.${driverPart}${trackLine}`;
+      const routeUpdate = driverId && (ord.status === "on_the_way" || ord.status === "shipped")
+        ? "Cambiamos el domiciliario de tu pedido."
+        : `Salió de *${ctx.business.name}* hacia tu dirección.`;
+      notifyMsg = `🛵 *¡Tu pedido #${shortId} va en camino!*\n${routeUpdate}${driverPart}${trackLine}`;
     } else if (status === "delivered") {
       const delivered = orderCompletedLabel(ord.fulfillment_mode).toLowerCase();
       notifyMsg = `✅ *¡Pedido #${shortId} ${delivered}!*\nGracias por pedir en *${ctx.business.name}*. ¡Que lo disfrutes!`;

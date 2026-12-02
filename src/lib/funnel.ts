@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { query, withTransaction } from "./db";
 import { formatMoney } from "./currency";
 import { itemSubtotal, orderProductNames, type OrderItem } from "./order-items";
+import type { InvoiceDetails } from "./invoice-details";
 import { orderReviewStep, readCheckoutReview, reviewAction, type CheckoutReview } from "./order-review";
 import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "./order-fulfillment";
 import {
@@ -63,6 +64,7 @@ export interface BusinessRow {
   store_lat?: number | null;
   store_lng?: number | null;
   store_address?: string | null;
+  invoice_details?: InvoiceDetails;
   price_per_km?: string;
   min_shipping_cost?: string;
   payment_instructions: string;

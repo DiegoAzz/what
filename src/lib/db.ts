@@ -112,6 +112,7 @@ ALTER TABLE businesses ADD COLUMN IF NOT EXISTS enable_physical BOOLEAN NOT NULL
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS demo_food_extras_added BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS enable_appointments BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS table_faq_text TEXT NOT NULL DEFAULT '';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS invoice_details JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS business_invoice_logos (
   business_id UUID PRIMARY KEY REFERENCES businesses(id) ON DELETE CASCADE,
@@ -247,6 +248,15 @@ CREATE TABLE IF NOT EXISTS restaurant_tables (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurant_table_name ON restaurant_tables (business_id, lower(name));
 
+CREATE TABLE IF NOT EXISTS delivery_drivers (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
+  phone TEXT NOT NULL CHECK (phone ~ '^[+]?[0-9]{7,15}$'),
+  active BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_driver_phone ON delivery_drivers (business_id, replace(phone, '+', ''));
+
 CREATE TABLE IF NOT EXISTS orders (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
@@ -281,6 +291,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS transfer_provider TEXT CHECK (
 );
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_phone TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_driver_id UUID REFERENCES delivery_drivers(id) ON DELETE SET NULL;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS currency TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfillment_mode TEXT;

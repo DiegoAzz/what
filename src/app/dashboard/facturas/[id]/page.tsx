@@ -30,7 +30,7 @@ export default async function OrderReceipt({ params, searchParams }: {
     product_id: string; product_name: string; type: "fisico" | "digital"; items: OrderItem[];
     subtotal: string; shipping: string; total: string; fulfillment_mode: OrderFulfillment | null;
     payment_method: PaymentMethod | null; transfer_provider: TransferProvider | null;
-    customer_data: { nombre?: string; direccion?: string; ciudad?: string }; table_name: string | null;
+    customer_data: { nombre?: string; cedula?: string; direccion?: string; ciudad?: string }; table_name: string | null;
     invoice_logo: Buffer | null;
   }>(
     `SELECT o.*, p.name AS product_name, t.name AS table_name, logo.png AS invoice_logo
@@ -43,6 +43,9 @@ export default async function OrderReceipt({ params, searchParams }: {
   if (!order) notFound();
 
   const business = ctx.business;
+  const fiscal = business.invoice_details;
+  const legalName = fiscal?.legalName || business.name;
+  const businessAddress = [fiscal?.address || business.store_address, fiscal?.city].filter(Boolean).join(", ");
   const currency = order.currency || business.currency || "COP";
   const mode = order.fulfillment_mode || "delivery";
   const fulfillment = order.type === "digital" ? "Entrega digital" : orderFulfillmentLabels[mode];
@@ -64,14 +67,20 @@ export default async function OrderReceipt({ params, searchParams }: {
         <article className="space-y-1.5 px-1.5 py-2 text-[11px] leading-tight text-black [overflow-wrap:anywhere]">
           <header className="text-center print:break-inside-avoid">
             {logo && <Image src={logo} width={128} height={45} alt={`Logo de ${business.name}`} unoptimized loading="eager" className="mx-auto mb-1 h-[12mm] w-[34mm] max-w-full object-contain" />}
-            <h1 className="text-sm leading-tight font-bold">{business.name}</h1>
-            {business.store_address && <p>{business.store_address}</p>}
-            <p className="mt-0.5 font-semibold">Pedido #{order.id.slice(0, 8).toUpperCase()}</p>
+            <h1 className="text-sm leading-tight font-bold">{legalName}</h1>
+            {legalName !== business.name && <p>{business.name}</p>}
+            {fiscal?.taxId && <p>NIT / ID fiscal {fiscal.taxId}</p>}
+            {businessAddress && <p>{businessAddress}</p>}
+            {fiscal?.phone && <p>Tel. {fiscal.phone}</p>}
+            {fiscal?.email && <p>{fiscal.email}</p>}
+            {fiscal?.taxResponsibilities && <p>{fiscal.taxResponsibilities}</p>}
+            <p className="mt-1 font-semibold">Comprobante de pedido #{order.id.slice(0, 8).toUpperCase()}</p>
             <time className="block" dateTime={order.created_at.toISOString()}>{dateFormat.format(order.created_at)}</time>
           </header>
           <div className="border-t border-dashed border-black pt-1 print:break-inside-avoid">
             <p className="font-semibold">{fulfillment}{order.table_name ? ` · ${order.table_name}` : ""}</p>
-            {order.customer_data?.nombre && <p>{order.customer_data.nombre}</p>}
+            {order.customer_data?.nombre && <p>Cliente {order.customer_data.nombre}</p>}
+            {order.customer_data?.cedula && <p>C.C. {order.customer_data.cedula}</p>}
             {address && <p>{address}</p>}
           </div>
           <section aria-labelledby="receipt-products">
