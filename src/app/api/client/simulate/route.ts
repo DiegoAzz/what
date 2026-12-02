@@ -52,6 +52,13 @@ export async function POST(request: Request) {
 
   const phone = String(body.fromPhone || "573009998877");
   const contactName = body.contactName ? String(body.contactName).slice(0, 60) : "Cliente Demo";
+  const cartQuantity = body.cartQuantity;
+  if (cartQuantity !== undefined && (
+    typeof cartQuantity !== "number" || !Number.isSafeInteger(cartQuantity) || cartQuantity < 1 ||
+    typeof body.interactiveId !== "string" || !body.interactiveId.startsWith("CARRITO_SUMAR_")
+  )) {
+    return NextResponse.json({ error: "Elige una cantidad entera mayor que cero." }, { status: 400 });
+  }
 
   if (body.resetSession) {
     await query("DELETE FROM sessions WHERE business_id = $1 AND phone = $2", [
@@ -65,6 +72,7 @@ export async function POST(request: Request) {
     contactName,
     textBody: body.textBody ? String(body.textBody) : undefined,
     interactiveId: body.interactiveId ? String(body.interactiveId) : undefined,
+    cartQuantity,
     location:
       body.location && body.location.lat !== undefined && body.location.lng !== undefined
         ? {

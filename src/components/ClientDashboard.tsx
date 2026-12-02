@@ -232,6 +232,66 @@ function ProductImage({ src, fallback, alt, className }: {
   return <img src={imageUrl} alt={alt} className={className} onError={() => setFailedSources((prev) => [...prev, imageUrl])} />;
 }
 
+function CartQuantityAction({ title, disabled, onAdd }: {
+  title: string;
+  disabled: boolean;
+  onAdd: (quantity: number) => void;
+}) {
+  const [value, setValue] = useState("1");
+  const quantity = Number(value);
+  const valid = Number.isSafeInteger(quantity) && quantity >= 1;
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!disabled && valid) onAdd(quantity);
+      }}
+      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+    >
+      <div className="flex items-center rounded-lg border border-slate-600 bg-slate-900 text-slate-100">
+        <button
+          type="button"
+          aria-label="Restar una unidad"
+          disabled={disabled || !valid || quantity <= 1}
+          onClick={() => setValue(String(quantity - 1))}
+          className="h-8 w-8 rounded-l-lg text-base hover:bg-slate-700 disabled:opacity-40"
+        >
+          −
+        </button>
+        <input
+          type="number"
+          inputMode="numeric"
+          min={1}
+          step={1}
+          required
+          aria-label="Cantidad"
+          value={value}
+          disabled={disabled}
+          onChange={(event) => setValue(event.target.value)}
+          className="h-8 w-14 border-x border-slate-600 bg-transparent text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        />
+        <button
+          type="button"
+          aria-label="Sumar una unidad"
+          disabled={disabled || quantity >= Number.MAX_SAFE_INTEGER}
+          onClick={() => setValue(String(valid ? quantity + 1 : 1))}
+          className="h-8 w-8 rounded-r-lg text-base hover:bg-slate-700 disabled:opacity-40"
+        >
+          +
+        </button>
+      </div>
+      <button
+        type="submit"
+        disabled={disabled || !valid}
+        className="flex-1 rounded-lg bg-emerald-500/15 px-3 py-2 font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
+      >
+        {title}
+      </button>
+    </form>
+  );
+}
+
 export default function ClientDashboard({
   businessId,
   isSuperAdmin,
@@ -1082,6 +1142,7 @@ export default function ClientDashboard({
   async function sendSim(payload: {
     textBody?: string;
     interactiveId?: string;
+    cartQuantity?: number;
     label?: string;
     receiptImageUrl?: string;
     location?: { lat: number; lng: number; address?: string };
@@ -1127,6 +1188,7 @@ export default function ClientDashboard({
           contactName,
           textBody: receiptText ?? payload.textBody,
           interactiveId: payload.interactiveId,
+          cartQuantity: payload.cartQuantity,
           location: payload.location,
           resetSession: Boolean(payload.resetSession),
         }),
@@ -3394,7 +3456,18 @@ export default function ClientDashboard({
                       </div>
                       {m.buttons && m.buttons.length > 0 && (
                         <div className="border-t border-slate-700 divide-y divide-slate-700">
-                          {m.buttons.map((b) => (
+                          {m.buttons.map((b) => b.id.startsWith("CARRITO_SUMAR_") ? (
+                            <CartQuantityAction
+                              key={`${simPhone}:${b.id}`}
+                              title={b.title}
+                              disabled={simTyping}
+                              onAdd={(quantity) => sendSim({
+                                interactiveId: b.id,
+                                cartQuantity: quantity,
+                                textBody: quantity === 1 ? b.title : `Agregar ${quantity} unidades al carrito`,
+                              })}
+                            />
+                          ) : (
                             <button
                               key={b.id}
                               onClick={() => sendSim({ interactiveId: b.id, label: b.title })}

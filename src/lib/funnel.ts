@@ -277,6 +277,7 @@ export interface InboundInput {
   contactName?: string;
   textBody?: string;
   interactiveId?: string;
+  cartQuantity?: number;
   location?: { lat: number; lng: number; address?: string };
   waMessageId?: string;
   dryRun?: boolean;
@@ -839,7 +840,8 @@ export async function processInboundMessage(
         ));
         return { session, replies };
       }
-      const notice = await changeCart(business.id, session.id, productId, action === "SUMAR" ? 1 : -1, input.waMessageId);
+      const quantityChange = action === "SUMAR" ? input.cartQuantity ?? 1 : -1;
+      const notice = await changeCart(business.id, session.id, productId, quantityChange, input.waMessageId);
       await showCart(notice);
       return { session, replies };
     }
