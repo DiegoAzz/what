@@ -1523,6 +1523,14 @@ export async function processInboundMessage(
     }
 
     if (input.storefront) {
+      if (cust?.nombre && selectedProduct.type === "fisico") {
+        await updateSession(session.id, {
+          step: "CHECKOUT_CIUDAD",
+          capturedData: { nombre: cust.nombre, correo: cust.correo ?? "" },
+        });
+        await emit(sendWhatsAppText(waConfig, input.fromPhone, `Gracias, ${cust.nombre}. ¿En qué *ciudad* recibes el envío?`));
+        return { session, replies };
+      }
       await updateSession(session.id, { step: "CHECKOUT_NOMBRE", capturedData: {} });
       await emit(sendWhatsAppText(waConfig, input.fromPhone, "¿A nombre de quién va el pedido?"));
       return { session, replies };

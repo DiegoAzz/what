@@ -15,7 +15,15 @@ type ChatMessage = {
 };
 
 type ChatOrder = { id: string; items: OrderItem[]; product_name: string; total: string; status: string };
-type ChatState = { messages: ChatMessage[]; orders: ChatOrder[]; actions: string[]; step: string; paused: boolean };
+type ChatState = {
+  account: { name: string; email: string } | null;
+  messages: ChatMessage[];
+  orders: ChatOrder[];
+  actions: string[];
+  step: string;
+  paused: boolean;
+};
+type AccountMode = "register" | "login";
 type InstallPrompt = Event & { prompt: () => Promise<unknown> };
 const orderLabels: Record<string, string> = {
   pending: "Pendiente de pago", paid: "Pagado", preparing: "En preparación", on_the_way: "En camino",
@@ -42,6 +50,8 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
   const [installPrompt, setInstallPrompt] = useState<InstallPrompt | null>(null);
   const [installHelp, setInstallHelp] = useState(false);
   const [installed, setInstalled] = useState(false);
+  const [accountMode, setAccountMode] = useState<AccountMode | null>(null);
+  const [accountError, setAccountError] = useState("");
   const sending = useRef(false);
   const sendRevision = useRef(0);
   const scroll = useRef<HTMLDivElement>(null);
@@ -143,6 +153,41 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
     }
   }
 
+  async function changeAccount(fields?: { mode: AccountMode; name: string; email: string; password: string }) {
+    if (sending.current) return;
+    sending.current = true;
+    sendRevision.current++;
+    setBusy(true);
+    setAccountError("");
+    try {
+      const result = await fetch(`${api}/cuenta`, {
+        method: fields ? "POST" : "DELETE",
+        headers: fields ? { "Content-Type": "application/json" } : undefined,
+        body: fields ? JSON.stringify(fields) : undefined,
+      });
+      if (!result.ok) {
+        const data = await result.json();
+        setAccountError(data.error || "No se pudo gestionar la sesión.");
+        return;
+      }
+      // Descarta el contenido del visitante mientras llega el de la nueva sesión.
+      setChat(null);
+      setDraft("");
+      setReceipt(null);
+      setQuantity("1");
+      setError("");
+      setAccountMode(null);
+      const fresh = await fetch(api, { cache: "no-store" });
+      if (fresh.ok) setChat(await fresh.json());
+      else setError("No se pudo actualizar el chat. Se reintentará automáticamente.");
+    } catch {
+      setAccountError("No se pudo conectar con la tienda. Inténtalo de nuevo.");
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
+
   async function install() {
     if (!installPrompt) {
       setInstallHelp((value) => !value);
@@ -176,12 +221,70 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
 
       <div className="mx-auto max-w-5xl space-y-3 px-3 py-4 sm:px-7 sm:py-6">
         {installHelp && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">Abre el menú del navegador y elige <strong>Instalar app</strong> o <strong>Agregar a pantalla de inicio</strong>.</p>}
+        {chat && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm">
+            {chat.account ? (
+              <>
+                <span className="break-words font-semibold">{chat.account.name}</span>
+                <button type="button" disabled={busy} onClick={() => void changeAccount()} className="rounded-lg border border-stone-300 px-3 py-1.5 hover:bg-stone-50 disabled:opacity-50">Cerrar sesión</button>
+              </>
+            ) : (
+              <>
+                <p>Guarda tu chat y pedidos en una cuenta.</p>
+                <div className="flex gap-2">
+                  <button type="button" disabled={busy} onClick={() => { setAccountError(""); setAccountMode("login"); }} className="rounded-lg border border-stone-300 px-3 py-1.5 font-medium hover:bg-stone-50 disabled:opacity-50">Iniciar sesión</button>
+                  <button type="button" disabled={busy} onClick={() => { setAccountError(""); setAccountMode("register"); }} className="rounded-lg bg-amber-300 px-3 py-1.5 font-semibold hover:bg-amber-200 disabled:opacity-50">Crear cuenta</button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+        {accountMode && !chat?.account && (
+          <form
+            key={accountMode}
+            onSubmit={(event) => {
+              event.preventDefault();
+              const data = new FormData(event.currentTarget);
+              void changeAccount({
+                mode: accountMode,
+                name: String(data.get("name") ?? ""),
+                email: String(data.get("email") ?? ""),
+                password: String(data.get("password") ?? ""),
+              });
+            }}
+            className="grid gap-3 rounded-xl border border-stone-200 bg-white p-3 sm:max-w-lg"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold">{accountMode === "register" ? "Crear cuenta" : "Iniciar sesión"}</h2>
+              <button type="button" aria-label="Cerrar formulario" disabled={busy} onClick={() => { setAccountMode(null); setAccountError(""); }}><X className="size-4" /></button>
+            </div>
+            {accountMode === "register" && (
+              <label className="grid gap-1 text-sm font-medium">
+                Nombre
+                <input name="name" required maxLength={120} autoComplete="name" className="rounded-lg border border-stone-300 px-3 py-2 text-base" />
+              </label>
+            )}
+            <label className="grid gap-1 text-sm font-medium">
+              Correo
+              <input name="email" type="email" required maxLength={254} autoComplete="username" className="rounded-lg border border-stone-300 px-3 py-2 text-base" />
+            </label>
+            <label className="grid gap-1 text-sm font-medium">
+              Contraseña
+              <input name="password" type="password" required minLength={8} maxLength={72} autoComplete={accountMode === "register" ? "new-password" : "current-password"} className="rounded-lg border border-stone-300 px-3 py-2 text-base" />
+            </label>
+            {accountMode === "register" && <p className="text-xs text-slate-600">Usa al menos 8 caracteres.</p>}
+            <button type="submit" disabled={busy} className="justify-self-start rounded-lg bg-[#172c3a] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+              {accountMode === "register" ? "Registrar cuenta" : "Entrar"}
+            </button>
+          </form>
+        )}
+        {accountError && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-800">{accountError}</p>}
         <nav aria-label="Tienda" className="flex gap-2 lg:hidden">
           <button type="button" aria-pressed={panel === "chat"} onClick={() => setPanel("chat")} className="rounded-lg px-4 py-2 text-sm font-semibold aria-pressed:bg-[#172c3a] aria-pressed:text-white">Chat</button>
           <button type="button" aria-pressed={panel === "orders"} onClick={() => setPanel("orders")} className="rounded-lg px-4 py-2 text-sm font-semibold aria-pressed:bg-[#172c3a] aria-pressed:text-white">Mis pedidos</button>
         </nav>
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_17rem]">
-          <section aria-labelledby="store-chat" className={`${panel === "chat" ? "flex" : "hidden lg:flex"} h-[min(780px,calc(100dvh-10rem))] min-h-96 flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm`}>
+          <section aria-labelledby="store-chat" className={`${panel === "chat" ? "flex" : "hidden lg:flex"} h-[min(780px,calc(100dvh-15rem))] min-h-96 flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm lg:h-[min(780px,calc(100dvh-12rem))]`}>
             <div className="flex items-center gap-3 border-b border-stone-200 px-4 py-3">
               <MessageCircle className="size-5 text-sky-800" />
               <div><h2 id="store-chat" className="font-bold">Chat con la tienda</h2><p className="text-xs text-slate-600">{chat?.paused ? "Atención por un asesor" : "Asistente de pedidos"}</p></div>
@@ -191,7 +294,6 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                 <div className="mx-auto max-w-sm space-y-3 py-8 text-center">
                   <p>Hola. Consulta el menú, arma tu pedido o conversa con el negocio.</p>
                   <button type="button" disabled={busy} onClick={() => void send({ text: "Hola" })} className="rounded-xl bg-[#172c3a] px-4 py-2 text-sm font-semibold text-white">Empezar pedido</button>
-                  <p className="text-xs text-slate-600">Tu chat y tus pedidos se conservan en este navegador.</p>
                 </div>
               )}
               {chat?.messages.map((message) => {

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { processInboundMessage } from "@/lib/funnel";
-import { storefrontBusiness, storefrontPhone } from "@/lib/storefront-server";
+import { storefrontBusiness, storefrontIdentity, type StorefrontIdentity } from "@/lib/storefront-server";
 
 type Context = { params: Promise<{ slug: string }> };
 const maxReceiptBytes = 5 * 1024 * 1024;
@@ -15,9 +15,10 @@ async function storefrontSession(businessId: string, phone: string | null) {
   return session;
 }
 
-async function conversation(businessId: string, phone: string | null) {
-  const session = await storefrontSession(businessId, phone);
-  if (!session) return NextResponse.json({ messages: [], orders: [], actions: [], step: "INICIO", paused: false }, privateResponse);
+async function conversation(businessId: string, identity: StorefrontIdentity | null) {
+  const account = identity?.account ? { name: identity.account.name, email: identity.account.email } : null;
+  const session = await storefrontSession(businessId, identity?.phone ?? null);
+  if (!session) return NextResponse.json({ account, messages: [], orders: [], actions: [], step: "INICIO", paused: false }, privateResponse);
 
   const [messages, orders] = await Promise.all([
     query(
@@ -35,6 +36,7 @@ async function conversation(businessId: string, phone: string | null) {
     ),
   ]);
   return NextResponse.json({
+    account,
     messages: messages.rows,
     orders: orders.rows,
     actions: session.bot_paused ? [] : (session.captured_data?._options ?? []).map(({ id }) => id),
@@ -54,7 +56,7 @@ export async function GET(_request: Request, { params }: Context) {
   const { slug } = await params;
   const business = await storefrontBusiness(slug);
   if (!business) return NextResponse.json({ error: "Tienda no disponible." }, { status: 404 });
-  return conversation(business.id, await storefrontPhone());
+  return conversation(business.id, await storefrontIdentity(business.id));
 }
 
 export async function POST(request: Request, { params }: Context) {
@@ -65,8 +67,8 @@ export async function POST(request: Request, { params }: Context) {
   if (Number(request.headers.get("content-length")) > maxReceiptBytes + 16 * 1024) {
     return NextResponse.json({ error: "La imagen excede los 5 MB." }, { status: 413 });
   }
-  const existingPhone = await storefrontPhone();
-  const session = await storefrontSession(business.id, existingPhone);
+  const existingIdentity = await storefrontIdentity(business.id);
+  const session = await storefrontSession(business.id, existingIdentity?.phone ?? null);
   let text: string | undefined;
   let interactiveId: string | undefined;
   let cartQuantity: number | undefined;
@@ -108,10 +110,12 @@ export async function POST(request: Request, { params }: Context) {
     }
   }
 
-  const phone = existingPhone ?? await storefrontPhone(true);
-  if (!phone) throw new Error("No se pudo iniciar la conversación.");
+  const identity = existingIdentity ?? await storefrontIdentity(business.id, true);
+  if (!identity) throw new Error("No se pudo iniciar la conversación.");
   try {
-    await processInboundMessage(business, { fromPhone: phone, textBody: text, interactiveId, cartQuantity, storefront: true, receiptId });
+    await processInboundMessage(business, {
+      fromPhone: identity.phone, contactName: identity.account?.name, textBody: text, interactiveId, cartQuantity, storefront: true, receiptId,
+    });
   } catch (error) {
     if (receiptId) {
       await query(
@@ -122,5 +126,5 @@ export async function POST(request: Request, { params }: Context) {
     }
     throw error;
   }
-  return conversation(business.id, phone);
+  return conversation(business.id, identity);
 }

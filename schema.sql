@@ -104,6 +104,27 @@ CREATE TABLE IF NOT EXISTS storefront_receipts (
   bytes BYTEA NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS storefront_accounts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  phone TEXT NOT NULL,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until TIMESTAMPTZ,
+  UNIQUE (business_id, email),
+  UNIQUE (business_id, phone)
+);
+
+CREATE TABLE IF NOT EXISTS storefront_account_sessions (
+  token_hash TEXT PRIMARY KEY,
+  account_id UUID NOT NULL REFERENCES storefront_accounts(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_storefront_account_sessions_account ON storefront_account_sessions(account_id);
+
 CREATE TABLE IF NOT EXISTS orders (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
