@@ -5,8 +5,9 @@ import { useParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { formatMoney } from "@/lib/currency";
 import { itemSubtotal, type OrderItem } from "@/lib/order-items";
+import { orderFulfillmentLabels, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
-import { CheckCircle2, Clock, CreditCard, MapPin, Package, Phone, Truck, UtensilsCrossed } from "lucide-react";
+import { CheckCircle2, Clock, CreditCard, MapPin, Package, Phone, Truck, Utensils, UtensilsCrossed } from "lucide-react";
 
 const OsmDeliveryMap = dynamic(() => import("@/components/OsmDeliveryMap"), { ssr: false });
 
@@ -20,7 +21,8 @@ interface TrackOrder {
   subtotal: number;
   shipping: number;
   total: number;
-  status: "pending" | "paid" | "preparing" | "on_the_way" | "shipped" | "delivered" | "cancelled";
+  status: "pending" | "paid" | "preparing" | "ready" | "on_the_way" | "shipped" | "delivered" | "cancelled";
+  fulfillmentMode: OrderFulfillment | null;
   driverName: string | null;
   driverPhone: string | null;
   customerFirstName: string;
@@ -48,11 +50,18 @@ const STEPS = [
   { key: "delivered", label: "Entregado", icon: Package },
 ];
 
+const LOCAL_STEPS = [
+  { key: "paid", label: "Confirmado", icon: CheckCircle2 },
+  STEPS[1],
+  { key: "ready", label: "Listo en el local", icon: Package },
+  { key: "delivered", label: "Servido", icon: Utensils },
+];
+
 function getStepIndex(status: TrackOrder["status"]): number {
   if (status === "pending") return 0;
   if (status === "paid") return 1;
   if (status === "preparing") return 2;
-  if (status === "on_the_way" || status === "shipped") return 3;
+  if (status === "ready" || status === "on_the_way" || status === "shipped") return 3;
   if (status === "delivered") return 4;
   return -1;
 }
@@ -108,6 +117,8 @@ export default function PublicOrderTrackerPage() {
   }
 
   const currentStep = getStepIndex(order.status);
+  const dineIn = order.fulfillmentMode === "dine_in";
+  const steps = dineIn ? LOCAL_STEPS : STEPS;
 
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-6">
@@ -115,7 +126,7 @@ export default function PublicOrderTrackerPage() {
         <header className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-xs uppercase tracking-wider text-emerald-400 font-semibold">
-              Seguimiento Delivery en Vivo
+              {dineIn ? "Seguimiento del pedido en el local" : "Seguimiento del pedido"}
             </div>
             <h1 className="text-xl font-bold text-white mt-0.5">
               {order.businessName} · Pedido #{order.shortId}
@@ -157,7 +168,7 @@ export default function PublicOrderTrackerPage() {
             </div>
           ) : (
             <div className="grid grid-cols-4 gap-2">
-              {STEPS.map((st, idx) => {
+              {steps.map((st, idx) => {
                 const stepNum = idx + 1;
                 const active = currentStep >= stepNum;
                 const isCurrent = currentStep === stepNum;
@@ -165,6 +176,7 @@ export default function PublicOrderTrackerPage() {
                 return (
                   <div
                     key={st.key}
+                    aria-current={isCurrent ? "step" : undefined}
                     className={`p-3 rounded-xl border text-center space-y-1.5 transition ${
                       isCurrent
                         ? "bg-emerald-500/15 border-emerald-400 text-white"
@@ -184,12 +196,12 @@ export default function PublicOrderTrackerPage() {
           {order.status === "pending" && (
             <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl p-3">
               {order.paymentMethod === "cash"
-                ? "⏳ El negocio recibió tu pedido. Paga en efectivo al recibirlo."
+                ? `⏳ El negocio recibió tu pedido. ${dineIn ? "Paga en efectivo en el local." : "Paga en efectivo al recibirlo."}`
                 : "⏳ Tu pedido fue recibido y está esperando confirmación de pago o aceptación del local."}
             </div>
           )}
 
-          {order.driverName && (
+          {!dineIn && order.driverName && (
             <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2">
                 <Truck className="w-4 h-4 text-sky-300" />
@@ -233,32 +245,43 @@ export default function PublicOrderTrackerPage() {
             </div>
             {order.paymentMethod && (
               <div className="text-slate-300">
-                {paymentMethodLabel(order.paymentMethod, order.transferProvider)}
+                {paymentMethodLabel(order.paymentMethod, order.transferProvider, order.fulfillmentMode)}
                 {order.paymentMethod === "cash" && order.status !== "cancelled" &&
                   (order.paidAt ? " · Pagado" : " · Pendiente de cobro")}
               </div>
             )}
           </div>
 
-          <div className="space-y-1">
-            <div className="text-slate-400 flex items-center gap-1">
-              <MapPin className="w-3.5 h-3.5 text-emerald-400" />
-              Dirección de entrega
-            </div>
-            <div className="text-slate-200 font-medium">
-              {order.ciudad} · {order.direccion}
-            </div>
-            {order.distanceKm && (
-              <div className="text-emerald-300">
-                📏 Distancia: {order.distanceKm} km
-                {order.durationMin ? ` · ⏱️ Trayecto ~${order.durationMin} min` : ""}
+          {dineIn ? (
+            <div className="space-y-1">
+              <div className="flex items-center gap-1 text-slate-400">
+                <Utensils className="h-3.5 w-3.5 text-emerald-400" />
+                {orderFulfillmentLabels.dine_in}
               </div>
-            )}
-          </div>
+              <p className="font-medium text-slate-200">{order.businessName}</p>
+              {order.storeAddress && <p className="text-slate-300">{order.storeAddress}</p>}
+            </div>
+          ) : (
+            <div className="space-y-1">
+              <div className="text-slate-400 flex items-center gap-1">
+                <MapPin className="w-3.5 h-3.5 text-emerald-400" />
+                Dirección de entrega
+              </div>
+              <div className="text-slate-200 font-medium">
+                {order.ciudad} · {order.direccion}
+              </div>
+              {order.distanceKm && (
+                <div className="text-emerald-300">
+                  📏 Distancia: {order.distanceKm} km
+                  {order.durationMin ? ` · ⏱️ Trayecto ~${order.durationMin} min` : ""}
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         {/* Map */}
-        {order.customerLat != null && order.customerLng != null && (
+        {!dineIn && order.customerLat != null && order.customerLng != null && (
           <section className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
             <OsmDeliveryMap
               storeLat={order.storeLat}

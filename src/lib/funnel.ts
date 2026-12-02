@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import { query, withTransaction } from "./db";
 import { formatMoney } from "./currency";
 import { itemSubtotal, orderProductNames, type OrderItem } from "./order-items";
+import { orderFulfillmentLabels, type OrderFulfillment } from "./order-fulfillment";
 import {
   paymentMethodLabel,
   transferProviderLabels,
@@ -429,6 +430,7 @@ export async function processInboundMessage(
     "REGISTRAR_CEDULA_ACTUAL",
     "REGISTRAR_CEDULA_CONFIRMAR",
     "CHECKOUT_NOMBRE",
+    "CHECKOUT_NOMBRE_LOCAL",
     "CHECKOUT_CORREO",
     "CHECKOUT_CIUDAD",
     "CHECKOUT_DIRECCION",
@@ -741,12 +743,14 @@ export async function processInboundMessage(
       total: string;
       payment_method: PaymentMethod | null;
       transfer_provider: TransferProvider | null;
+      fulfillment_mode: OrderFulfillment | null;
       paid_at: string | null;
       driver_name: string | null;
       product_name: string;
       items: OrderItem[];
     }>(
-      `SELECT o.id, o.status, o.total, o.payment_method, o.transfer_provider, o.paid_at, o.driver_name, o.items, p.name AS product_name
+      `SELECT o.id, o.status, o.total, o.payment_method, o.transfer_provider, o.fulfillment_mode,
+              o.paid_at, o.driver_name, o.items, p.name AS product_name
        FROM orders o
        JOIN products p ON p.id = o.product_id
        WHERE o.business_id = $1 AND o.customer_phone = $2 AND o.status <> 'cancelled'
@@ -763,22 +767,24 @@ export async function processInboundMessage(
       return { session, replies };
     }
     const ord = ordRes.rows[0];
+    const dineIn = ord.fulfillment_mode === "dine_in";
     const statusLabels: Record<string, string> = {
       pending: "⏳ Pendiente de pago / confirmación",
       paid: "✅ Pagado / Confirmado",
       preparing: "🍳 En preparación en cocina",
+      ready: "✅ Listo en el local",
       on_the_way: "🛵 Domiciliario en camino",
       shipped: "🛵 Enviado / En camino",
-      delivered: "✅ Entregado",
+      delivered: dineIn ? "✅ Servido" : "✅ Entregado",
     };
     const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
     const trackLine =
-      business.delivery_tracking_enabled !== false
+      dineIn || business.delivery_tracking_enabled !== false
         ? `\n📍 Seguimiento en vivo:\n${appBase}/pedido/${ord.id}`
         : "";
     const driverLine = ord.driver_name ? `\n🛵 Domiciliario: *${ord.driver_name}*` : "";
     const paymentLine = ord.payment_method
-      ? `\nPago: *${paymentMethodLabel(ord.payment_method, ord.transfer_provider)}*${ord.payment_method === "cash" && !ord.paid_at ? " · pendiente de cobro" : ""}`
+      ? `\nPago: *${paymentMethodLabel(ord.payment_method, ord.transfer_provider, ord.fulfillment_mode)}*${ord.payment_method === "cash" && !ord.paid_at ? " · pendiente de cobro" : ""}`
       : "";
     await emit(
       sendWhatsAppButtons(
@@ -1289,8 +1295,10 @@ export async function processInboundMessage(
     const method = paymentChoice[1] as PaymentMethod;
     const id = paymentChoice[2];
     const provider = (paymentChoice[3] ?? null) as TransferProvider | null;
-    const { rows: [order] } = await query<{ type: "fisico" | "digital"; total: string; payment_method: PaymentMethod | null }>(
-      `SELECT type, total, payment_method FROM orders
+    const { rows: [order] } = await query<{
+      type: "fisico" | "digital"; total: string; payment_method: PaymentMethod | null; fulfillment_mode: OrderFulfillment | null;
+    }>(
+      `SELECT type, total, payment_method, fulfillment_mode FROM orders
        WHERE id = $1 AND business_id = $2 AND session_id = $3 AND status = 'pending' AND paid_at IS NULL`,
       [id, business.id, session.id]
     );
@@ -1335,13 +1343,17 @@ export async function processInboundMessage(
         "Pagar con Wompi", checkoutUrl
       ));
     } else if (method === "cash") {
+      const dineIn = order.fulfillment_mode === "dine_in";
+      const cashMessage = dineIn
+        ? "Elegiste pagar en efectivo en el local."
+        : "Elegiste pagar en efectivo al recibir tu pedido.";
       await emit(sendWhatsAppButtons(waConfig, input.fromPhone,
-        `💵 *Pedido #${shortId}* · ${amount}\nElegiste pagar en efectivo al recibir tu pedido.`,
+        `💵 *Pedido #${shortId}* · ${amount}\n${cashMessage}`,
         [{ id: "VER_MI_PEDIDO", title: "📍 Ver mi pedido" }, { id: "VOLVER_INICIO", title: "Menú principal" }]
       ));
       if (business.alert_phone && !waConfig.dryRun) {
         await sendWhatsAppText(waConfig, business.alert_phone,
-          `💵 Pedido #${shortId} · ${amount}\nEl cliente eligió efectivo contra entrega.`
+          `💵 Pedido #${shortId} · ${amount}\nPago: ${paymentMethodLabel("cash", null, order.fulfillment_mode)}.`
         );
       }
     } else {
@@ -1543,6 +1555,36 @@ export async function processInboundMessage(
     : null;
   const selectedProduct = prodRes?.rows[0];
 
+  if (checkoutFromCart && selectedProduct) {
+    const moved = await query(
+      `UPDATE sessions SET step = 'CHECKOUT_ENTREGA', selected_product_id = $2,
+               captured_data = '{}'::jsonb, last_interaction = NOW()
+       WHERE id = $1 AND step = 'CARRITO'`,
+      [session.id, selectedProduct.id]
+    );
+    if (moved.rowCount) {
+      await emit(sendWhatsAppButtons(waConfig, input.fromPhone, "¿Cómo quieres recibir tu pedido?", [
+        { id: "CHECKOUT_DOMICILIO", title: "A domicilio" },
+        { id: "CHECKOUT_LOCAL", title: orderFulfillmentLabels.dine_in },
+      ]));
+    }
+    return { session, replies };
+  }
+
+  const dineInChoice = input.interactiveId === "CHECKOUT_LOCAL";
+  const deliveryChoice = input.interactiveId === "CHECKOUT_DOMICILIO";
+  if ((dineInChoice || deliveryChoice) && session.step === "CHECKOUT_ENTREGA" && selectedProduct?.type === "fisico") {
+    const moved = await query(
+      `UPDATE sessions SET step = $2, last_interaction = NOW() WHERE id = $1 AND step = 'CHECKOUT_ENTREGA'`,
+      [session.id, dineInChoice ? "CHECKOUT_NOMBRE_LOCAL" : "CHECKOUT_INICIAR_DOMICILIO"]
+    );
+    if (!moved.rowCount) return { session, replies };
+    if (dineInChoice) {
+      await emit(sendWhatsAppText(waConfig, input.fromPhone, "🍽️ Pedido para comer en el local. ¿A nombre de quién va?"));
+      return { session, replies };
+    }
+  }
+
   const promptSavedCustomer = async (cust: CustomerRow) => {
     if (!selectedProduct) {
       await sendWelcome();
@@ -1594,14 +1636,13 @@ export async function processInboundMessage(
     );
   };
 
-  if (input.interactiveId === "COMPRAR_AHORA" || checkoutFromCart) {
+  if (input.interactiveId === "COMPRAR_AHORA" ||
+      (deliveryChoice && ["CHECKOUT_ENTREGA", "CHECKOUT_INICIAR_DOMICILIO"].includes(session.step) && selectedProduct?.type === "fisico")) {
     if (!selectedProduct) {
       await sendWelcome();
       return { session, replies };
     }
-    if (checkoutFromCart) {
-      await updateSession(session.id, { selectedProductId: selectedProduct.id });
-    } else if (selectedProduct.type === "fisico") {
+    if (!deliveryChoice && selectedProduct.type === "fisico") {
       const notice = session.step === "DETALLE"
         ? await changeCart(business.id, session.id, selectedProduct.id, 1, input.waMessageId)
         : undefined;
@@ -2190,6 +2231,11 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
+  if (session.step === "CHECKOUT_NOMBRE_LOCAL" && textValue && selectedProduct?.type === "fisico" && !input.interactiveId && !input.location) {
+    await createOrderAndSendPayment(business, session, selectedProduct, { nombre: textValue }, waConfig, emit, "dine_in");
+    return { session, replies };
+  }
+
   if (session.step === "CHECKOUT_NOMBRE" && textValue) {
     const captured: Record<string, string> = { ...(session.captured_data || {}), nombre: textValue };
     const phoneKey = resolveCustomerPhoneKey(input.fromPhone, captured.contactPhone);
@@ -2435,16 +2481,19 @@ async function createOrderAndSendPayment(
   product: ProductRow,
   captured: Record<string, string>,
   waConfig: WhatsAppSendConfig,
-  emit: (p: Promise<OutboundUiMessage & { waMessageId?: string }>) => Promise<void>
+  emit: (p: Promise<OutboundUiMessage & { waMessageId?: string }>) => Promise<void>,
+  fulfillmentMode: OrderFulfillment = "delivery"
 ) {
   const mode = business.shipping_mode || "on_delivery";
+  const dineIn = fulfillmentMode === "dine_in";
+  const needsDelivery = product.type === "fisico" && !dineIn;
   const finalCaptured: Record<string, string> = Object.fromEntries(
     Object.entries(captured).filter(([k, v]) => !k.startsWith("_") && typeof v === "string")
   ) as Record<string, string>;
 
   // Calcular distancia con OpenStreetMap / OSRM si el negocio y el cliente tienen coordenadas
   if (
-    product.type === "fisico" &&
+    needsDelivery &&
     business.store_lat != null &&
     business.store_lng != null &&
     finalCaptured.customer_lat &&
@@ -2461,7 +2510,7 @@ async function createOrderAndSendPayment(
   }
 
   let shipping = 0;
-  if (product.type === "fisico") {
+  if (needsDelivery) {
     if (mode === "zones" && finalCaptured.shipping_override !== undefined) {
       shipping = Number(finalCaptured.shipping_override || 0);
     } else if (mode === "distance" && finalCaptured.distance_km) {
@@ -2496,11 +2545,11 @@ async function createOrderAndSendPayment(
     const subtotal = itemSubtotal(items);
     const total = (Math.round(subtotal * 100) + Math.round(shipping * 100)) / 100;
     const { rows: [order] } = await client.query<{ id: string }>(
-      `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, shipping, total, status, customer_data, items)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10)
+      `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, shipping, total, status, customer_data, items, fulfillment_mode)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10, $11)
        RETURNING id`,
       [business.id, session.id, items[0].productId, session.phone, product.type, subtotal, shipping, total,
-        JSON.stringify(finalCaptured), JSON.stringify(items)]
+        JSON.stringify(finalCaptured), JSON.stringify(items), product.type === "fisico" ? fulfillmentMode : null]
     );
     await client.query(
       `UPDATE sessions SET step = 'ESPERANDO_PAGO', captured_data = $2, cart_items = $3,
@@ -2528,7 +2577,7 @@ async function createOrderAndSendPayment(
   const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
 
   const trackingLine =
-    product.type === "fisico" && business.delivery_tracking_enabled !== false
+    product.type === "fisico" && (dineIn || business.delivery_tracking_enabled !== false)
       ? `\n\n📍 *Sigue tu pedido en tiempo real aquí:*\n${appBase}/pedido/${fullOrderId}`
       : "";
 
@@ -2544,8 +2593,10 @@ async function createOrderAndSendPayment(
   });
 
   const distTag = finalCaptured.distance_km ? ` · 📏 ${finalCaptured.distance_km} km` : "";
-  const shippingLine =
-    mode === "on_delivery"
+  const fulfillmentLine =
+    dineIn
+      ? `🍽️ *Comer en el local*${business.store_address ? `\n📍 ${business.store_address}` : ""}`
+      : mode === "on_delivery"
       ? `🛵 Domicilio (${finalCaptured.ciudad || ""}${distTag}): *Según recorrido*`
       : mode === "distance"
       ? finalCaptured.distance_km
@@ -2558,12 +2609,12 @@ async function createOrderAndSendPayment(
   const summary =
     product.type === "digital"
       ? `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nTotal a pagar: *${formatMoney(total, business.currency)}*`
-      : `🧾 *Pedido #${orderId}*\nProductos: ${orderSummary}\n${shippingLine}\nTotal productos${shipping > 0 ? " + domicilio" : ""}: *${formatMoney(total, business.currency)}*${trackingLine}`;
+      : `🧾 *Pedido #${orderId}*\nProductos: ${orderSummary}\n${fulfillmentLine}\nTotal productos${shipping > 0 ? " + domicilio" : ""}: *${formatMoney(total, business.currency)}*${trackingLine}`;
 
   await emit(
     sendWhatsAppButtons(waConfig, session.phone, `${summary}\n\n¿Cómo quieres pagar?`, [
       ...(product.type === "fisico" && business.cash_on_delivery_enabled !== false
-        ? [{ id: `PAGO_cash_${fullOrderId}`, title: "Efectivo al recibir" }] : []),
+        ? [{ id: `PAGO_cash_${fullOrderId}`, title: dineIn ? "Efectivo en el local" : "Efectivo al recibir" }] : []),
       { id: `PAGO_transfer_${fullOrderId}`, title: paymentMethodLabel("transfer") },
       ...(orderWompiCheckoutUrl(business, fullOrderId, total)
         ? [{ id: `PAGO_wompi_${fullOrderId}`, title: "Tarjeta en línea" }] : []),
@@ -2572,10 +2623,11 @@ async function createOrderAndSendPayment(
 
   // Notificar al dueño si tiene alert_phone configurado
   if (business.alert_phone && !waConfig.dryRun) {
+    const fulfillmentNote = product.type === "fisico" ? `\nModalidad: ${orderFulfillmentLabels[fulfillmentMode]}` : "";
     await sendWhatsAppText(
       waConfig,
       business.alert_phone,
-      `🔔 Nuevo pedido #${orderId} en *${business.name}*\nCliente: ${finalCaptured.nombre || session.phone}\nProductos: ${productsLabel}${distTag}\nTotal: ${formatMoney(total, business.currency)}`
+      `🔔 Nuevo pedido #${orderId} en *${business.name}*\nCliente: ${finalCaptured.nombre || session.phone}${fulfillmentNote}\nProductos: ${productsLabel}${distTag}\nTotal: ${formatMoney(total, business.currency)}`
     );
   }
 }
@@ -2590,6 +2642,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
     type: "digital" | "fisico";
     status: string;
     payment_method: PaymentMethod | null;
+    fulfillment_mode: OrderFulfillment | null;
     paid_at: string | null;
     total: string;
     customer_data: Record<string, string>;
@@ -2618,7 +2671,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
            status_updated_at = CASE WHEN status = 'pending' THEN NOW() ELSE status_updated_at END,
            paid_at = NOW(), payment_ref = COALESCE($2, payment_ref)
        WHERE id = $1 AND paid_at IS NULL
-         AND (status = 'pending' OR (payment_method = 'cash' AND status IN ('preparing', 'on_the_way', 'shipped', 'delivered')))
+         AND (status = 'pending' OR (payment_method = 'cash' AND status IN ('preparing', 'ready', 'on_the_way', 'shipped', 'delivered')))
          AND ($2::text IS NULL OR (status = 'pending' AND payment_ref = 'ORD_' || id::text
            AND (payment_method IS NULL OR payment_method = 'wompi')))
        RETURNING payment_method`,
@@ -2664,13 +2717,17 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
     await query("UPDATE orders SET status = 'delivered', status_updated_at = NOW() WHERE id = $1", [order.id]);
     deliveredMessage = sent;
   } else {
+    const dineIn = order.fulfillment_mode === "dine_in";
     const trackLine =
-      business.delivery_tracking_enabled !== false
+      dineIn || business.delivery_tracking_enabled !== false
         ? `\n\n📍 Sigue tu pedido en vivo:\n${appBase}/pedido/${order.id}`
         : "";
-    const msg = approved.payment_method === "cash"
-      ? `✅ *¡Pago confirmado (#${shortId})!*\nRegistramos tu pago en efectivo. ¡Gracias por tu compra!`
-      : `✅ *¡Pago confirmado (#${shortId})!*\nTu pedido de *${orderProductNames(order.items, product.name)}* pasó a cocina/preparación para envío hacia *${order.customer_data?.direccion || ""}, ${order.customer_data?.ciudad || ""}*. Te avisaremos por aquí cada avance.${trackLine}`;
+    const preparation = dineIn
+      ? "Tu pedido es para comer en el local. Te avisaremos cuando esté listo."
+      : `Tu pedido de *${orderProductNames(order.items, product.name)}* pasó a cocina/preparación para envío hacia *${order.customer_data?.direccion || ""}, ${order.customer_data?.ciudad || ""}*. Te avisaremos por aquí cada avance.`;
+    const msg = `✅ *¡Pago confirmado (#${shortId})!*\n${approved.payment_method === "cash"
+      ? "Registramos tu pago en efectivo. ¡Gracias por tu compra!"
+      : `${preparation}${trackLine}`}`;
     const sent = await sendWhatsAppText(waConfig, order.customer_phone, msg);
     await saveMessage({
       businessId: business.id,

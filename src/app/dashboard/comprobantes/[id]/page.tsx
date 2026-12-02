@@ -6,6 +6,7 @@ import { query } from "@/lib/db";
 import { itemSubtotal, type OrderItem } from "@/lib/order-items";
 import { receiptReviewUrl } from "@/lib/payment-review-link";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
+import { orderFulfillmentLabels, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { requireClientBusiness } from "@/lib/tenant";
 import ReceiptReviewActions from "@/components/ReceiptReviewActions";
 
@@ -23,10 +24,11 @@ export default async function PaymentReview({ params, searchParams }: {
   const { rows: [order] } = await query<{
     id: string; receipt_id: string; product_name: string; items: OrderItem[];
     payment_method: PaymentMethod | null; transfer_provider: TransferProvider | null;
+    fulfillment_mode: OrderFulfillment | null;
     total: string; subtotal: string; shipping: string; status: string; customer_data: { nombre?: string };
   }>(
     `SELECT o.id, a.receipt_id, p.name AS product_name, o.items, o.total, o.subtotal, o.shipping, o.status, o.customer_data,
-            o.payment_method, o.transfer_provider
+            o.payment_method, o.transfer_provider, o.fulfillment_mode
      FROM orders o JOIN order_receipt_alerts a ON a.order_id = o.id JOIN products p ON p.id = o.product_id
      WHERE o.id = $1 AND o.business_id = $2`,
     [id, businessId]
@@ -36,8 +38,8 @@ export default async function PaymentReview({ params, searchParams }: {
   const imageUrl = `/api/tienda/${encodeURIComponent(ctx.business.slug)}/comprobante/${order.receipt_id}`;
   const currency = ctx.business.currency || "COP";
   const status = order.status === "pending" ? "Pendiente de validar" : ({
-    paid: "Pagado", preparing: "En preparación", on_the_way: "En camino", shipped: "Enviado",
-    delivered: "Entregado", cancelled: "Cancelado",
+    paid: "Pagado", preparing: "En preparación", ready: "Listo en el local", on_the_way: "En camino", shipped: "Enviado",
+    delivered: order.fulfillment_mode === "dine_in" ? "Servido" : "Entregado", cancelled: "Cancelado",
   } as Record<string, string>)[order.status] || order.status;
 
   return (
@@ -47,7 +49,8 @@ export default async function PaymentReview({ params, searchParams }: {
         <p className="text-sm text-slate-300">{ctx.business.name}</p>
         <h1 className="text-xl font-bold">Pedido #{order.id.slice(0, 8).toUpperCase()}</h1>
         <p className="mt-1 text-sm text-amber-300">{status}</p>
-        {order.payment_method && <p className="mt-1 text-sm text-slate-300">{paymentMethodLabel(order.payment_method, order.transfer_provider)}</p>}
+        {order.fulfillment_mode && <p className="mt-1 text-sm text-slate-300">{orderFulfillmentLabels[order.fulfillment_mode]}</p>}
+        {order.payment_method && <p className="mt-1 text-sm text-slate-300">{paymentMethodLabel(order.payment_method, order.transfer_provider, order.fulfillment_mode)}</p>}
       </header>
       <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
         <h2 className="mb-2 font-semibold">Resumen del pedido</h2>

@@ -30,7 +30,8 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
        ) recent ORDER BY created_at, id`, [businessId, session.id]
     ),
     query(
-      `SELECT o.id, o.items, p.name AS product_name, o.total, o.status, o.payment_method, o.transfer_provider, o.paid_at, o.created_at
+      `SELECT o.id, o.items, p.name AS product_name, o.total, o.status, o.fulfillment_mode,
+              o.payment_method, o.transfer_provider, o.paid_at, o.created_at
        FROM orders o JOIN products p ON p.id = o.product_id
        WHERE o.business_id = $1 AND o.session_id = $2
        ORDER BY o.created_at DESC LIMIT 25`, [businessId, session.id]

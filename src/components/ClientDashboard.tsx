@@ -7,6 +7,7 @@ import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
 import { buildModuleDefaults } from "@/lib/templates";
 import { demoProductImages } from "@/lib/demo-product-images";
 import type { OrderItem } from "@/lib/order-items";
+import { orderFulfillmentLabels, type OrderFulfillment } from "@/lib/order-fulfillment";
 import {
   maxTransferAccountLength,
   paymentMethodLabel,
@@ -162,6 +163,7 @@ interface Order {
   total: string;
   status: string;
   payment_method: PaymentMethod | null;
+  fulfillment_mode: OrderFulfillment | null;
   transfer_provider: TransferProvider | null;
   paid_at: string | null;
   driver_name?: string | null;
@@ -213,7 +215,7 @@ function OrderReceiptDialog({ order, imageUrl, currency, onClose, onConfirm }: {
             Pedido #{order.id.slice(0, 8).toUpperCase()} · {formatMoney(order.total, currency)}
           </p>
           {order.payment_method && (
-            <p className="mt-1 text-xs text-slate-300">{paymentMethodLabel(order.payment_method, order.transfer_provider)}</p>
+            <p className="mt-1 text-xs text-slate-300">{paymentMethodLabel(order.payment_method, order.transfer_provider, order.fulfillment_mode)}</p>
           )}
         </div>
         <button type="button" aria-label="Cerrar comprobante" onClick={() => dialogRef.current?.close()} className="rounded-lg p-2 hover:bg-slate-800">
@@ -1151,10 +1153,12 @@ export default function ClientDashboard({
       notify(
         status === "preparing"
           ? "Pedido pasado a cocina (cliente notificado)"
+          : status === "ready"
+          ? "Pedido listo en el local (cliente notificado)"
           : status === "on_the_way"
           ? "Domiciliario enviado (cliente notificado)"
           : status === "delivered"
-          ? "Pedido marcado como entregado"
+          ? "Pedido completado"
           : "Pedido actualizado"
       );
     }
@@ -2686,7 +2690,7 @@ export default function ClientDashboard({
                       onChange={(e) => setBiz({ ...biz, cash_on_delivery_enabled: e.target.checked })}
                       className="accent-emerald-500 w-4 h-4"
                     />
-                    <span>Aceptar efectivo contra entrega</span>
+                    <span>Aceptar efectivo al recibir o en el local</span>
                   </label>
                 )}
                 <fieldset className="space-y-2">
@@ -3069,13 +3073,15 @@ export default function ClientDashboard({
                   </thead>
                   <tbody className="divide-y divide-slate-800">
                     {orders.map((o) => {
+                      const dineIn = o.fulfillment_mode === "dine_in";
                       const statusMeta: Record<string, { label: string; cls: string }> = {
                         pending: { label: "Pendiente", cls: "bg-amber-500/20 text-amber-300" },
                         paid: { label: "Pagado", cls: "bg-emerald-500/20 text-emerald-300" },
                         preparing: { label: "🍳 En cocina", cls: "bg-orange-500/20 text-orange-300" },
+                        ready: { label: "Listo en el local", cls: "bg-teal-500/20 text-teal-300" },
                         on_the_way: { label: "🛵 En camino", cls: "bg-sky-500/20 text-sky-300" },
                         shipped: { label: "🛵 Enviado", cls: "bg-sky-500/20 text-sky-300" },
-                        delivered: { label: "✅ Entregado", cls: "bg-emerald-600/25 text-emerald-300" },
+                        delivered: { label: dineIn ? "Servido" : "✅ Entregado", cls: "bg-emerald-600/25 text-emerald-300" },
                         cancelled: { label: "Cancelado", cls: "bg-red-500/20 text-red-300" },
                       };
                       const st = statusMeta[o.status] || {
@@ -3092,7 +3098,7 @@ export default function ClientDashboard({
                               )) : o.product_name}
                             </div>
                             <div className="text-slate-400 font-mono">
-                              #{o.id.slice(0, 8).toUpperCase()} · {o.type}{isStorefrontPhone(o.customer_phone) ? " · Tienda web" : ""}
+                              #{o.id.slice(0, 8).toUpperCase()} · {o.type === "fisico" ? orderFulfillmentLabels[o.fulfillment_mode ?? "delivery"] : o.type}{isStorefrontPhone(o.customer_phone) ? " · Tienda web" : ""}
                             </div>
                           </td>
                           <td className="p-3">
@@ -3101,12 +3107,12 @@ export default function ClientDashboard({
                               {o.customer_data?.correo ||
                                 `${o.customer_data?.ciudad || ""} ${o.customer_data?.direccion || ""}`}
                             </div>
-                            {o.customer_data?.distance_km && (
+                            {!dineIn && o.customer_data?.distance_km && (
                               <div className="text-emerald-400 font-medium mt-0.5">
                                 📏 {o.customer_data.distance_km} km de distancia
                               </div>
                             )}
-                            {o.driver_name && (
+                            {!dineIn && o.driver_name && (
                               <div className="text-sky-300 mt-0.5">
                                 🛵 {o.driver_name} {o.driver_phone ? `(${o.driver_phone})` : ""}
                               </div>
@@ -3115,7 +3121,7 @@ export default function ClientDashboard({
                           <td className="p-3 font-semibold text-emerald-400">
                             {formatMoney(o.total, biz.currency)}
                             {o.payment_method && (
-                              <div className="mt-1 font-normal text-slate-300">{paymentMethodLabel(o.payment_method, o.transfer_provider)}</div>
+                              <div className="mt-1 font-normal text-slate-300">{paymentMethodLabel(o.payment_method, o.transfer_provider, o.fulfillment_mode)}</div>
                             )}
                             {cashDue && <div className="mt-0.5 text-amber-300">Pendiente de cobro</div>}
                             {o.payment_method === "cash" && o.paid_at && o.status !== "paid" && (
@@ -3138,7 +3144,7 @@ export default function ClientDashboard({
                                 <ExternalLink className="w-3 h-3" />
                               </Link>
                             )}
-                            {o.customer_data?.customer_lat && o.customer_data?.customer_lng && (
+                            {!dineIn && o.customer_data?.customer_lat && o.customer_data?.customer_lng && (
                               <button
                                 onClick={() => setMapOrder(o)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-500/40 text-sky-300 hover:bg-sky-500/10 cursor-pointer"
@@ -3166,7 +3172,7 @@ export default function ClientDashboard({
                                 {cashDue ? "Registrar cobro" : "Confirmar Pago"}
                               </button>
                             )}
-                            {(o.status === "paid" || (o.status === "pending" && (cashDue || o.payment_method === null))) &&
+                            {(o.status === "paid" || (o.status === "pending" && (cashDue || (!dineIn && o.payment_method === null)))) &&
                               o.type === "fisico" && (
                                 <button
                                   onClick={() => updateOrderStatus(o.id, "preparing")}
@@ -3175,7 +3181,15 @@ export default function ClientDashboard({
                                   🍳 En cocina
                                 </button>
                               )}
-                            {(o.status === "preparing" || o.status === "paid") &&
+                            {dineIn && o.status === "preparing" && (
+                              <button
+                                onClick={() => updateOrderStatus(o.id, "ready")}
+                                className="px-2.5 py-1.5 rounded-lg bg-teal-500/20 border border-teal-500/40 text-teal-300 font-semibold cursor-pointer"
+                              >
+                                Marcar listo
+                              </button>
+                            )}
+                            {!dineIn && (o.status === "preparing" || o.status === "paid") &&
                               o.type === "fisico" && (
                                 <button
                                   onClick={() =>
@@ -3189,13 +3203,13 @@ export default function ClientDashboard({
                                   🛵 Enviar Domiciliario
                                 </button>
                               )}
-                            {(o.status === "on_the_way" || o.status === "shipped") &&
+                            {(dineIn ? o.status === "ready" : o.status === "on_the_way" || o.status === "shipped") &&
                               o.type === "fisico" && (
                                 <button
                                   onClick={() => updateOrderStatus(o.id, "delivered")}
                                   className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
                                 >
-                                  ✅ Entregado
+                                  {dineIn ? "Marcar servido" : "✅ Entregado"}
                                 </button>
                               )}
                           </td>

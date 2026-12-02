@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import type { OrderItem } from "@/lib/order-items";
+import type { OrderFulfillment } from "@/lib/order-fulfillment";
 import { orderWompiCheckoutUrl } from "@/lib/wompi";
 import type { PaymentMethod, TransferProvider } from "@/lib/payment-methods";
 
@@ -17,6 +18,7 @@ export async function GET(
     id: string;
     status: string;
     type: string;
+    fulfillment_mode: OrderFulfillment | null;
     subtotal: string;
     shipping: string;
     total: string;
@@ -41,7 +43,7 @@ export async function GET(
     wompi_integrity_secret: string | null;
     wompi_events_secret: string | null;
   }>(
-    `SELECT o.id, o.status, o.type, o.subtotal, o.shipping, o.total, o.customer_data,
+    `SELECT o.id, o.status, o.type, o.fulfillment_mode, o.subtotal, o.shipping, o.total, o.customer_data,
             o.payment_method, o.transfer_provider, o.payment_ref, o.paid_at,
             o.driver_name, o.driver_phone, o.created_at, o.status_updated_at,
             p.name AS product_name, o.items,
@@ -80,6 +82,7 @@ export async function GET(
       shipping: Number(r.shipping),
       total: Number(r.total),
       status: r.status,
+      fulfillmentMode: r.type === "fisico" ? r.fulfillment_mode ?? "delivery" : null,
       paymentMethod: r.payment_method,
       transferProvider: r.transfer_provider,
       paidAt: r.paid_at,

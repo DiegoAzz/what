@@ -239,7 +239,8 @@ CREATE TABLE IF NOT EXISTS orders (
   subtotal NUMERIC(12,2) NOT NULL,
   shipping NUMERIC(12,2) NOT NULL DEFAULT 0,
   total NUMERIC(12,2) NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'preparing', 'on_the_way', 'shipped', 'delivered', 'cancelled')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'preparing', 'ready', 'on_the_way', 'shipped', 'delivered', 'cancelled')),
+  fulfillment_mode TEXT CHECK (fulfillment_mode IS NULL OR (type = 'fisico' AND fulfillment_mode IN ('delivery', 'dine_in'))),
   customer_data JSONB NOT NULL DEFAULT '{}'::jsonb,
   items JSONB NOT NULL DEFAULT '[]'::jsonb,
   payment_ref TEXT,
@@ -263,8 +264,11 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS transfer_provider TEXT CHECK (
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_phone TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfillment_mode TEXT CHECK (
+  fulfillment_mode IS NULL OR (type = 'fisico' AND fulfillment_mode IN ('delivery', 'dine_in'))
+);
 ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_status_check;
-ALTER TABLE orders ADD CONSTRAINT orders_status_check CHECK (status IN ('pending', 'paid', 'preparing', 'on_the_way', 'shipped', 'delivered', 'cancelled'));
+ALTER TABLE orders ADD CONSTRAINT orders_status_check CHECK (status IN ('pending', 'paid', 'preparing', 'ready', 'on_the_way', 'shipped', 'delivered', 'cancelled'));
 
 CREATE TABLE IF NOT EXISTS order_receipt_alerts (
   order_id UUID PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,

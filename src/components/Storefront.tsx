@@ -5,6 +5,7 @@ import { Download, MessageCircle, Paperclip, Send, ShoppingBag, Smile, Volume2, 
 import { useChatSounds } from "@/lib/chat-sounds";
 import { formatMoney } from "@/lib/currency";
 import type { OrderItem } from "@/lib/order-items";
+import { orderFulfillmentLabels, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import type { StorefrontMessageUi } from "@/lib/storefront-channel";
 
@@ -23,6 +24,7 @@ type ChatOrder = {
   total: string;
   status: string;
   payment_method: PaymentMethod | null;
+  fulfillment_mode: OrderFulfillment | null;
   transfer_provider: TransferProvider | null;
   paid_at: string | null;
 };
@@ -37,7 +39,7 @@ type ChatState = {
 type AccountMode = "register" | "login";
 type InstallPrompt = Event & { prompt: () => Promise<unknown> };
 const orderLabels: Record<string, string> = {
-  pending: "Pendiente de pago", paid: "Pagado", preparing: "En preparación", on_the_way: "En camino",
+  pending: "Pendiente de pago", paid: "Pagado", preparing: "En preparación", ready: "Listo en el local", on_the_way: "En camino",
   shipped: "Enviado", delivered: "Entregado", cancelled: "Cancelado",
 };
 const emojis = [
@@ -435,13 +437,18 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                   <a className="font-bold text-sky-900 underline" href={`/pedido/${order.id}`}>Pedido #{order.id.slice(0, 8).toUpperCase()}</a>
                   <p>{order.items.length ? order.items.map(({ quantity: units, name: product }) => `${units} × ${product}`).join(", ") : order.product_name}</p>
                   <p className="font-semibold">{formatMoney(order.total, currency)}</p>
+                  {order.fulfillment_mode && (
+                    <p className="text-xs text-slate-600">{orderFulfillmentLabels[order.fulfillment_mode]}</p>
+                  )}
                   <p className="text-xs text-slate-600">
                     {order.payment_method === "cash" && order.status === "pending"
-                      ? "Pedido recibido" : orderLabels[order.status] ?? order.status}
+                      ? "Pedido recibido"
+                      : order.fulfillment_mode === "dine_in" && order.status === "delivered"
+                        ? "Servido" : orderLabels[order.status] ?? order.status}
                   </p>
                   {order.payment_method && (
                     <p className="text-xs text-slate-600">
-                      {paymentMethodLabel(order.payment_method, order.transfer_provider)}
+                      {paymentMethodLabel(order.payment_method, order.transfer_provider, order.fulfillment_mode)}
                       {order.payment_method === "cash" && order.status !== "cancelled" &&
                         (order.paid_at ? " · Pagado" : " · Pendiente de cobro")}
                     </p>

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { fulfillOrderPaid } from "@/lib/funnel";
+import type { OrderFulfillment } from "@/lib/order-fulfillment";
 import { requireClientBusiness } from "@/lib/tenant";
 import { isStorefrontPhone } from "@/lib/storefront-channel";
 import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
@@ -38,13 +39,14 @@ export async function PATCH(request: Request) {
     session_id: string;
     customer_phone: string;
     type: "digital" | "fisico";
-    product_id: string;
+    fulfillment_mode: OrderFulfillment | null;
   }>(
-    "SELECT id, session_id, customer_phone, type, product_id FROM orders WHERE id = $1 AND business_id = $2",
+    "SELECT id, session_id, customer_phone, type, fulfillment_mode FROM orders WHERE id = $1 AND business_id = $2",
     [orderId, ctx.business.id]
   );
   if (ownRes.rowCount === 0) return NextResponse.json({ error: "Pedido no encontrado" }, { status: 404 });
   const ord = ownRes.rows[0];
+  const dineIn = ord.fulfillment_mode === "dine_in";
 
   const webOrder = isStorefrontPhone(ord.customer_phone);
   const waConfig = buildWhatsAppConfig(ctx.business, webOrder);
@@ -55,7 +57,7 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ ...result, simulated, webOrder });
   }
 
-  if (["pending", "preparing", "on_the_way", "shipped", "delivered", "cancelled"].includes(status)) {
+  if (["pending", "preparing", "ready", "on_the_way", "shipped", "delivered", "cancelled"].includes(status)) {
     const driverName = body.driverName !== undefined ? String(body.driverName).trim() || null : null;
     const driverPhone =
       body.driverPhone !== undefined ? String(body.driverPhone).trim() || null : null;
@@ -66,14 +68,26 @@ export async function PATCH(request: Request) {
            status_updated_at = NOW(),
            driver_name = COALESCE($3, driver_name),
            driver_phone = COALESCE($4, driver_phone)
-       WHERE id = $1 AND (
-         $2 NOT IN ('preparing', 'on_the_way', 'shipped', 'delivered') OR status <> 'pending'
-         OR payment_method IS NULL OR payment_method = 'cash'
-       )`,
-      [orderId, status, driverName, driverPhone]
+       WHERE id = $1 AND CASE
+         WHEN fulfillment_mode = 'dine_in' THEN CASE $2
+           WHEN 'preparing' THEN status = 'paid' OR (status = 'pending' AND payment_method = 'cash')
+           WHEN 'ready' THEN status = 'preparing'
+           WHEN 'delivered' THEN status = 'ready'
+           WHEN 'cancelled' THEN status NOT IN ('delivered', 'cancelled')
+           ELSE FALSE
+         END
+         ELSE $2 <> 'ready' AND (
+           $2 NOT IN ('preparing', 'on_the_way', 'shipped', 'delivered') OR status <> 'pending'
+           OR payment_method IS NULL OR payment_method = 'cash'
+         )
+       END`,
+      [orderId, status, dineIn ? null : driverName, dineIn ? null : driverPhone]
     );
     if (!updated.rowCount) {
-      return NextResponse.json({ error: "Confirma el pago antes de avanzar el pedido." }, { status: 409 });
+      const error = dineIn || status === "ready"
+        ? "Este cambio no está disponible para el estado o la modalidad del pedido."
+        : "Confirma el pago antes de avanzar el pedido.";
+      return NextResponse.json({ error }, { status: 409 });
     }
 
     const shortId = orderId.slice(0, 8).toUpperCase();
@@ -82,20 +96,24 @@ export async function PATCH(request: Request) {
       ""
     );
     const trackLine =
-      ord.type === "fisico" && ctx.business.delivery_tracking_enabled !== false
+      ord.type === "fisico" && (dineIn || ctx.business.delivery_tracking_enabled !== false)
         ? `\n\n📍 Sigue tu pedido en vivo:\n${appBase}/pedido/${orderId}`
         : "";
 
     let notifyMsg = "";
     if (status === "preparing") {
-      notifyMsg = `🍳 *Pedido #${shortId} en preparación*\nEn *${ctx.business.name}* ya estamos preparando tu pedido. Te avisamos apenas salga el domiciliario.${trackLine}`;
+      const nextUpdate = dineIn ? "Te avisamos cuando esté listo en el local." : "Te avisamos apenas salga el domiciliario.";
+      notifyMsg = `🍳 *Pedido #${shortId} en preparación*\nEn *${ctx.business.name}* ya estamos preparando tu pedido. ${nextUpdate}${trackLine}`;
+    } else if (status === "ready") {
+      notifyMsg = `🍽️ *¡Tu pedido #${shortId} está listo en el local!*\nEstá listo para servir en *${ctx.business.name}*.${trackLine}`;
     } else if (status === "on_the_way" || status === "shipped") {
       const driverPart = driverName
         ? `\nDomiciliario: *${driverName}*${driverPhone ? ` (${driverPhone})` : ""}`
         : "";
       notifyMsg = `🛵 *¡Tu pedido #${shortId} va en camino!*\nSalió de *${ctx.business.name}* hacia tu dirección.${driverPart}${trackLine}`;
     } else if (status === "delivered") {
-      notifyMsg = `✅ *¡Pedido #${shortId} entregado!*\nGracias por pedir en *${ctx.business.name}*. ¡Que lo disfrutes!`;
+      const delivered = dineIn ? "servido" : "entregado";
+      notifyMsg = `✅ *¡Pedido #${shortId} ${delivered}!*\nGracias por pedir en *${ctx.business.name}*. ¡Que lo disfrutes!`;
     }
 
     if (notifyMsg) {
