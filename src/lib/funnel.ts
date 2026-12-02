@@ -2,7 +2,7 @@ import type { PoolClient } from "pg";
 import { query, withTransaction } from "./db";
 import { formatMoney } from "./currency";
 import { itemSubtotal, orderProductNames, type OrderItem } from "./order-items";
-import { orderFulfillmentLabels, type OrderFulfillment } from "./order-fulfillment";
+import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "./order-fulfillment";
 import {
   paymentMethodLabel,
   transferProviderLabels,
@@ -432,6 +432,7 @@ export async function processInboundMessage(
     "REGISTRAR_CEDULA_CONFIRMAR",
     "CHECKOUT_NOMBRE",
     "CHECKOUT_NOMBRE_LOCAL",
+    "CHECKOUT_NOMBRE_RECOGIDA",
     "CHECKOUT_CORREO",
     "CHECKOUT_CIUDAD",
     "CHECKOUT_DIRECCION",
@@ -704,6 +705,69 @@ export async function processInboundMessage(
     await emit(sendWhatsAppButtons(waConfig, input.fromPhone, summary, cartButtons));
   };
 
+  const repeatOrder = /^REPETIR_PEDIDO_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(input.interactiveId ?? "");
+  if (repeatOrder && input.storefront) {
+    const { rows: [order] } = await query<{ type: "fisico" | "digital"; items: OrderItem[]; product_id: string; product_name: string }>(
+      `SELECT o.type, o.items, o.product_id, p.name AS product_name
+       FROM orders o JOIN products p ON p.id = o.product_id
+       WHERE o.id = $1 AND o.session_id = $2 AND o.business_id = $3`,
+      [repeatOrder[1], session.id, business.id]
+    );
+    if (!order) {
+      await emit(sendWhatsAppText(waConfig, input.fromPhone, "No encontré ese pedido en tu historial."), false);
+      return { session, replies };
+    }
+    if (order.type === "digital") {
+      const { rows: [product] } = await query<ProductRow>(
+        "SELECT * FROM products WHERE id = $1 AND business_id = $2 AND active AND type = 'digital'",
+        [order.product_id, business.id]
+      );
+      if (!product || business.enable_digital === false) {
+        await emit(sendWhatsAppText(waConfig, input.fromPhone, `*${order.product_name}* ya no está disponible.`), false);
+        return { session, replies };
+      }
+      await updateSession(session.id, { step: "DETALLE", selectedProductId: product.id });
+      await emit(sendWhatsAppButtons(waConfig, input.fromPhone,
+        `*Repetir pedido*\n${product.name}\nPrecio actual: *${formatMoney(product.price, business.currency)}*`,
+        [{ id: "COMPRAR_AHORA", title: "Comprar ahora" }, { id: "VOLVER_INICIO", title: "Menú principal" }],
+        product.image_url || undefined
+      ));
+      return { session, replies };
+    }
+    if (business.enable_physical === false) {
+      await emit(sendWhatsAppText(waConfig, input.fromPhone, "Los productos de ese pedido ya no están disponibles."), false);
+      return { session, replies };
+    }
+    const quantities = new Map<string, { name: string; quantity: number }>();
+    for (const item of order.items.length ? order.items : [{ productId: order.product_id, name: order.product_name, quantity: 1 }]) {
+      const quantity = (quantities.get(item.productId)?.quantity ?? 0) + item.quantity;
+      quantities.set(item.productId, { name: item.name, quantity });
+    }
+    const requested = [...quantities].map(([productId, { quantity }]) => ({ productId, quantity }));
+    const unavailable = await withTransaction(async (client) => {
+      await client.query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE", [session.id]);
+      const lines = await loadCartLines(business.id, requested, client);
+      const unavailable = lines.filter((line) => line.stock < line.quantity);
+      if (unavailable.length) return unavailable;
+      await client.query(
+        "UPDATE sessions SET cart_items = $2, step = 'CARRITO', selected_product_id = NULL WHERE id = $1",
+        [session.id, JSON.stringify(requested)]
+      );
+      return [];
+    });
+    if (unavailable.length) {
+      const details = unavailable.map(({ productId, stock, quantity }) =>
+        `• ${quantities.get(productId)?.name}: ${stock ? `quedan ${stock} de ${quantity}` : "agotado o retirado"}`
+      ).join("\n");
+      await emit(sendWhatsAppText(waConfig, input.fromPhone,
+        `Por ahora no puedo repetir todo el pedido.\n${details}\n\nPuedes elegir otros productos desde el catálogo.`
+      ), false);
+    } else {
+      await showCart("Cargué los productos de tu pedido anterior. Revisa las cantidades y los precios actuales antes de confirmar.");
+    }
+    return { session, replies };
+  }
+
   const isQueueKeyword = [
     "turno actual",
     "por cual turno van",
@@ -768,19 +832,19 @@ export async function processInboundMessage(
       return { session, replies };
     }
     const ord = ordRes.rows[0];
-    const dineIn = ord.fulfillment_mode === "dine_in";
+    const local = isLocalFulfillment(ord.fulfillment_mode);
     const statusLabels: Record<string, string> = {
       pending: "⏳ Pendiente de pago / confirmación",
       paid: "✅ Pagado / Confirmado",
       preparing: "🍳 En preparación en cocina",
-      ready: "✅ Listo en el local",
+      ready: `✅ ${orderReadyLabel(ord.fulfillment_mode)}`,
       on_the_way: "🛵 Domiciliario en camino",
       shipped: "🛵 Enviado / En camino",
-      delivered: dineIn ? "✅ Servido" : "✅ Entregado",
+      delivered: `✅ ${orderCompletedLabel(ord.fulfillment_mode)}`,
     };
     const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
     const trackLine =
-      dineIn || business.delivery_tracking_enabled !== false
+      local || business.delivery_tracking_enabled !== false
         ? `\n📍 Seguimiento en vivo:\n${appBase}/pedido/${ord.id}`
         : "";
     const driverLine = ord.driver_name ? `\n🛵 Domiciliario: *${ord.driver_name}*` : "";
@@ -1345,7 +1409,8 @@ export async function processInboundMessage(
       ));
     } else if (method === "cash") {
       const dineIn = order.fulfillment_mode === "dine_in";
-      const cashMessage = dineIn
+      const cashMessage = order.fulfillment_mode === "pickup" ? "Elegiste pagar en efectivo al recoger tu pedido."
+        : dineIn
         ? "Elegiste pagar en efectivo en el local."
         : "Elegiste pagar en efectivo al recibir tu pedido.";
       await emit(sendWhatsAppButtons(waConfig, input.fromPhone,
@@ -1566,19 +1631,21 @@ export async function processInboundMessage(
     if (moved.rowCount) {
       await emit(sendWhatsAppButtons(waConfig, input.fromPhone, "¿Cómo quieres recibir tu pedido?", [
         { id: "CHECKOUT_DOMICILIO", title: "A domicilio" },
-        { id: "CHECKOUT_LOCAL", title: orderFulfillmentLabels.dine_in },
+        { id: "CHECKOUT_LOCAL", title: orderFulfillmentLabels.pickup },
       ]));
     }
     return { session, replies };
   }
 
-  const dineInChoice = input.interactiveId === "CHECKOUT_LOCAL";
+  const pickupChoice = input.interactiveId === "CHECKOUT_LOCAL";
   const deliveryChoice = input.interactiveId === "CHECKOUT_DOMICILIO";
-  if (dineInChoice && session.step === "CHECKOUT_ENTREGA" && selectedProduct?.type === "fisico") {
-    await emit(sendWhatsAppButtons(
-      waConfig, input.fromPhone, "🍽️ Escanea el QR de tu mesa para abrir el menú y hacer el pedido en el local.",
-      [{ id: "CHECKOUT_DOMICILIO", title: "A domicilio" }, { id: "CARRITO_VER", title: "Volver al carrito" }]
-    ));
+  if (pickupChoice && session.step === "CHECKOUT_ENTREGA" && selectedProduct?.type === "fisico") {
+    const moved = await query(
+      `UPDATE sessions SET step = 'CHECKOUT_NOMBRE_RECOGIDA', last_interaction = NOW()
+       WHERE id = $1 AND step = 'CHECKOUT_ENTREGA'`,
+      [session.id]
+    );
+    if (moved.rowCount) await emit(sendWhatsAppText(waConfig, input.fromPhone, "¿A qué nombre dejamos el pedido para recoger?"));
     return { session, replies };
   }
   if (deliveryChoice && session.step === "CHECKOUT_ENTREGA" && selectedProduct?.type === "fisico") {
@@ -1643,7 +1710,7 @@ export async function processInboundMessage(
 
   if (input.interactiveId === "COMPRAR_AHORA" ||
       (deliveryChoice && ["CHECKOUT_ENTREGA", "CHECKOUT_INICIAR_DOMICILIO"].includes(session.step) && selectedProduct?.type === "fisico")) {
-    if (!selectedProduct) {
+    if (!selectedProduct || (selectedProduct.type === "digital" && (!selectedProduct.active || business.enable_digital === false))) {
       await sendWelcome();
       return { session, replies };
     }
@@ -2236,8 +2303,10 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
-  if (session.step === "CHECKOUT_NOMBRE_LOCAL" && textValue && selectedProduct?.type === "fisico" && !input.interactiveId && !input.location) {
-    await createOrderAndSendPayment(business, session, selectedProduct, { nombre: textValue }, waConfig, emit, "dine_in");
+  if (["CHECKOUT_NOMBRE_LOCAL", "CHECKOUT_NOMBRE_RECOGIDA"].includes(session.step) &&
+      textValue && selectedProduct?.type === "fisico" && !input.interactiveId && !input.location) {
+    const fulfillment = session.step === "CHECKOUT_NOMBRE_RECOGIDA" ? "pickup" : "dine_in";
+    await createOrderAndSendPayment(business, session, selectedProduct, { nombre: textValue }, waConfig, emit, fulfillment);
     return { session, replies };
   }
 
@@ -2490,8 +2559,8 @@ async function createOrderAndSendPayment(
   fulfillmentMode: OrderFulfillment = "delivery"
 ) {
   const mode = business.shipping_mode || "on_delivery";
-  const dineIn = fulfillmentMode === "dine_in";
-  const needsDelivery = product.type === "fisico" && !dineIn;
+  const local = isLocalFulfillment(fulfillmentMode);
+  const needsDelivery = product.type === "fisico" && !local;
   const finalCaptured: Record<string, string> = Object.fromEntries(
     Object.entries(captured).filter(([k, v]) => !k.startsWith("_") && typeof v === "string")
   ) as Record<string, string>;
@@ -2544,9 +2613,18 @@ async function createOrderAndSendPayment(
     if (lines.some((line) => line.stock < line.quantity)) {
       return { kind: "unavailable", hasCart } as const;
     }
+    let digitalPrice = Number(product.price);
+    if (product.type === "digital") {
+      const { rows: [available] } = await client.query<{ price: string }>(
+        `SELECT price FROM products WHERE id = $1 AND business_id = $2 AND active AND type = 'digital' FOR SHARE`,
+        [product.id, business.id]
+      );
+      if (!available || business.enable_digital === false) return { kind: "unavailable", hasCart } as const;
+      digitalPrice = Number(available.price);
+    }
     const items: OrderItem[] = product.type === "fisico"
       ? lines.map(({ productId, quantity, name, unitPrice }) => ({ productId, quantity, name, unitPrice }))
-      : [{ productId: product.id, quantity: 1, name: product.name, unitPrice: Number(product.price) }];
+      : [{ productId: product.id, quantity: 1, name: product.name, unitPrice: digitalPrice }];
     const subtotal = itemSubtotal(items);
     const total = (Math.round(subtotal * 100) + Math.round(shipping * 100)) / 100;
     const { rows: [order] } = await client.query<{ id: string }>(
@@ -2568,8 +2646,10 @@ async function createOrderAndSendPayment(
   if (created.kind === "unavailable") {
     await updateSession(session.id, { step: created.hasCart ? "CARRITO" : "CATALOGO" });
     await emit(sendWhatsAppButtons(
-      waConfig, session.phone, "Cambió la disponibilidad de un producto. Revisa las unidades antes de continuar.",
-      created.hasCart ? cartButtons : [{ id: "CAT_FISICO", title: "Ver catálogo" }]
+      waConfig, session.phone, created.hasCart
+        ? "Cambió la disponibilidad de un producto. Revisa las unidades antes de continuar."
+        : "Este producto ya no está disponible.",
+      created.hasCart ? cartButtons : [{ id: product.type === "digital" ? "CAT_DIGITAL" : "CAT_FISICO", title: "Ver catálogo" }]
     ));
     return;
   }
@@ -2582,7 +2662,7 @@ async function createOrderAndSendPayment(
   const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
 
   const trackingLine =
-    product.type === "fisico" && (dineIn || business.delivery_tracking_enabled !== false)
+    product.type === "fisico" && (local || business.delivery_tracking_enabled !== false)
       ? `\n\n📍 *Sigue tu pedido en tiempo real aquí:*\n${appBase}/pedido/${fullOrderId}`
       : "";
 
@@ -2599,8 +2679,8 @@ async function createOrderAndSendPayment(
 
   const distTag = finalCaptured.distance_km ? ` · 📏 ${finalCaptured.distance_km} km` : "";
   const fulfillmentLine =
-    dineIn
-      ? `🍽️ *Comer en el local*${business.store_address ? `\n📍 ${business.store_address}` : ""}`
+    local
+      ? `📍 *${orderFulfillmentLabels[fulfillmentMode]}*${business.store_address ? `\n${business.store_address}` : ""}`
       : mode === "on_delivery"
       ? `🛵 Domicilio (${finalCaptured.ciudad || ""}${distTag}): *Según recorrido*`
       : mode === "distance"
@@ -2619,7 +2699,7 @@ async function createOrderAndSendPayment(
   await emit(
     sendWhatsAppButtons(waConfig, session.phone, `${summary}\n\n¿Cómo quieres pagar?`, [
       ...(product.type === "fisico" && business.cash_on_delivery_enabled !== false
-        ? [{ id: `PAGO_cash_${fullOrderId}`, title: dineIn ? "Efectivo en el local" : "Efectivo al recibir" }] : []),
+        ? [{ id: `PAGO_cash_${fullOrderId}`, title: local ? paymentMethodLabel("cash", null, fulfillmentMode) : "Efectivo al recibir" }] : []),
       { id: `PAGO_transfer_${fullOrderId}`, title: paymentMethodLabel("transfer") },
       ...(orderWompiCheckoutUrl(business, fullOrderId, total)
         ? [{ id: `PAGO_wompi_${fullOrderId}`, title: "Tarjeta en línea" }] : []),
@@ -2725,13 +2805,15 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
     await query("UPDATE orders SET status = 'delivered', status_updated_at = NOW() WHERE id = $1", [order.id]);
     deliveredMessage = sent;
   } else {
-    const dineIn = order.fulfillment_mode === "dine_in";
+    const local = isLocalFulfillment(order.fulfillment_mode);
     const trackLine =
-      dineIn || business.delivery_tracking_enabled !== false
+      local || business.delivery_tracking_enabled !== false
         ? `\n\n📍 Sigue tu pedido en vivo:\n${appBase}/pedido/${order.id}`
         : "";
-    const preparation = dineIn
-      ? "Tu pedido es para comer en el local. Te avisaremos cuando esté listo."
+    const preparation = local
+      ? order.fulfillment_mode === "pickup"
+        ? "Tu pedido es para recoger en el local. Te avisaremos cuando puedas pasar por él."
+        : "Tu pedido es para comer en el local. Te avisaremos cuando esté listo."
       : `Tu pedido de *${orderProductNames(order.items, product.name)}* pasó a cocina/preparación para envío hacia *${order.customer_data?.direccion || ""}, ${order.customer_data?.ciudad || ""}*. Te avisaremos por aquí cada avance.`;
     const msg = `✅ *¡Pago confirmado (#${shortId})!*\n${approved.payment_method === "cash"
       ? "Registramos tu pago en efectivo. ¡Gracias por tu compra!"

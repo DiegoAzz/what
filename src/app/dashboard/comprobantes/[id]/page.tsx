@@ -6,7 +6,7 @@ import { query } from "@/lib/db";
 import { itemSubtotal, type OrderItem } from "@/lib/order-items";
 import { receiptReviewUrl } from "@/lib/payment-review-link";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
-import { orderFulfillmentLabels, type OrderFulfillment } from "@/lib/order-fulfillment";
+import { orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { requireClientBusiness } from "@/lib/tenant";
 import ReceiptReviewActions from "@/components/ReceiptReviewActions";
 
@@ -38,8 +38,8 @@ export default async function PaymentReview({ params, searchParams }: {
   const imageUrl = `/api/tienda/${encodeURIComponent(ctx.business.slug)}/comprobante/${order.receipt_id}`;
   const currency = ctx.business.currency || "COP";
   const status = order.status === "pending" ? "Pendiente de validar" : ({
-    paid: "Pagado", preparing: "En preparación", ready: "Listo en el local", on_the_way: "En camino", shipped: "Enviado",
-    delivered: order.fulfillment_mode === "dine_in" ? "Servido" : "Entregado", cancelled: "Cancelado",
+    paid: "Pagado", preparing: "En preparación", ready: orderReadyLabel(order.fulfillment_mode), on_the_way: "En camino", shipped: "Enviado",
+    delivered: orderCompletedLabel(order.fulfillment_mode), cancelled: "Cancelado",
   } as Record<string, string>)[order.status] || order.status;
 
   return (

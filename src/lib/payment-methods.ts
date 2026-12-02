@@ -20,6 +20,7 @@ export const transferProviders = Object.keys(transferProviderLabels) as Transfer
 export const maxTransferAccountLength = 500;
 
 export function paymentMethodLabel(method: PaymentMethod, provider?: TransferProvider | null, fulfillment?: OrderFulfillment | null) {
+  if (method === "cash" && fulfillment === "pickup") return "Efectivo al recoger";
   if (method === "cash" && fulfillment === "dine_in") return "Efectivo en el local";
   return method === "transfer" && provider
     ? `${paymentMethodLabels.transfer} · ${transferProviderLabels[provider]}`

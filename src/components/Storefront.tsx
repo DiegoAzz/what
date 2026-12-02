@@ -1,11 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Download, MessageCircle, Paperclip, Send, ShoppingBag, Smile, Volume2, VolumeX, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, MessageCircle, Paperclip, RotateCcw, Send, ShoppingBag, Smile, Volume2, VolumeX, X } from "lucide-react";
 import { useChatSounds } from "@/lib/chat-sounds";
 import { formatMoney } from "@/lib/currency";
 import type { OrderItem } from "@/lib/order-items";
-import { orderFulfillmentLabels, type OrderFulfillment } from "@/lib/order-fulfillment";
+import { orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import type { StorefrontMessageUi } from "@/lib/storefront-channel";
 
@@ -32,6 +32,7 @@ type ChatState = {
   account: { name: string; email: string } | null;
   messages: ChatMessage[];
   orders: ChatOrder[];
+  orderHistory: { page: number; pages: number };
   actions: string[];
   step: string;
   paused: boolean;
@@ -67,6 +68,10 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [panel, setPanel] = useState<"chat" | "orders">("chat");
+  const [ordersPage, setOrdersPage] = useState(1);
+  const conversationUrl = `${api}?ordersPage=${ordersPage}`;
+  const history = chat?.orderHistory;
+  const loadingOrders = Boolean(history && ordersPage !== history.page);
   const [installPrompt, setInstallPrompt] = useState<InstallPrompt | null>(null);
   const [installHelp, setInstallHelp] = useState(false);
   const [installed, setInstalled] = useState(false);
@@ -84,6 +89,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
     const previous = previousMessages.current;
     previousMessages.current = new Set(next.messages.map(({ id }) => id));
     setChat(next);
+    setOrdersPage(next.orderHistory?.page ?? 1);
     if (source === "history") return;
     if (source === "send") playSound("sent");
     if (previous && next.messages.some(({ id, sender }) => sender !== "customer" && !previous.has(id))) {
@@ -99,7 +105,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
       activeRequest = true;
       const revision = sendRevision.current;
       try {
-        const response = await fetch(api, { signal: controller.signal, cache: "no-store" });
+        const response = await fetch(conversationUrl, { signal: controller.signal, cache: "no-store" });
         const data = await response.json();
         if (controller.signal.aborted || sending.current || revision !== sendRevision.current) return;
         if (response.ok) showChat(data, "poll");
@@ -116,7 +122,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
       clearInterval(timer);
       controller.abort();
     };
-  }, [api, showChat]);
+  }, [conversationUrl, showChat]);
 
   useEffect(() => {
     if ("serviceWorker" in navigator) {
@@ -146,7 +152,12 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
     if (viewport) viewport.scrollTop = viewport.scrollHeight;
   }, [latestId, panel]);
 
-  async function send(message: { text?: string; action?: string; quantity?: number } | FormData) {
+  function goToOrdersPage(page: number) {
+    sendRevision.current++;
+    setOrdersPage(page);
+  }
+
+  async function send(message: { text?: string; action?: string; quantity?: number; repeatOrderId?: string } | FormData) {
     if (sending.current) return false;
     unlockSounds();
     sending.current = true;
@@ -155,7 +166,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
     setError("");
     try {
       const isFile = message instanceof FormData;
-      const response = await fetch(api, {
+      const response = await fetch(conversationUrl, {
         method: "POST",
         headers: isFile ? undefined : { "Content-Type": "application/json" },
         body: isFile ? message : JSON.stringify(message),
@@ -228,7 +239,8 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
       setQuantity("1");
       setError("");
       setAccountMode(null);
-      const fresh = await fetch(api, { cache: "no-store" });
+      setOrdersPage(1);
+      const fresh = await fetch(`${api}?ordersPage=1`, { cache: "no-store" });
       if (fresh.ok) showChat(await fresh.json(), "history");
       else setError("No se pudo actualizar el chat. Se reintentará automáticamente.");
     } catch {
@@ -428,7 +440,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
             </form>
           </section>
 
-          <section aria-labelledby="store-orders" className={`${panel === "orders" ? "block" : "hidden lg:block"} self-start rounded-2xl border border-stone-200 bg-white p-4 shadow-sm`}>
+          <section aria-labelledby="store-orders" aria-busy={loadingOrders} className={`${panel === "orders" ? "block" : "hidden lg:block"} self-start rounded-2xl border border-stone-200 bg-white p-4 shadow-sm`}>
             <h2 id="store-orders" className="mb-3 flex items-center gap-2 font-bold"><ShoppingBag className="size-4" /> Mis pedidos</h2>
             {!chat?.orders.length && <p className="text-sm text-slate-600">Tus pedidos aparecerán aquí.</p>}
             <ul className="divide-y divide-stone-200">
@@ -443,8 +455,9 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                   <p className="text-xs text-slate-600">
                     {order.payment_method === "cash" && order.status === "pending"
                       ? "Pedido recibido"
-                      : order.fulfillment_mode === "dine_in" && order.status === "delivered"
-                        ? "Servido" : orderLabels[order.status] ?? order.status}
+                      : order.status === "delivered" ? orderCompletedLabel(order.fulfillment_mode)
+                        : order.status === "ready" ? orderReadyLabel(order.fulfillment_mode)
+                          : orderLabels[order.status] ?? order.status}
                   </p>
                   {order.payment_method && (
                     <p className="text-xs text-slate-600">
@@ -453,9 +466,46 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                         (order.paid_at ? " · Pagado" : " · Pendiente de cobro")}
                     </p>
                   )}
+                  <button
+                    type="button"
+                    disabled={busy || loadingOrders}
+                    onClick={() => {
+                      setPanel("chat");
+                      void send({ repeatOrderId: order.id });
+                    }}
+                    aria-label={`Repetir pedido #${order.id.slice(0, 8).toUpperCase()}`}
+                    className="mt-1 inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-stone-300 px-2.5 text-xs font-semibold text-sky-900 hover:bg-stone-100 disabled:opacity-45"
+                  >
+                    <RotateCcw className="size-3.5" /> Repetir pedido
+                  </button>
                 </li>
               ))}
             </ul>
+            {history && history.pages > 1 && (
+              <nav aria-label="Páginas de pedidos" className="mt-2 flex items-center justify-between gap-2 border-t border-stone-200 pt-3">
+                <button
+                  type="button"
+                  aria-label="Página anterior"
+                  disabled={busy || loadingOrders || history.page === 1}
+                  onClick={() => goToOrdersPage(history.page - 1)}
+                  className="grid size-11 shrink-0 place-items-center rounded-lg border border-stone-300 hover:bg-stone-100 disabled:opacity-40"
+                >
+                  <ChevronLeft className="size-5" />
+                </button>
+                <p aria-live="polite" className="text-center text-xs text-slate-600">
+                  {loadingOrders ? "Cargando…" : `Página ${history.page} de ${history.pages}`}
+                </p>
+                <button
+                  type="button"
+                  aria-label="Página siguiente"
+                  disabled={busy || loadingOrders || history.page === history.pages}
+                  onClick={() => goToOrdersPage(history.page + 1)}
+                  className="grid size-11 shrink-0 place-items-center rounded-lg border border-stone-300 hover:bg-stone-100 disabled:opacity-40"
+                >
+                  <ChevronRight className="size-5" />
+                </button>
+              </nav>
+            )}
           </section>
         </div>
       </div>

@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { formatMoney } from "@/lib/currency";
 import { itemSubtotal, type OrderItem } from "@/lib/order-items";
-import { orderFulfillmentLabels, type OrderFulfillment } from "@/lib/order-fulfillment";
+import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import { CheckCircle2, Clock, CreditCard, MapPin, Package, Phone, Truck, Utensils, UtensilsCrossed } from "lucide-react";
 
@@ -56,6 +56,13 @@ const LOCAL_STEPS = [
   STEPS[1],
   { key: "ready", label: "Listo en el local", icon: Package },
   { key: "delivered", label: "Servido", icon: Utensils },
+];
+
+const PICKUP_STEPS = [
+  LOCAL_STEPS[0],
+  LOCAL_STEPS[1],
+  { key: "ready", label: orderReadyLabel("pickup"), icon: Package },
+  { key: "delivered", label: orderCompletedLabel("pickup"), icon: CheckCircle2 },
 ];
 
 function getStepIndex(status: TrackOrder["status"]): number {
@@ -118,8 +125,9 @@ export default function PublicOrderTrackerPage() {
   }
 
   const currentStep = getStepIndex(order.status);
-  const dineIn = order.fulfillmentMode === "dine_in";
-  const steps = dineIn ? LOCAL_STEPS : STEPS;
+  const local = isLocalFulfillment(order.fulfillmentMode);
+  const pickup = order.fulfillmentMode === "pickup";
+  const steps = pickup ? PICKUP_STEPS : local ? LOCAL_STEPS : STEPS;
 
   return (
     <main className="min-h-dvh bg-slate-950 px-3 py-4 text-slate-100 sm:p-6">
@@ -127,7 +135,7 @@ export default function PublicOrderTrackerPage() {
         <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5">
           <div className="min-w-0">
             <div className="text-xs uppercase tracking-wider text-emerald-400 font-semibold">
-              {dineIn ? "Seguimiento del pedido en el local" : "Seguimiento del pedido"}
+              {pickup ? "Pedido para recoger" : local ? "Seguimiento del pedido en el local" : "Seguimiento del pedido"}
             </div>
             <h1 className="mt-1 text-xl font-bold leading-tight text-white [overflow-wrap:anywhere]">
               {order.businessName}
@@ -199,12 +207,16 @@ export default function PublicOrderTrackerPage() {
           {order.status === "pending" && (
             <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl p-3">
               {order.tableName ? "El negocio recibió tu pedido. Te avisará cuando esté listo." : order.paymentMethod === "cash"
-                ? `⏳ El negocio recibió tu pedido. ${dineIn ? "Paga en efectivo en el local." : "Paga en efectivo al recibirlo."}`
+                ? `⏳ El negocio recibió tu pedido. ${pickup ? "Paga en efectivo al recogerlo." : local ? "Paga en efectivo en el local." : "Paga en efectivo al recibirlo."}`
                 : "⏳ Tu pedido fue recibido y está esperando confirmación de pago o aceptación del local."}
             </div>
           )}
 
-          {!dineIn && order.driverName && (
+          {pickup && order.status === "ready" && (
+            <p className="rounded-xl border border-emerald-700 bg-emerald-950 p-3 text-sm text-emerald-200">Tu pedido está listo. Puedes pasar a recogerlo en el local.</p>
+          )}
+
+          {!local && order.driverName && (
             <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex min-w-0 items-center gap-2">
                 <Truck className="size-4 shrink-0 text-sky-300" />
@@ -258,11 +270,11 @@ export default function PublicOrderTrackerPage() {
             )}
           </div>
 
-          {dineIn ? (
+          {local ? (
             <div className="min-w-0 space-y-1 border-t border-slate-800 pt-3 [overflow-wrap:anywhere] sm:border-l sm:border-t-0 sm:pl-4 sm:pt-0">
               <div className="flex items-center gap-1 text-slate-400">
                 <Utensils className="h-3.5 w-3.5 text-emerald-400" />
-                {orderFulfillmentLabels.dine_in}
+                {orderFulfillmentLabels[pickup ? "pickup" : "dine_in"]}
               </div>
               <p className="font-medium text-slate-200">{order.businessName}</p>
               {order.storeAddress && <p className="text-slate-300">{order.storeAddress}</p>}
@@ -287,7 +299,7 @@ export default function PublicOrderTrackerPage() {
         </section>
 
         {/* Map */}
-        {!dineIn && order.customerLat != null && order.customerLng != null && (
+        {!local && order.customerLat != null && order.customerLng != null && (
           <section className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
             <OsmDeliveryMap
               storeLat={order.storeLat}

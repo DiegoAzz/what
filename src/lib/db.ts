@@ -252,7 +252,7 @@ CREATE TABLE IF NOT EXISTS orders (
   shipping NUMERIC(12,2) NOT NULL DEFAULT 0,
   total NUMERIC(12,2) NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'preparing', 'ready', 'on_the_way', 'shipped', 'delivered', 'cancelled')),
-  fulfillment_mode TEXT CHECK (fulfillment_mode IS NULL OR (type = 'fisico' AND fulfillment_mode IN ('delivery', 'dine_in'))),
+  fulfillment_mode TEXT,
   customer_data JSONB NOT NULL DEFAULT '{}'::jsonb,
   items JSONB NOT NULL DEFAULT '[]'::jsonb,
   payment_ref TEXT,
@@ -276,8 +276,22 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS transfer_provider TEXT CHECK (
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_phone TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfillment_mode TEXT CHECK (
-  fulfillment_mode IS NULL OR (type = 'fisico' AND fulfillment_mode IN ('delivery', 'dine_in'))
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfillment_mode TEXT;
+DO $$
+DECLARE legacy_constraint TEXT;
+BEGIN
+  FOR legacy_constraint IN
+    SELECT conname FROM pg_constraint
+    WHERE conrelid = 'orders'::regclass AND contype = 'c' AND conname ~ '^orders_check[0-9]*$'
+      AND pg_get_constraintdef(oid) LIKE '%fulfillment_mode%ARRAY[''delivery''::text, ''dine_in''::text]%'
+  LOOP
+    EXECUTE format('ALTER TABLE orders DROP CONSTRAINT %I', legacy_constraint);
+  END LOOP;
+END
+$$;
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_fulfillment_mode_check;
+ALTER TABLE orders ADD CONSTRAINT orders_fulfillment_mode_check CHECK (
+  fulfillment_mode IS NULL OR (type = 'fisico' AND fulfillment_mode IN ('delivery', 'dine_in', 'pickup'))
 );
 ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_status_check;
 ALTER TABLE orders ADD CONSTRAINT orders_status_check CHECK (status IN ('pending', 'paid', 'preparing', 'ready', 'on_the_way', 'shipped', 'delivered', 'cancelled'));
@@ -368,6 +382,7 @@ CREATE INDEX IF NOT EXISTS idx_appointments_biz_date_status ON appointments(busi
 CREATE INDEX IF NOT EXISTS idx_sessions_business_phone ON sessions(business_id, phone);
 CREATE INDEX IF NOT EXISTS idx_mensajes_session_created ON messages(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_orders_business_created ON orders(business_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_session_created ON orders(session_id, created_at DESC, id DESC);
 `;
 
 export async function ensureSchema(): Promise<void> {

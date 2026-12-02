@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
 import { fulfillOrderPaid } from "@/lib/funnel";
-import type { OrderFulfillment } from "@/lib/order-fulfillment";
+import { isLocalFulfillment, orderCompletedLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import type { OrderItem } from "@/lib/order-items";
 import { requireClientBusiness } from "@/lib/tenant";
 import { isStorefrontPhone } from "@/lib/storefront-channel";
@@ -49,7 +49,8 @@ export async function PATCH(request: Request) {
   );
   if (ownRes.rowCount === 0) return NextResponse.json({ error: "Pedido no encontrado" }, { status: 404 });
   const ord = ownRes.rows[0];
-  const dineIn = ord.fulfillment_mode === "dine_in";
+  const local = isLocalFulfillment(ord.fulfillment_mode);
+  const pickup = ord.fulfillment_mode === "pickup";
 
   const webOrder = isStorefrontPhone(ord.customer_phone);
   const waConfig = buildWhatsAppConfig(ctx.business, webOrder);
@@ -93,7 +94,7 @@ export async function PATCH(request: Request) {
            driver_name = COALESCE($3, driver_name),
            driver_phone = COALESCE($4, driver_phone)
        WHERE id = $1 AND CASE
-         WHEN fulfillment_mode = 'dine_in' THEN CASE $2
+         WHEN fulfillment_mode IN ('dine_in', 'pickup') THEN CASE $2
            WHEN 'preparing' THEN status = 'paid' OR (status = 'pending' AND (payment_method = 'cash' OR restaurant_table_id IS NOT NULL))
            WHEN 'ready' THEN status = 'preparing'
            WHEN 'delivered' THEN status = 'ready'
@@ -105,10 +106,10 @@ export async function PATCH(request: Request) {
            OR payment_method IS NULL OR payment_method = 'cash'
          )
        END`,
-      [orderId, status, dineIn ? null : driverName, dineIn ? null : driverPhone]
+      [orderId, status, local ? null : driverName, local ? null : driverPhone]
     );
     if (!updated.rowCount) {
-      const error = dineIn || status === "ready"
+      const error = local || status === "ready"
         ? "Este cambio no está disponible para el estado o la modalidad del pedido."
         : "Confirma el pago antes de avanzar el pedido.";
       return NextResponse.json({ error }, { status: 409 });
@@ -120,23 +121,26 @@ export async function PATCH(request: Request) {
       ""
     );
     const trackLine =
-      ord.type === "fisico" && (dineIn || ctx.business.delivery_tracking_enabled !== false)
+      ord.type === "fisico" && (local || ctx.business.delivery_tracking_enabled !== false)
         ? `\n\n📍 Sigue tu pedido en vivo:\n${appBase}/pedido/${orderId}`
         : "";
 
     let notifyMsg = "";
     if (status === "preparing") {
-      const nextUpdate = dineIn ? "Te avisamos cuando esté listo en el local." : "Te avisamos apenas salga el domiciliario.";
+      const nextUpdate = pickup ? "Te avisamos cuando puedas pasar a recogerlo."
+        : local ? "Te avisamos cuando esté listo en el local." : "Te avisamos apenas salga el domiciliario.";
       notifyMsg = `🍳 *Pedido #${shortId} en preparación*\nEn *${ctx.business.name}* ya estamos preparando tu pedido. ${nextUpdate}${trackLine}`;
     } else if (status === "ready") {
-      notifyMsg = `🍽️ *¡Tu pedido #${shortId} está listo en el local!*\nEstá listo para servir en *${ctx.business.name}*.${trackLine}`;
+      notifyMsg = pickup
+        ? `📦 *¡Tu pedido #${shortId} está listo para recoger!*\nPuedes pasar por *${ctx.business.name}*.${ctx.business.store_address ? `\n📍 ${ctx.business.store_address}` : ""}${trackLine}`
+        : `🍽️ *¡Tu pedido #${shortId} está listo en el local!*\nEstá listo para servir en *${ctx.business.name}*.${trackLine}`;
     } else if (status === "on_the_way" || status === "shipped") {
       const driverPart = driverName
         ? `\nDomiciliario: *${driverName}*${driverPhone ? ` (${driverPhone})` : ""}`
         : "";
       notifyMsg = `🛵 *¡Tu pedido #${shortId} va en camino!*\nSalió de *${ctx.business.name}* hacia tu dirección.${driverPart}${trackLine}`;
     } else if (status === "delivered") {
-      const delivered = dineIn ? "servido" : "entregado";
+      const delivered = orderCompletedLabel(ord.fulfillment_mode).toLowerCase();
       notifyMsg = `✅ *¡Pedido #${shortId} ${delivered}!*\nGracias por pedir en *${ctx.business.name}*. ¡Que lo disfrutes!`;
     }
 

@@ -6,6 +6,8 @@ import { storefrontBusiness, storefrontIdentity, type StorefrontIdentity } from 
 
 type Context = { params: Promise<{ slug: string }> };
 const maxReceiptBytes = 5 * 1024 * 1024;
+const ordersPerPage = 5;
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 
 async function storefrontSession(businessId: string, phone: string | null) {
@@ -16,12 +18,34 @@ async function storefrontSession(businessId: string, phone: string | null) {
   return session;
 }
 
-async function conversation(businessId: string, identity: StorefrontIdentity | null) {
+async function readOrderHistory(businessId: string, sessionId: string, requestedPage: string | null) {
+  const limit = requestedPage === null ? 25 : ordersPerPage;
+  const requested = Number(requestedPage);
+  const { rows: [count] } = await query<{ total: number }>(
+    "SELECT COUNT(*)::integer AS total FROM orders WHERE business_id = $1 AND session_id = $2",
+    [businessId, sessionId]
+  );
+  const pages = Math.max(1, Math.ceil(count.total / limit));
+  const page = Number.isSafeInteger(requested) && requested > 0 ? Math.min(requested, pages) : 1;
+  const orders = await query(
+    `SELECT o.id, o.items, p.name AS product_name, o.total, o.status, o.fulfillment_mode,
+            o.payment_method, o.transfer_provider, o.paid_at, o.created_at
+     FROM orders o JOIN products p ON p.id = o.product_id
+     WHERE o.business_id = $1 AND o.session_id = $2
+     ORDER BY o.created_at DESC, o.id DESC LIMIT $3 OFFSET $4`,
+    [businessId, sessionId, limit, (page - 1) * limit]
+  );
+  return { orders: orders.rows, orderHistory: { page, pages } };
+}
+
+async function conversation(businessId: string, identity: StorefrontIdentity | null, ordersPage: string | null) {
   const account = identity?.account ? { name: identity.account.name, email: identity.account.email } : null;
   const session = await storefrontSession(businessId, identity?.phone ?? null);
-  if (!session) return NextResponse.json({ account, messages: [], orders: [], actions: [], step: "INICIO", paused: false }, privateResponse);
+  if (!session) return NextResponse.json({
+    account, messages: [], orders: [], orderHistory: { page: 1, pages: 1 }, actions: [], step: "INICIO", paused: false,
+  }, privateResponse);
 
-  const [messages, orders] = await Promise.all([
+  const [messages, history] = await Promise.all([
     query(
       `SELECT * FROM (
          SELECT id, sender, content, ui_payload, created_at FROM messages
@@ -29,18 +53,12 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
          ORDER BY created_at DESC, id DESC LIMIT 150
        ) recent ORDER BY created_at, id`, [businessId, session.id]
     ),
-    query(
-      `SELECT o.id, o.items, p.name AS product_name, o.total, o.status, o.fulfillment_mode,
-              o.payment_method, o.transfer_provider, o.paid_at, o.created_at
-       FROM orders o JOIN products p ON p.id = o.product_id
-       WHERE o.business_id = $1 AND o.session_id = $2
-       ORDER BY o.created_at DESC LIMIT 25`, [businessId, session.id]
-    ),
+    readOrderHistory(businessId, session.id, ordersPage),
   ]);
   return NextResponse.json({
     account,
     messages: messages.rows,
-    orders: orders.rows,
+    ...history,
     actions: session.bot_paused ? [] : (session.captured_data?._options ?? []).map(({ id }) => id),
     step: session.step,
     paused: session.bot_paused,
@@ -54,11 +72,11 @@ function receiptMediaType(bytes: Buffer): string | null {
   return null;
 }
 
-export async function GET(_request: Request, { params }: Context) {
+export async function GET(request: Request, { params }: Context) {
   const { slug } = await params;
   const business = await storefrontBusiness(slug);
   if (!business) return NextResponse.json({ error: "Tienda no disponible." }, { status: 404 });
-  return conversation(business.id, await storefrontIdentity(business.id));
+  return conversation(business.id, await storefrontIdentity(business.id), new URL(request.url).searchParams.get("ordersPage"));
 }
 
 export async function POST(request: Request, { params }: Context) {
@@ -108,10 +126,21 @@ export async function POST(request: Request, { params }: Context) {
     const body = await request.json().catch(() => null);
     text = typeof body?.text === "string" ? body.text.trim() : undefined;
     interactiveId = typeof body?.action === "string" ? body.action : undefined;
+    const repeat = body?.repeatOrderId !== undefined;
+    if (repeat) {
+      if (typeof body.repeatOrderId !== "string" || !uuid.test(body.repeatOrderId) || text || interactiveId || !session) {
+        return NextResponse.json({ error: "Pedido inválido." }, { status: 400 });
+      }
+      if (session.bot_paused) {
+        return NextResponse.json({ error: "Termina la atención actual o escribe menú antes de repetir un pedido." }, { status: 409 });
+      }
+      interactiveId = `REPETIR_PEDIDO_${body.repeatOrderId}`;
+      text = `Repetir pedido #${body.repeatOrderId.slice(0, 8).toUpperCase()}`;
+    }
     if ((!text && !interactiveId) || (text?.length ?? 0) > 2000) {
       return NextResponse.json({ error: "Escribe un mensaje de hasta 2.000 caracteres." }, { status: 400 });
     }
-    if (interactiveId && (session?.bot_paused || !session?.captured_data?._options?.some(({ id }) => id === interactiveId))) {
+    if (interactiveId && !repeat && (session?.bot_paused || !session?.captured_data?._options?.some(({ id }) => id === interactiveId))) {
       return NextResponse.json({ error: "Esta opción ya cambió. Vuelve a elegir en el chat." }, { status: 409 });
     }
     if (body?.quantity !== undefined) {
@@ -148,5 +177,5 @@ export async function POST(request: Request, { params }: Context) {
       await notifyOrderReceipt(business.id, orderId).catch(() => console.error("[Aviso de comprobante] No se pudo enviar el aviso"));
     });
   }
-  return conversation(business.id, identity);
+  return conversation(business.id, identity, new URL(request.url).searchParams.get("ordersPage"));
 }

@@ -8,7 +8,7 @@ import { buildModuleDefaults } from "@/lib/templates";
 import { demoProductImages } from "@/lib/demo-product-images";
 import type { OrderItem } from "@/lib/order-items";
 import { getMenuCategory, maxMenuCategoryLength, menuCategories, menuCategoryKey } from "@/lib/menu-categories";
-import { orderFulfillmentLabels, type OrderFulfillment } from "@/lib/order-fulfillment";
+import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import {
   maxTransferAccountLength,
   paymentMethodLabel,
@@ -50,6 +50,8 @@ import {
   QrCode,
   Search,
   Phone,
+  Maximize,
+  Minimize,
 } from "lucide-react";
 
 interface BusinessData {
@@ -454,6 +456,9 @@ export default function ClientDashboard({
   const currentInboxSession = useRef("");
   const [inboxSearch, setInboxSearch] = useState("");
   const [inboxFilter, setInboxFilter] = useState<"all" | "human" | "web">("all");
+  const [inboxExpanded, setInboxExpanded] = useState(false);
+  const inboxWorkspace = useRef<HTMLElement>(null);
+  const nativeInboxFullscreen = useRef(false);
   const inboxScroll = useRef<HTMLDivElement>(null);
   const inboxStickToBottom = useRef(true);
   const [chatMenu, setChatMenu] = useState<{ sessionId: string; x: number; y: number } | null>(null);
@@ -709,7 +714,45 @@ export default function ClientDashboard({
   useLayoutEffect(() => {
     const scroller = inboxScroll.current;
     if (tab === "inbox" && scroller && inboxStickToBottom.current) scroller.scrollTop = scroller.scrollHeight;
-  }, [tab, messages, selectedSessionId]);
+  }, [tab, messages, selectedSessionId, inboxExpanded]);
+
+  useEffect(() => {
+    const trackFullscreen = () => {
+      if (document.fullscreenElement && document.fullscreenElement === inboxWorkspace.current) {
+        nativeInboxFullscreen.current = true;
+      } else if (nativeInboxFullscreen.current) {
+        nativeInboxFullscreen.current = false;
+        setChatMenu(null);
+        setInboxExpanded(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", trackFullscreen);
+    return () => document.removeEventListener("fullscreenchange", trackFullscreen);
+  }, []);
+
+  const exitInboxFullscreen = useCallback(() => {
+    setChatMenu(null);
+    setInboxExpanded(false);
+    if (document.fullscreenElement && document.fullscreenElement === inboxWorkspace.current) {
+      void document.exitFullscreen().catch(() => undefined);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!inboxExpanded) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      exitInboxFullscreen();
+    };
+    window.addEventListener("keydown", escape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", escape);
+    };
+  }, [inboxExpanded, exitInboxFullscreen]);
 
   async function handleLogout() {
     await fetch("/api/auth/session", { method: "POST" });
@@ -1167,6 +1210,20 @@ export default function ClientDashboard({
     setHumanReply("");
   }
 
+  function toggleInboxFullscreen() {
+    const workspace = inboxWorkspace.current;
+    if (!workspace) return;
+    setChatMenu(null);
+    if (inboxExpanded) {
+      exitInboxFullscreen();
+      return;
+    }
+    setInboxExpanded(true);
+    if (!document.fullscreenElement && document.fullscreenEnabled && workspace.requestFullscreen) {
+      void workspace.requestFullscreen().catch(() => undefined);
+    }
+  }
+
   async function sendHumanMessage(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedSessionId || !humanReply.trim() || inboxSendingRef.current) return;
@@ -1549,7 +1606,7 @@ export default function ClientDashboard({
     <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6">
       <div className="max-w-6xl mx-auto space-y-5">
         {/* Header */}
-        <header className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+        <header inert={inboxExpanded} className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2.5">
               {isSuperAdmin && (
@@ -1598,14 +1655,14 @@ export default function ClientDashboard({
           </div>
         </header>
 
-        {toast && (
+        {toast && !inboxExpanded && (
           <div className="p-3 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-medium">
             {toast}
           </div>
         )}
 
         {/* Navigation Tabs (filtradas según módulos habilitados por Super-Admin) */}
-        <nav className="flex flex-wrap gap-2">
+        <nav inert={inboxExpanded} className="flex flex-wrap gap-2">
           {[
             ...(biz.enable_digital || biz.enable_physical
               ? [
@@ -3059,192 +3116,275 @@ export default function ClientDashboard({
 
         {/* TAB 3: LIVE INBOX */}
         {tab === "inbox" && (
-          <div className="grid h-[min(76dvh,760px)] min-h-[440px] overflow-hidden rounded-2xl border border-slate-800 bg-slate-950 md:grid-cols-[minmax(16rem,32%)_minmax(0,1fr)]">
-            <aside aria-label="Conversaciones" className={`${activeSession ? "hidden md:flex" : "flex"} min-h-0 min-w-0 flex-col bg-slate-900 md:border-r md:border-slate-800`}>
-              <div className="space-y-3 border-b border-slate-800 px-4 py-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-base font-semibold">Conversaciones</h2>
-                  {sessions.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => deleteInboxScope({ scope: "all" })}
-                      className="flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs text-slate-400 hover:bg-slate-800 hover:text-rose-300"
-                    >
-                      <Trash2 className="size-3.5" />
-                      Limpiar todo
-                    </button>
-                  )}
-                </div>
-                <label className="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-950 px-3 focus-within:border-emerald-600">
-                  <Search className="size-4 shrink-0 text-slate-400" />
-                  <input
-                    type="search"
-                    aria-label="Buscar conversaciones"
-                    value={inboxSearch}
-                    onChange={(event) => setInboxSearch(event.target.value)}
-                    placeholder="Buscar un chat"
-                    className="min-h-11 w-full min-w-0 bg-transparent text-sm outline-none"
-                  />
-                </label>
-                <div className="flex flex-wrap gap-1.5" aria-label="Filtrar conversaciones">
-                  {([["all", "Todos"], ["human", "Con asesor"], ["web", "Tienda web"]] as const).map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      aria-pressed={inboxFilter === value}
-                      onClick={() => setInboxFilter(value)}
-                      className="min-h-9 rounded-full border border-slate-700 px-2.5 text-xs font-medium text-slate-300 hover:bg-slate-800 aria-pressed:border-emerald-600 aria-pressed:bg-emerald-950 aria-pressed:text-emerald-200"
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
-                {!visibleSessions.length && <p className="p-3 text-sm text-slate-400">{sessions.length ? "No hay chats que coincidan." : "Aún no hay conversaciones."}</p>}
-                {visibleSessions.map((session) => (
-                  <div
-                    key={session.id}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      const trigger = event.currentTarget.querySelector<HTMLButtonElement>("[aria-haspopup=menu]");
-                      if (trigger) openChatMenu(session.id, event.clientX, event.clientY, trigger);
-                    }}
-                    className={`flex rounded-xl border transition ${selectedSessionId === session.id
-                      ? "border-emerald-500/40 bg-emerald-950/55"
-                      : "border-transparent hover:bg-slate-800/80"}`}
-                  >
-                    <button type="button" onClick={() => selectInboxChat(session.id)} className="flex min-w-0 flex-1 items-center gap-2.5 p-2 text-left">
-                      <InboxAvatar session={session} />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="truncate text-sm font-semibold text-white">{inboxContactName(session)}</span>
-                          <span className="shrink-0 text-[10px] tabular-nums text-slate-400">{formatBogotaTime(session.last_interaction)}</span>
-                        </div>
-                        <p className="mt-0.5 truncate text-xs text-slate-400">{session.last_message || "Sin mensajes"}</p>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Opciones de ${inboxContactName(session)}`}
-                      aria-haspopup="menu"
-                      aria-expanded={chatMenu?.sessionId === session.id}
-                      onClick={(event) => {
-                        const rect = event.currentTarget.getBoundingClientRect();
-                        openChatMenu(session.id, rect.left, rect.bottom + 4, event.currentTarget);
-                      }}
-                      className="my-1 mr-1 grid size-11 shrink-0 place-items-center self-center rounded-lg text-slate-300 hover:bg-slate-700"
-                    >
-                      <Ellipsis className="size-4" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </aside>
-
-            <section aria-label="Conversación" className={`${activeSession ? "flex" : "hidden md:flex"} min-h-0 min-w-0 flex-col`}>
-              {!activeSession ? (
-                <div className="grid flex-1 place-items-center p-6 text-center">
-                  <div className="space-y-3">
-                    <MessageSquare className="mx-auto size-9 text-emerald-400/80" />
-                    <p className="text-sm text-slate-400">Selecciona una conversación para ver sus mensajes.</p>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <header className="flex min-h-16 items-center gap-2 border-b border-slate-800 bg-slate-900 px-2 py-2 sm:gap-3 sm:px-4">
-                    <button type="button" aria-label="Volver a conversaciones" onClick={() => selectInboxChat("")} className="grid size-11 shrink-0 place-items-center rounded-xl hover:bg-slate-800 md:hidden">
-                      <ArrowLeft className="size-5" />
-                    </button>
-                    <InboxAvatar session={activeSession} />
-                    <div className="min-w-0 flex-1">
-                      <h2 className="truncate text-sm font-semibold text-white">{inboxContactName(activeSession)}</h2>
-                      <p className="truncate text-xs text-slate-400">
-                        {isStorefrontPhone(activeSession.phone) ? "Tienda web" : callHref ? `+${dialNumber}` : "WhatsApp"}
-                        {activeSession.bot_paused ? " · Con asesor" : " · Bot activo"}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {callHref && (
-                        <a href={callHref} aria-label="Llamar al contacto" title="Abrir el marcador del dispositivo" className="grid size-11 place-items-center rounded-xl border border-slate-700 text-emerald-300 hover:bg-slate-800">
-                          <Phone className="size-4" />
-                        </a>
-                      )}
+          <section
+            ref={inboxWorkspace}
+            aria-label="Área de Inbox"
+            className={inboxExpanded
+              ? "fixed inset-0 z-40 flex h-dvh flex-col bg-slate-950 pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]"
+              : "space-y-2"}
+          >
+            <div className={`flex shrink-0 flex-wrap items-center justify-end gap-2 ${inboxExpanded ? "border-b border-slate-800 bg-slate-900 p-2 sm:px-4" : ""}`}>
+              {inboxExpanded && <h2 className="mr-auto px-2 text-sm font-semibold">Inbox en Vivo</h2>}
+              <button
+                type="button"
+                onClick={toggleInboxFullscreen}
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs font-medium text-slate-200 hover:border-emerald-500/60 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-emerald-400"
+              >
+                {inboxExpanded ? <Minimize className="size-4" /> : <Maximize className="size-4" />}
+                {inboxExpanded ? "Salir de pantalla completa" : "Pantalla completa"}
+              </button>
+            </div>
+            {inboxExpanded && toast && (
+              <p role="status" className="shrink-0 border-b border-emerald-800 bg-emerald-950 px-4 py-2 text-sm text-emerald-200">{toast}</p>
+            )}
+            <div className={`grid overflow-hidden bg-slate-950 md:grid-cols-[minmax(16rem,32%)_minmax(0,1fr)] ${
+              inboxExpanded ? "min-h-0 flex-1" : "h-[min(76dvh,760px)] min-h-[440px] rounded-2xl border border-slate-800"
+            }`}>
+              <aside aria-label="Conversaciones" className={`${activeSession ? "hidden md:flex" : "flex"} min-h-0 min-w-0 flex-col bg-slate-900 md:border-r md:border-slate-800`}>
+                <div className="space-y-3 border-b border-slate-800 px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-base font-semibold">Conversaciones</h2>
+                    {sessions.length > 0 && (
                       <button
                         type="button"
-                        aria-label="Opciones de esta conversación"
-                        aria-haspopup="menu"
-                        aria-expanded={chatMenu?.sessionId === activeSession.id}
-                        onClick={(event) => {
-                          const rect = event.currentTarget.getBoundingClientRect();
-                          openChatMenu(activeSession.id, rect.right - 224, rect.bottom + 4, event.currentTarget);
-                        }}
-                        className="grid size-11 place-items-center rounded-xl text-slate-300 hover:bg-slate-800"
+                        onClick={() => deleteInboxScope({ scope: "all" })}
+                        className="flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs text-slate-400 hover:bg-slate-800 hover:text-rose-300"
                       >
-                        <Ellipsis className="size-5" />
+                        <Trash2 className="size-3.5" />
+                        Limpiar todo
                       </button>
-                    </div>
-                  </header>
-
-                  <div
-                    ref={inboxScroll}
-                    onScroll={(event) => {
-                      const scroller = event.currentTarget;
-                      inboxStickToBottom.current = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 72;
-                    }}
-                    className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain bg-slate-950 px-3 py-4 sm:px-5"
-                  >
-                    {messages.some((message) => message.content.includes("[Error envío WhatsApp:")) && (
-                      <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
-                        WhatsApp rechazó un mensaje. Revisa el detalle en la conversación.
-                      </p>
                     )}
-                    {!messages.length && <p className="pt-5 text-center text-sm text-slate-400">Sin mensajes en esta conversación.</p>}
-                    {messages.map((message) => (
-                      <div key={message.id} className={`flex ${message.direction === "inbound" ? "justify-start" : "justify-end"}`}>
-                        <div className={`min-w-0 max-w-[92%] rounded-2xl border px-3 py-2 text-sm leading-relaxed sm:max-w-[80%] ${
-                          message.direction === "inbound" ? "border-slate-700 bg-slate-800"
-                            : message.sender === "human" ? "border-sky-800 bg-sky-950" : "border-emerald-800 bg-emerald-950"
-                        }`}>
-                          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.content}</p>
-                          {message.ui_payload?.receiptId && (
-                            <a href={`/api/tienda/${encodeURIComponent(biz.slug)}/comprobante/${message.ui_payload.receiptId}`} target="_blank" rel="noreferrer" className="mt-2 block text-sm text-sky-200 underline">
-                              Ver comprobante
-                            </a>
-                          )}
-                          <div className="mt-1 flex flex-wrap items-center justify-end gap-x-2 text-[10px] text-slate-300">
-                            <span>{message.sender === "bot" ? "Bot" : message.sender === "human" ? "Asesor" : "Cliente"}</span>
-                            <time dateTime={message.created_at}>{formatBogotaTime(message.created_at)}</time>
-                            <button
-                              type="button"
-                              onClick={() => deleteInboxScope({ scope: "message", messageId: message.id })}
-                              className="grid size-7 place-items-center rounded hover:bg-white/10"
-                              aria-label="Eliminar este mensaje"
-                            >
-                              <Trash2 className="size-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
+                  </div>
+                  <label className="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-950 px-3 focus-within:border-emerald-600">
+                    <Search className="size-4 shrink-0 text-slate-400" />
+                    <input
+                      type="search"
+                      aria-label="Buscar conversaciones"
+                      value={inboxSearch}
+                      onChange={(event) => setInboxSearch(event.target.value)}
+                      placeholder="Buscar un chat"
+                      className="min-h-11 w-full min-w-0 bg-transparent text-sm outline-none"
+                    />
+                  </label>
+                  <div className="flex flex-wrap gap-1.5" aria-label="Filtrar conversaciones">
+                    {([["all", "Todos"], ["human", "Con asesor"], ["web", "Tienda web"]] as const).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={inboxFilter === value}
+                        onClick={() => setInboxFilter(value)}
+                        className="min-h-9 rounded-full border border-slate-700 px-2.5 text-xs font-medium text-slate-300 hover:bg-slate-800 aria-pressed:border-emerald-600 aria-pressed:bg-emerald-950 aria-pressed:text-emerald-200"
+                      >
+                        {label}
+                      </button>
                     ))}
                   </div>
+                </div>
+                <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+                  {!visibleSessions.length && <p className="p-3 text-sm text-slate-400">{sessions.length ? "No hay chats que coincidan." : "Aún no hay conversaciones."}</p>}
+                  {visibleSessions.map((session) => (
+                    <div
+                      key={session.id}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        const trigger = event.currentTarget.querySelector<HTMLButtonElement>("[aria-haspopup=menu]");
+                        if (trigger) openChatMenu(session.id, event.clientX, event.clientY, trigger);
+                      }}
+                      className={`flex rounded-xl border transition ${selectedSessionId === session.id
+                        ? "border-emerald-500/40 bg-emerald-950/55"
+                        : "border-transparent hover:bg-slate-800/80"}`}
+                    >
+                      <button type="button" onClick={() => selectInboxChat(session.id)} className="flex min-w-0 flex-1 items-center gap-2.5 p-2 text-left">
+                        <InboxAvatar session={session} />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="truncate text-sm font-semibold text-white">{inboxContactName(session)}</span>
+                            <span className="shrink-0 text-[10px] tabular-nums text-slate-400">{formatBogotaTime(session.last_interaction)}</span>
+                          </div>
+                          <p className="mt-0.5 truncate text-xs text-slate-400">{session.last_message || "Sin mensajes"}</p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Opciones de ${inboxContactName(session)}`}
+                        aria-haspopup="menu"
+                        aria-expanded={chatMenu?.sessionId === session.id}
+                        onClick={(event) => {
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          openChatMenu(session.id, rect.left, rect.bottom + 4, event.currentTarget);
+                        }}
+                        className="my-1 mr-1 grid size-11 shrink-0 place-items-center self-center rounded-lg text-slate-300 hover:bg-slate-700"
+                      >
+                        <Ellipsis className="size-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </aside>
 
-                  <form onSubmit={sendHumanMessage} className="flex gap-2 border-t border-slate-800 bg-slate-900 p-2 sm:p-3">
-                    <input
-                      value={humanReply}
-                      onChange={(event) => setHumanReply(event.target.value)}
-                      aria-label="Respuesta manual"
-                      placeholder="Escribe un mensaje"
-                      className="min-h-11 min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 text-base outline-none focus:border-emerald-600 sm:text-sm"
-                    />
-                    <button type="submit" aria-label="Enviar" disabled={inboxSending || !humanReply.trim()} className="grid size-11 shrink-0 place-items-center rounded-xl bg-emerald-500 text-slate-950 disabled:opacity-45">
-                      <Send className="size-4" />
-                    </button>
-                  </form>
-                </>
-              )}
-            </section>
-          </div>
+              <section aria-label="Conversación" className={`${activeSession ? "flex" : "hidden md:flex"} min-h-0 min-w-0 flex-col`}>
+                {!activeSession ? (
+                  <div className="grid flex-1 place-items-center p-6 text-center">
+                    <div className="space-y-3">
+                      <MessageSquare className="mx-auto size-9 text-emerald-400/80" />
+                      <p className="text-sm text-slate-400">Selecciona una conversación para ver sus mensajes.</p>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <header className="flex min-h-16 items-center gap-2 border-b border-slate-800 bg-slate-900 px-2 py-2 sm:gap-3 sm:px-4">
+                      <button type="button" aria-label="Volver a conversaciones" onClick={() => selectInboxChat("")} className="grid size-11 shrink-0 place-items-center rounded-xl hover:bg-slate-800 md:hidden">
+                        <ArrowLeft className="size-5" />
+                      </button>
+                      <InboxAvatar session={activeSession} />
+                      <div className="min-w-0 flex-1">
+                        <h2 className="truncate text-sm font-semibold text-white">{inboxContactName(activeSession)}</h2>
+                        <p className="truncate text-xs text-slate-400">
+                          {isStorefrontPhone(activeSession.phone) ? "Tienda web" : callHref ? `+${dialNumber}` : "WhatsApp"}
+                          {activeSession.bot_paused ? " · Con asesor" : " · Bot activo"}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {callHref && (
+                          <a href={callHref} aria-label="Llamar al contacto" title="Abrir el marcador del dispositivo" className="grid size-11 place-items-center rounded-xl border border-slate-700 text-emerald-300 hover:bg-slate-800">
+                            <Phone className="size-4" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          aria-label="Opciones de esta conversación"
+                          aria-haspopup="menu"
+                          aria-expanded={chatMenu?.sessionId === activeSession.id}
+                          onClick={(event) => {
+                            const rect = event.currentTarget.getBoundingClientRect();
+                            openChatMenu(activeSession.id, rect.right - 224, rect.bottom + 4, event.currentTarget);
+                          }}
+                          className="grid size-11 place-items-center rounded-xl text-slate-300 hover:bg-slate-800"
+                        >
+                          <Ellipsis className="size-5" />
+                        </button>
+                      </div>
+                    </header>
+
+                    <div
+                      ref={inboxScroll}
+                      onScroll={(event) => {
+                        const scroller = event.currentTarget;
+                        inboxStickToBottom.current = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 72;
+                      }}
+                      className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain bg-slate-950 px-3 py-4 sm:px-5"
+                    >
+                      {messages.some((message) => message.content.includes("[Error envío WhatsApp:")) && (
+                        <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+                          WhatsApp rechazó un mensaje. Revisa el detalle en la conversación.
+                        </p>
+                      )}
+                      {!messages.length && <p className="pt-5 text-center text-sm text-slate-400">Sin mensajes en esta conversación.</p>}
+                      {messages.map((message) => (
+                        <div key={message.id} className={`flex ${message.direction === "inbound" ? "justify-start" : "justify-end"}`}>
+                          <div className={`min-w-0 max-w-[92%] rounded-2xl border px-3 py-2 text-sm leading-relaxed sm:max-w-[80%] ${
+                            message.direction === "inbound" ? "border-slate-700 bg-slate-800"
+                              : message.sender === "human" ? "border-sky-800 bg-sky-950" : "border-emerald-800 bg-emerald-950"
+                          }`}>
+                            <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.content}</p>
+                            {message.ui_payload?.receiptId && (
+                              <a href={`/api/tienda/${encodeURIComponent(biz.slug)}/comprobante/${message.ui_payload.receiptId}`} target="_blank" rel="noreferrer" className="mt-2 block text-sm text-sky-200 underline">
+                                Ver comprobante
+                              </a>
+                            )}
+                            <div className="mt-1 flex flex-wrap items-center justify-end gap-x-2 text-[10px] text-slate-300">
+                              <span>{message.sender === "bot" ? "Bot" : message.sender === "human" ? "Asesor" : "Cliente"}</span>
+                              <time dateTime={message.created_at}>{formatBogotaTime(message.created_at)}</time>
+                              <button
+                                type="button"
+                                onClick={() => deleteInboxScope({ scope: "message", messageId: message.id })}
+                                className="grid size-7 place-items-center rounded hover:bg-white/10"
+                                aria-label="Eliminar este mensaje"
+                              >
+                                <Trash2 className="size-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <form onSubmit={sendHumanMessage} className="flex gap-2 border-t border-slate-800 bg-slate-900 p-2 sm:p-3">
+                      <input
+                        value={humanReply}
+                        onChange={(event) => setHumanReply(event.target.value)}
+                        aria-label="Respuesta manual"
+                        placeholder="Escribe un mensaje"
+                        className="min-h-11 min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 text-base outline-none focus:border-emerald-600 sm:text-sm"
+                      />
+                      <button type="submit" aria-label="Enviar" disabled={inboxSending || !humanReply.trim()} className="grid size-11 shrink-0 place-items-center rounded-xl bg-emerald-500 text-slate-950 disabled:opacity-45">
+                        <Send className="size-4" />
+                      </button>
+                    </form>
+                  </>
+                )}
+              </section>
+            </div>
+            {chatMenu && menuSession && (
+              <div
+                ref={chatMenuRef}
+                role="menu"
+                aria-label="Opciones del chat"
+                style={{ left: chatMenu.x, top: chatMenu.y }}
+                className="fixed z-50 w-56 space-y-0.5 rounded-xl border border-slate-700 bg-slate-900 p-1.5 text-sm shadow-xl"
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    closeChatMenu();
+                    return;
+                  }
+                  if (event.key === "Tab") {
+                    closeChatMenu();
+                    return;
+                  }
+                  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+                  event.preventDefault();
+                  const items = [...event.currentTarget.querySelectorAll("button")];
+                  const index = items.indexOf(document.activeElement as HTMLButtonElement);
+                  const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+                    : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+                  items[next]?.focus();
+                }}
+              >
+                <button type="button" role="menuitem" onClick={() => {
+                  closeChatMenu();
+                  void toggleBotPause(menuSession);
+                }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-800 focus:bg-slate-800">
+                  <Pause className="size-4" /> {menuSession.bot_paused ? "Reactivar bot" : "Pausar bot"}
+                </button>
+                {!isStorefrontPhone(menuSession.phone) && (
+                  <button type="button" role="menuitem" onClick={async () => {
+                    closeChatMenu();
+                    try {
+                      await navigator.clipboard.writeText(`+${menuSession.phone}`);
+                      notify("Teléfono copiado");
+                    } catch {
+                      notify("No se pudo copiar el teléfono.");
+                    }
+                  }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-800 focus:bg-slate-800">
+                    <Copy className="size-4" /> Copiar teléfono
+                  </button>
+                )}
+                <button type="button" role="menuitem" onClick={() => {
+                  closeChatMenu();
+                  void deleteInboxScope({ scope: "chat", sessionId: menuSession.id });
+                }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-800 focus:bg-slate-800">
+                  <Trash2 className="size-4" /> Vaciar chat
+                </button>
+                <button type="button" role="menuitem" onClick={() => {
+                  closeChatMenu();
+                  void deleteInboxScope({ scope: "hide", sessionId: menuSession.id });
+                }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-rose-300 hover:bg-slate-800 focus:bg-slate-800">
+                  <X className="size-4" /> Eliminar chat de Inbox
+                </button>
+              </div>
+            )}
+          </section>
         )}
 
         {/* TAB 4: ORDERS */}
@@ -3282,15 +3422,15 @@ export default function ClientDashboard({
                   </thead>
                   <tbody className="divide-y divide-slate-800">
                     {orders.map((o) => {
-                      const dineIn = o.fulfillment_mode === "dine_in";
+                      const local = isLocalFulfillment(o.fulfillment_mode);
                       const statusMeta: Record<string, { label: string; cls: string }> = {
                         pending: { label: "Pendiente", cls: "bg-amber-500/20 text-amber-300" },
                         paid: { label: "Pagado", cls: "bg-emerald-500/20 text-emerald-300" },
                         preparing: { label: "🍳 En cocina", cls: "bg-orange-500/20 text-orange-300" },
-                        ready: { label: "Listo en el local", cls: "bg-teal-500/20 text-teal-300" },
+                        ready: { label: orderReadyLabel(o.fulfillment_mode), cls: "bg-teal-500/20 text-teal-300" },
                         on_the_way: { label: "🛵 En camino", cls: "bg-sky-500/20 text-sky-300" },
                         shipped: { label: "🛵 Enviado", cls: "bg-sky-500/20 text-sky-300" },
-                        delivered: { label: dineIn ? "Servido" : "✅ Entregado", cls: "bg-emerald-600/25 text-emerald-300" },
+                        delivered: { label: orderCompletedLabel(o.fulfillment_mode), cls: "bg-emerald-600/25 text-emerald-300" },
                         cancelled: { label: "Cancelado", cls: "bg-red-500/20 text-red-300" },
                       };
                       const st = statusMeta[o.status] || {
@@ -3317,12 +3457,12 @@ export default function ClientDashboard({
                               {o.customer_data?.correo ||
                                 `${o.customer_data?.ciudad || ""} ${o.customer_data?.direccion || ""}`}
                             </div>
-                            {!dineIn && o.customer_data?.distance_km && (
+                            {!local && o.customer_data?.distance_km && (
                               <div className="text-emerald-400 font-medium mt-0.5">
                                 📏 {o.customer_data.distance_km} km de distancia
                               </div>
                             )}
-                            {!dineIn && o.driver_name && (
+                            {!local && o.driver_name && (
                               <div className="text-sky-300 mt-0.5">
                                 🛵 {o.driver_name} {o.driver_phone ? `(${o.driver_phone})` : ""}
                               </div>
@@ -3355,7 +3495,7 @@ export default function ClientDashboard({
                                 <ExternalLink className="w-3 h-3" />
                               </Link>
                             )}
-                            {!dineIn && o.customer_data?.customer_lat && o.customer_data?.customer_lng && (
+                            {!local && o.customer_data?.customer_lat && o.customer_data?.customer_lng && (
                               <button
                                 onClick={() => setMapOrder(o)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-500/40 text-sky-300 hover:bg-sky-500/10 cursor-pointer"
@@ -3383,7 +3523,7 @@ export default function ClientDashboard({
                                 {cashDue || tableDue ? "Registrar cobro" : "Confirmar Pago"}
                               </button>
                             )}
-                            {(o.status === "paid" || (o.status === "pending" && (cashDue || tableDue || (!dineIn && o.payment_method === null)))) &&
+                            {(o.status === "paid" || (o.status === "pending" && (cashDue || tableDue || (!local && o.payment_method === null)))) &&
                               o.type === "fisico" && (
                                 <button
                                   onClick={() => updateOrderStatus(o.id, "preparing")}
@@ -3397,7 +3537,7 @@ export default function ClientDashboard({
                                 if (window.confirm(`¿Cancelar el pedido de ${o.table_name} y devolver las unidades al menú?`)) void updateOrderStatus(o.id, "cancelled");
                               }} className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-rose-300">Cancelar</button>
                             )}
-                            {dineIn && o.status === "preparing" && (
+                            {local && o.status === "preparing" && (
                               <button
                                 onClick={() => updateOrderStatus(o.id, "ready")}
                                 className="px-2.5 py-1.5 rounded-lg bg-teal-500/20 border border-teal-500/40 text-teal-300 font-semibold cursor-pointer"
@@ -3405,7 +3545,7 @@ export default function ClientDashboard({
                                 Marcar listo
                               </button>
                             )}
-                            {!dineIn && (o.status === "preparing" || o.status === "paid") &&
+                            {!local && (o.status === "preparing" || o.status === "paid") &&
                               o.type === "fisico" && (
                                 <button
                                   onClick={() =>
@@ -3419,13 +3559,13 @@ export default function ClientDashboard({
                                   🛵 Enviar Domiciliario
                                 </button>
                               )}
-                            {(dineIn ? o.status === "ready" : o.status === "on_the_way" || o.status === "shipped") &&
+                            {(local ? o.status === "ready" : o.status === "on_the_way" || o.status === "shipped") &&
                               o.type === "fisico" && (
                                 <button
                                   onClick={() => updateOrderStatus(o.id, "delivered")}
                                   className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
                                 >
-                                  {dineIn ? "Marcar servido" : "✅ Entregado"}
+                                  {local ? `Marcar ${orderCompletedLabel(o.fulfillment_mode).toLowerCase()}` : "✅ Entregado"}
                                 </button>
                               )}
                           </td>
@@ -4096,66 +4236,6 @@ export default function ClientDashboard({
           </div>
         )}
       </div>
-
-      {tab === "inbox" && chatMenu && menuSession && (
-        <div
-          ref={chatMenuRef}
-          role="menu"
-          aria-label="Opciones del chat"
-          style={{ left: chatMenu.x, top: chatMenu.y }}
-          className="fixed z-50 w-56 space-y-0.5 rounded-xl border border-slate-700 bg-slate-900 p-1.5 text-sm shadow-xl"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              closeChatMenu();
-              return;
-            }
-            if (event.key === "Tab") {
-              closeChatMenu();
-              return;
-            }
-            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-            event.preventDefault();
-            const items = [...event.currentTarget.querySelectorAll("button")];
-            const index = items.indexOf(document.activeElement as HTMLButtonElement);
-            const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
-              : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-            items[next]?.focus();
-          }}
-        >
-          <button type="button" role="menuitem" onClick={() => {
-            closeChatMenu();
-            void toggleBotPause(menuSession);
-          }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-800 focus:bg-slate-800">
-            <Pause className="size-4" /> {menuSession.bot_paused ? "Reactivar bot" : "Pausar bot"}
-          </button>
-          {!isStorefrontPhone(menuSession.phone) && (
-            <button type="button" role="menuitem" onClick={async () => {
-              closeChatMenu();
-              try {
-                await navigator.clipboard.writeText(`+${menuSession.phone}`);
-                notify("Teléfono copiado");
-              } catch {
-                notify("No se pudo copiar el teléfono.");
-              }
-            }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-800 focus:bg-slate-800">
-              <Copy className="size-4" /> Copiar teléfono
-            </button>
-          )}
-          <button type="button" role="menuitem" onClick={() => {
-            closeChatMenu();
-            void deleteInboxScope({ scope: "chat", sessionId: menuSession.id });
-          }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-800 focus:bg-slate-800">
-            <Trash2 className="size-4" /> Vaciar chat
-          </button>
-          <button type="button" role="menuitem" onClick={() => {
-            closeChatMenu();
-            void deleteInboxScope({ scope: "hide", sessionId: menuSession.id });
-          }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-rose-300 hover:bg-slate-800 focus:bg-slate-800">
-            <X className="size-4" /> Eliminar chat de Inbox
-          </button>
-        </div>
-      )}
 
       {tab === "orders" && receiptOrder?.receipt_id && (
         <OrderReceiptDialog
