@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import { query, withTransaction } from "./db";
 import { formatMoney } from "./currency";
 import { itemSubtotal, orderProductNames, type OrderItem } from "./order-items";
+import { isStorefrontPhone, storefrontReply, type StorefrontMessageUi } from "./storefront-channel";
 import {
   calculateDeliveryRoute,
   calculateDistanceShippingCost,
@@ -99,6 +100,7 @@ interface CustomerRow {
 }
 
 function resolveCustomerPhoneKey(fallbackPhone: string, contactPhone?: string): string {
+  if (isStorefrontPhone(fallbackPhone)) return fallbackPhone;
   const digits = (contactPhone || "").replace(/[^0-9]/g, "");
   if (!digits) return fallbackPhone;
   if (digits.length === 10 && digits.startsWith("3")) return `57${digits}`;
@@ -281,6 +283,8 @@ export interface InboundInput {
   location?: { lat: number; lng: number; address?: string };
   waMessageId?: string;
   dryRun?: boolean;
+  storefront?: true;
+  receiptId?: string;
 }
 
 async function saveMessage(params: {
@@ -291,10 +295,11 @@ async function saveMessage(params: {
   msgType: string;
   content: string;
   waMessageId?: string;
+  ui?: StorefrontMessageUi;
 }) {
   await query(
-    `INSERT INTO messages (business_id, session_id, direction, sender, msg_type, content, wa_message_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    `INSERT INTO messages (business_id, session_id, direction, sender, msg_type, content, wa_message_id, ui_payload)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
     [
       params.businessId,
       params.sessionId,
@@ -303,6 +308,7 @@ async function saveMessage(params: {
       params.msgType,
       params.content,
       params.waMessageId || null,
+      params.ui ? JSON.stringify(params.ui) : null,
     ]
   );
 }
@@ -346,6 +352,9 @@ export async function processInboundMessage(
   replies: OutboundUiMessage[];
   ignoredReason?: string;
 }> {
+  if (isStorefrontPhone(input.fromPhone) !== Boolean(input.storefront)) {
+    return { session: {} as SessionRow, replies: [], ignoredReason: "Canal inválido" };
+  }
   // Verificar suscripción del cliente SaaS
   if (business.subscription_status === "suspended") {
     return {
@@ -395,6 +404,7 @@ export async function processInboundMessage(
     msgType: input.interactiveId ? "interactive" : "text",
     content: userDisplayText || "(mensaje)",
     waMessageId: input.waMessageId,
+    ui: input.receiptId ? { receiptId: input.receiptId } : undefined,
   });
 
   const FREE_TEXT_STEPS = new Set([
@@ -441,7 +451,7 @@ export async function processInboundMessage(
     }
   }
 
-  const waConfig = buildWhatsAppConfig(business, input.dryRun);
+  const waConfig = buildWhatsAppConfig(business, input.storefront || input.dryRun);
 
   const lower = (input.textBody || "").trim().toLowerCase();
   const isResetKeyword = [
@@ -551,6 +561,7 @@ export async function processInboundMessage(
       msgType: out.msgType,
       content: `${out.text}${optionSummary}${errorNote}`,
       waMessageId: out.waMessageId,
+      ui: input.storefront ? storefrontReply(out) : undefined,
     });
     if (persistMenu) {
       await query(
@@ -1511,6 +1522,12 @@ export async function processInboundMessage(
       return { session, replies };
     }
 
+    if (input.storefront) {
+      await updateSession(session.id, { step: "CHECKOUT_NOMBRE", capturedData: {} });
+      await emit(sendWhatsAppText(waConfig, input.fromPhone, "¿A nombre de quién va el pedido?"));
+      return { session, replies };
+    }
+
     await updateSession(session.id, { step: "CHECKOUT_TIPO_CLIENTE", capturedData: {} });
     await emit(
       sendWhatsAppButtons(
@@ -1716,9 +1733,9 @@ export async function processInboundMessage(
     }
     const foundRes = await query<CustomerRow>(
       `SELECT * FROM customers
-       WHERE business_id = $1 AND cedula = $2
+       WHERE business_id = $1 AND cedula = $2 AND ($3::text IS NULL OR phone = $3)
        LIMIT 1`,
-      [business.id, cleanCed]
+      [business.id, cleanCed, input.storefront ? input.fromPhone : null]
     );
     if ((foundRes.rowCount || 0) > 0 && selectedProduct) {
       await promptSavedCustomer(foundRes.rows[0]);
@@ -1754,9 +1771,9 @@ export async function processInboundMessage(
       cleanPhone.length === 10 && cleanPhone.startsWith("3") ? `57${cleanPhone}` : cleanPhone;
     const foundRes = await query<CustomerRow>(
       `SELECT * FROM customers
-       WHERE business_id = $1 AND (phone = $2 OR phone = $3)
+       WHERE business_id = $1 AND (phone = $2 OR phone = $3) AND ($4::text IS NULL OR phone = $4)
        LIMIT 1`,
-      [business.id, cleanPhone, withPrefix]
+      [business.id, cleanPhone, withPrefix, input.storefront ? input.fromPhone : null]
     );
     if ((foundRes.rowCount || 0) > 0 && selectedProduct) {
       await promptSavedCustomer(foundRes.rows[0]);
@@ -2116,7 +2133,9 @@ export async function processInboundMessage(
       sendWhatsAppText(
         waConfig,
         input.fromPhone,
-        `Perfecto (${textValue}). Ahora escribe tu *dirección exacta y barrio*, o envíanos tu 📍 *Ubicación de WhatsApp* (clip 📎 → Ubicación) para medir la distancia:`
+        input.storefront
+          ? `Perfecto (${textValue}). Escribe tu *dirección exacta y barrio* para el envío:`
+          : `Perfecto (${textValue}). Ahora escribe tu *dirección exacta y barrio*, o envíanos tu 📍 *Ubicación de WhatsApp* (clip 📎 → Ubicación) para medir la distancia:`
       )
     );
     return { session, replies };
@@ -2208,7 +2227,7 @@ export async function processInboundMessage(
       addrText =
         input.location.address ||
         `GPS (${input.location.lat.toFixed(5)}, ${input.location.lng.toFixed(5)})`;
-    } else if (textValue) {
+    } else if (textValue && (!input.storefront || business.shipping_mode === "distance")) {
       const ciudad = session.captured_data?.ciudad || "";
       const geo = await geocodeAddress(`${textValue}, ${ciudad}, Colombia`);
       if (geo) {
@@ -2377,8 +2396,9 @@ async function createOrderAndSendPayment(
     );
     await client.query(
       `UPDATE sessions SET step = 'ESPERANDO_PAGO', captured_data = $2, cart_items = $3,
+              contact_name = CASE WHEN phone LIKE 'web:%' THEN COALESCE($4, contact_name) ELSE contact_name END,
               last_interaction = NOW() WHERE id = $1`,
-      [session.id, JSON.stringify(finalCaptured), JSON.stringify(hasCart ? [] : current.cart_items)]
+      [session.id, JSON.stringify(finalCaptured), JSON.stringify(hasCart ? [] : current.cart_items), finalCaptured.nombre || null]
     );
     return { kind: "created", order, items, total } as const;
   });
@@ -2519,7 +2539,8 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
   });
   if (!approved) return { alreadyPaid: true };
 
-  const waConfig = buildWhatsAppConfig(business, dryRun);
+  const webOrder = isStorefrontPhone(order.customer_phone);
+  const waConfig = buildWhatsAppConfig(business, dryRun || webOrder);
   const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
   const shortId = order.id.slice(0, 8).toUpperCase();
   let deliveredMessage: OutboundUiMessage;
@@ -2538,6 +2559,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
       msgType: sent.msgType,
       content: sent.text,
       waMessageId: sent.waMessageId,
+      ui: webOrder ? storefrontReply(sent) : undefined,
     });
     await query("UPDATE orders SET status = 'delivered', status_updated_at = NOW() WHERE id = $1", [order.id]);
     deliveredMessage = sent;
@@ -2556,6 +2578,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
       msgType: sent.msgType,
       content: sent.text,
       waMessageId: sent.waMessageId,
+      ui: webOrder ? storefrontReply(sent) : undefined,
     });
     deliveredMessage = sent;
   }

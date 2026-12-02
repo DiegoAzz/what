@@ -190,8 +190,18 @@ CREATE TABLE IF NOT EXISTS messages (
   sender TEXT NOT NULL CHECK (sender IN ('customer', 'bot', 'human')),
   msg_type TEXT NOT NULL DEFAULT 'text',
   content TEXT NOT NULL,
+  ui_payload JSONB,
   wa_message_id TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS ui_payload JSONB;
+
+CREATE TABLE IF NOT EXISTS storefront_receipts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  session_id UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  media_type TEXT NOT NULL,
+  bytes BYTEA NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS orders (

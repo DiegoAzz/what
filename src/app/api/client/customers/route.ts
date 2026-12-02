@@ -103,7 +103,7 @@ export async function PATCH(request: Request) {
     `UPDATE customers
      SET cedula = CASE WHEN $3::boolean THEN $4 ELSE cedula END,
          nombre = COALESCE($5, nombre),
-         phone = COALESCE($6, phone),
+         phone = CASE WHEN phone LIKE 'web:%' THEN phone ELSE COALESCE($6, phone) END,
          correo = CASE WHEN $7::boolean THEN $8 ELSE correo END,
          ciudad = CASE WHEN $9::boolean THEN $10 ELSE ciudad END,
          direccion = CASE WHEN $11::boolean THEN $12 ELSE direccion END,

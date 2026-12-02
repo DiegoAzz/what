@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { isStorefrontPhone } from "./storefront-channel";
 
 export interface WhatsAppSendConfig {
   provider?: "meta" | "twilio";
@@ -106,7 +107,7 @@ async function postToTwilio(
   const from = normalizeTwilioWhatsApp(config.twilioWhatsappFrom || "");
   const toAddr = normalizeTwilioWhatsApp(to);
 
-  if (config.dryRun || !sid || !token || !from || !toAddr) {
+  if (config.dryRun || isStorefrontPhone(to) || !sid || !token || !from || !toAddr) {
     return { waMessageId: `sim_${Date.now()}` };
   }
 
@@ -160,7 +161,7 @@ async function postToMeta(
   config: WhatsAppSendConfig,
   payload: Record<string, unknown>
 ): Promise<{ waMessageId?: string; error?: string }> {
-  if (config.dryRun || !config.phoneNumberId || !config.accessToken) {
+  if (config.dryRun || isStorefrontPhone(String(payload.to ?? "")) || !config.phoneNumberId || !config.accessToken) {
     return { waMessageId: `sim_${Date.now()}` };
   }
 

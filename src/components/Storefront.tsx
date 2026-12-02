@@ -1,0 +1,276 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Download, MessageCircle, Paperclip, Send, ShoppingBag, X } from "lucide-react";
+import { formatMoney } from "@/lib/currency";
+import type { OrderItem } from "@/lib/order-items";
+import type { StorefrontMessageUi } from "@/lib/storefront-channel";
+
+type ChatMessage = {
+  id: string;
+  sender: "customer" | "bot" | "human";
+  content: string;
+  created_at: string;
+  ui_payload: StorefrontMessageUi | null;
+};
+
+type ChatOrder = { id: string; items: OrderItem[]; product_name: string; total: string; status: string };
+type ChatState = { messages: ChatMessage[]; orders: ChatOrder[]; actions: string[]; step: string; paused: boolean };
+type InstallPrompt = Event & { prompt: () => Promise<unknown> };
+const orderLabels: Record<string, string> = {
+  pending: "Pendiente de pago", paid: "Pagado", preparing: "En preparación", on_the_way: "En camino",
+  shipped: "Enviado", delivered: "Entregado", cancelled: "Cancelado",
+};
+
+function MessageText({ text }: { text: string }) {
+  return text.split(/(https?:\/\/[^\s*]+|\*[^*\n]+\*)/g).map((part, index) => {
+    if (/^https?:\/\//.test(part)) return <a key={index} href={part} target="_blank" rel="noreferrer" className="underline decoration-current/40">{part}</a>;
+    if (part.startsWith("*") && part.endsWith("*")) return <strong key={index}>{part.slice(1, -1)}</strong>;
+    return part;
+  });
+}
+
+export default function Storefront({ slug, name, currency }: { slug: string; name: string; currency: string }) {
+  const api = `/api/tienda/${encodeURIComponent(slug)}`;
+  const [chat, setChat] = useState<ChatState | null>(null);
+  const [draft, setDraft] = useState("");
+  const [receipt, setReceipt] = useState<File | null>(null);
+  const [quantity, setQuantity] = useState("1");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [panel, setPanel] = useState<"chat" | "orders">("chat");
+  const [installPrompt, setInstallPrompt] = useState<InstallPrompt | null>(null);
+  const [installHelp, setInstallHelp] = useState(false);
+  const [installed, setInstalled] = useState(false);
+  const sending = useRef(false);
+  const sendRevision = useRef(0);
+  const scroll = useRef<HTMLDivElement>(null);
+  const receiptInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let activeRequest = false;
+    async function reload() {
+      if (sending.current || activeRequest || document.hidden) return;
+      activeRequest = true;
+      const revision = sendRevision.current;
+      try {
+        const response = await fetch(api, { signal: controller.signal, cache: "no-store" });
+        const data = await response.json();
+        if (controller.signal.aborted || sending.current || revision !== sendRevision.current) return;
+        if (response.ok) setChat(data);
+        else setError(data.error || "La tienda no está disponible.");
+      } catch {
+        if (!controller.signal.aborted && !sending.current) setError("No se pudo actualizar el chat. Revisa tu conexión.");
+      } finally {
+        activeRequest = false;
+      }
+    }
+    void reload();
+    const timer = setInterval(reload, 4000);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, [api]);
+
+  useEffect(() => {
+    if ("serviceWorker" in navigator) {
+      void navigator.serviceWorker.register("/tienda-sw.js", { scope: "/tienda/" }).catch(() => undefined);
+    }
+    const rememberPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as InstallPrompt);
+    };
+    const markInstalled = () => {
+      setInstalled(true);
+      setInstallHelp(false);
+      setInstallPrompt(null);
+    };
+    if (window.matchMedia("(display-mode: standalone)").matches) markInstalled();
+    window.addEventListener("beforeinstallprompt", rememberPrompt);
+    window.addEventListener("appinstalled", markInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", rememberPrompt);
+      window.removeEventListener("appinstalled", markInstalled);
+    };
+  }, []);
+
+  const latestId = chat?.messages.at(-1)?.id;
+  useEffect(() => {
+    const viewport = scroll.current;
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
+  }, [latestId, panel]);
+
+  async function send(message: { text?: string; action?: string; quantity?: number } | FormData) {
+    if (sending.current) return false;
+    sending.current = true;
+    sendRevision.current++;
+    setBusy(true);
+    setError("");
+    try {
+      const isFile = message instanceof FormData;
+      const response = await fetch(api, {
+        method: "POST",
+        headers: isFile ? undefined : { "Content-Type": "application/json" },
+        body: isFile ? message : JSON.stringify(message),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        setError(data.error || "No se pudo enviar el mensaje.");
+        return false;
+      }
+      setChat(data);
+      setQuantity("1");
+      return true;
+    } catch {
+      setError("No se pudo enviar. Revisa tu conexión e inténtalo de nuevo.");
+      return false;
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function submitMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (receipt && chat?.step === "ESPERANDO_COMPROBANTE") {
+      const body = new FormData();
+      body.append("receipt", receipt);
+      if (await send(body)) setReceipt(null);
+    } else if (draft.trim() && await send({ text: draft.trim() })) {
+      setDraft("");
+    }
+  }
+
+  async function install() {
+    if (!installPrompt) {
+      setInstallHelp((value) => !value);
+      return;
+    }
+    await installPrompt.prompt().catch(() => setInstallHelp(true));
+    setInstallPrompt(null);
+  }
+
+  const activeActionIds = new Set(chat?.actions ?? []);
+  const activeMessage = chat?.messages.findLast((message) =>
+    message.ui_payload?.buttons?.some(({ id }) => activeActionIds.has(id)) ||
+    message.ui_payload?.list?.rows.some(({ id }) => activeActionIds.has(id))
+  );
+
+  return (
+    <main className="min-h-dvh bg-[#f4f2ee] text-[#172c3a]">
+      <header className="bg-[#172c3a] text-white">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-4 sm:px-7">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="rounded-xl bg-amber-300 p-2 text-[#172c3a]"><ShoppingBag className="size-5" /></div>
+            <h1 className="truncate text-lg font-bold">{name}</h1>
+          </div>
+          {!installed && (
+            <button type="button" onClick={install} className="flex shrink-0 items-center gap-2 rounded-lg border border-slate-400/50 px-3 py-2 text-sm hover:bg-white/10">
+              <Download className="size-4" /> Instalar
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className="mx-auto max-w-5xl space-y-3 px-3 py-4 sm:px-7 sm:py-6">
+        {installHelp && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">Abre el menú del navegador y elige <strong>Instalar app</strong> o <strong>Agregar a pantalla de inicio</strong>.</p>}
+        <nav aria-label="Tienda" className="flex gap-2 lg:hidden">
+          <button type="button" aria-pressed={panel === "chat"} onClick={() => setPanel("chat")} className="rounded-lg px-4 py-2 text-sm font-semibold aria-pressed:bg-[#172c3a] aria-pressed:text-white">Chat</button>
+          <button type="button" aria-pressed={panel === "orders"} onClick={() => setPanel("orders")} className="rounded-lg px-4 py-2 text-sm font-semibold aria-pressed:bg-[#172c3a] aria-pressed:text-white">Mis pedidos</button>
+        </nav>
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_17rem]">
+          <section aria-labelledby="store-chat" className={`${panel === "chat" ? "flex" : "hidden lg:flex"} h-[min(780px,calc(100dvh-10rem))] min-h-96 flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm`}>
+            <div className="flex items-center gap-3 border-b border-stone-200 px-4 py-3">
+              <MessageCircle className="size-5 text-sky-800" />
+              <div><h2 id="store-chat" className="font-bold">Chat con la tienda</h2><p className="text-xs text-slate-600">{chat?.paused ? "Atención por un asesor" : "Asistente de pedidos"}</p></div>
+            </div>
+            <div ref={scroll} aria-live="polite" className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#faf9f7] p-3 sm:p-5">
+              {chat && !chat.messages.length && (
+                <div className="mx-auto max-w-sm space-y-3 py-8 text-center">
+                  <p>Hola. Consulta el menú, arma tu pedido o conversa con el negocio.</p>
+                  <button type="button" disabled={busy} onClick={() => void send({ text: "Hola" })} className="rounded-xl bg-[#172c3a] px-4 py-2 text-sm font-semibold text-white">Empezar pedido</button>
+                  <p className="text-xs text-slate-600">Tu chat y tus pedidos se conservan en este navegador.</p>
+                </div>
+              )}
+              {chat?.messages.map((message) => {
+                const own = message.sender === "customer";
+                const ui = message.ui_payload;
+                return (
+                  <article key={message.id} className={`w-fit max-w-[95%] rounded-xl px-3 py-2.5 text-sm sm:max-w-[83%] ${own ? "ml-auto bg-[#244357] text-white" : "border border-stone-200 bg-white"}`}>
+                    {message.sender === "human" && <p className="mb-1 text-xs font-semibold text-sky-900">Asesor</p>}
+                    {ui?.imageUrl && (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img src={ui.imageUrl} alt="Producto" className="mb-2 h-52 w-full rounded-lg object-cover" onError={(event) => { event.currentTarget.hidden = true; }} />
+                    )}
+                    {ui?.receiptId && (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img src={`${api}/comprobante/${ui.receiptId}`} alt="Comprobante de pago" className="mb-2 h-60 w-60 max-w-full rounded-lg object-contain" />
+                    )}
+                    <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"><MessageText text={ui?.text ?? message.content} /></div>
+                    {ui?.documentUrl && /^https?:\/\//.test(ui.documentUrl) && <a href={ui.documentUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block text-sm font-semibold text-sky-800 underline">{ui.documentFilename || "Abrir documento"}</a>}
+                    {ui?.ctaUrl && /^https?:\/\//.test(ui.ctaUrl.url) && <a href={ui.ctaUrl.url} className="mt-2 inline-block text-sm font-semibold text-sky-800 underline">{ui.ctaUrl.label}</a>}
+                    {message.id === activeMessage?.id && (
+                      <div className="mt-3 grid gap-2">
+                        {ui?.buttons?.filter(({ id }) => activeActionIds.has(id)).map(({ id, title }) => id.startsWith("CARRITO_SUMAR_") ? (
+                          <form key={id} className="flex flex-wrap gap-2" onSubmit={(event) => {
+                            event.preventDefault();
+                            const count = Number(quantity);
+                            if (Number.isSafeInteger(count) && count > 0) void send({ action: id, text: `Agregar ${count}`, quantity: count });
+                          }}>
+                            <input type="number" min={1} step={1} required aria-label="Cantidad" inputMode="numeric" value={quantity} onChange={(event) => setQuantity(event.target.value)} className="w-16 rounded-lg border border-stone-300 px-2 py-2 text-center" />
+                            <button type="submit" disabled={busy} className="rounded-lg bg-amber-300 px-3 py-2 font-semibold disabled:opacity-60">{title}</button>
+                          </form>
+                        ) : (
+                          <button key={id} type="button" disabled={busy} onClick={() => void send({ action: id, text: title })} className="rounded-lg border border-sky-900/20 px-3 py-2 text-left font-semibold text-sky-950 hover:bg-sky-50 disabled:opacity-60">{title}</button>
+                        ))}
+                        {ui?.list?.rows.filter(({ id }) => activeActionIds.has(id)).map(({ id, title, description }) => (
+                          <button key={id} type="button" disabled={busy} onClick={() => void send({ action: id, text: title })} className="rounded-lg border border-stone-200 px-3 py-2 text-left hover:bg-amber-50 disabled:opacity-60">
+                            <span className="block font-semibold">{title}</span>{description && <span className="block text-xs text-slate-600">{description}</span>}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+            <form onSubmit={submitMessage} className="space-y-2 border-t border-stone-200 p-3">
+              {error && <p role="alert" className="text-sm text-rose-800">{error}</p>}
+              {receipt && chat?.step === "ESPERANDO_COMPROBANTE" && <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 p-2 text-sm"><span className="truncate">{receipt.name}</span><button type="button" aria-label="Quitar comprobante" onClick={() => setReceipt(null)}><X className="size-4" /></button></div>}
+              <div className="flex gap-2">
+                {chat?.step === "ESPERANDO_COMPROBANTE" && <>
+                  <input type="file" ref={receiptInput} aria-label="Imagen del comprobante" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(event) => {
+                    const selected = event.target.files?.[0];
+                    event.target.value = "";
+                    if (selected && selected.size > 5 * 1024 * 1024) setError("El comprobante puede pesar hasta 5 MB.");
+                    else if (selected) { setError(""); setReceipt(selected); }
+                  }} />
+                  <button type="button" disabled={busy} onClick={() => receiptInput.current?.click()} aria-label="Adjuntar comprobante" className="rounded-lg border border-stone-300 px-2.5"><Paperclip className="size-4" /></button>
+                </>}
+                <input aria-label="Mensaje" value={draft} maxLength={2000} onChange={(event) => setDraft(event.target.value)} placeholder={chat?.step === "CARRITO_CANTIDAD" ? "Escribe la cantidad" : "Escribe un mensaje"} className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base" />
+                <button type="submit" aria-label="Enviar" disabled={busy || (!draft.trim() && !(receipt && chat?.step === "ESPERANDO_COMPROBANTE"))} className="rounded-lg bg-[#172c3a] px-3 text-white disabled:opacity-50"><Send className="size-4" /></button>
+              </div>
+            </form>
+          </section>
+
+          <section aria-labelledby="store-orders" className={`${panel === "orders" ? "block" : "hidden lg:block"} self-start rounded-2xl border border-stone-200 bg-white p-4 shadow-sm`}>
+            <h2 id="store-orders" className="mb-3 flex items-center gap-2 font-bold"><ShoppingBag className="size-4" /> Mis pedidos</h2>
+            {!chat?.orders.length && <p className="text-sm text-slate-600">Tus pedidos aparecerán aquí.</p>}
+            <ul className="divide-y divide-stone-200">
+              {chat?.orders.map((order) => (
+                <li key={order.id} className="space-y-1 py-3 text-sm">
+                  <a className="font-bold text-sky-900 underline" href={`/pedido/${order.id}`}>Pedido #{order.id.slice(0, 8).toUpperCase()}</a>
+                  <p>{order.items.length ? order.items.map(({ quantity: units, name: product }) => `${units} × ${product}`).join(", ") : order.product_name}</p>
+                  <p className="font-semibold">{formatMoney(order.total, currency)}</p>
+                  <p className="text-xs text-slate-600">{orderLabels[order.status] ?? order.status}</p>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </div>
+      </div>
+    </main>
+  );
+}

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { fulfillOrderPaid } from "@/lib/funnel";
 import { requireClientBusiness } from "@/lib/tenant";
+import { isStorefrontPhone } from "@/lib/storefront-channel";
 import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
 
 export async function GET(request: Request) {
@@ -49,7 +50,7 @@ export async function PATCH(request: Request) {
   if (status === "paid") {
     const simulated = Boolean(waConfig.dryRun);
     const result = await fulfillOrderPaid(orderId, simulated);
-    return NextResponse.json({ ...result, simulated });
+    return NextResponse.json({ ...result, simulated, webOrder: isStorefrontPhone(ord.customer_phone) });
   }
 
   if (["pending", "preparing", "on_the_way", "shipped", "delivered", "cancelled"].includes(status)) {

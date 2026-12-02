@@ -7,6 +7,7 @@ import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
 import { buildModuleDefaults } from "@/lib/templates";
 import { demoProductImages } from "@/lib/demo-product-images";
 import type { OrderItem } from "@/lib/order-items";
+import { isStorefrontPhone, type StorefrontMessageUi } from "@/lib/storefront-channel";
 import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
 import {
@@ -134,6 +135,7 @@ interface ChatMessage {
   direction: "inbound" | "outbound";
   sender: "customer" | "bot" | "human";
   content: string;
+  ui_payload?: StorefrontMessageUi;
   created_at: string;
 }
 
@@ -944,7 +946,7 @@ export default function ClientDashboard({
     setEditingCustomerId(c.id);
     setCCedula(c.cedula || "");
     setCNombre(c.nombre || "");
-    setCPhone(c.phone.startsWith("ced_") ? "" : c.phone);
+    setCPhone(c.phone.startsWith("ced_") || isStorefrontPhone(c.phone) ? "" : c.phone);
     setCCorreo(c.correo || "");
     setCCiudad(c.ciudad || "");
     setCDireccion(c.direccion || "");
@@ -1015,8 +1017,8 @@ export default function ClientDashboard({
     }
 
     if (status === "paid") {
-      const result: { deliveredMessage?: SimReply; alreadyPaid?: boolean; simulated?: boolean } = await res.json();
-      const { deliveredMessage, alreadyPaid, simulated } = result;
+      const result: { deliveredMessage?: SimReply; alreadyPaid?: boolean; simulated?: boolean; webOrder?: boolean } = await res.json();
+      const { deliveredMessage, alreadyPaid, simulated, webOrder } = result;
       const targetPhone = Object.keys(simThreads).find((phone) => simThreads[phone].pendingOrderId === orderId);
       if (targetPhone && deliveredMessage) {
         const confirmation: SimMsg = {
@@ -1039,6 +1041,7 @@ export default function ClientDashboard({
       notify(
         alreadyPaid ? "El pedido ya no está pendiente"
           : deliveredMessage?.sendError ? "Pago confirmado. No se pudo enviar el aviso por WhatsApp."
+          : webOrder ? "Pago confirmado en la tienda"
           : simulated ? "Pago confirmado en modo prueba"
           : "Pago confirmado y entrega procesada"
       );
@@ -1319,13 +1322,18 @@ export default function ClientDashboard({
             </div>
           </div>
 
-          <button
-            onClick={handleLogout}
-            className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1.5 cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            Salir
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <a href={`/tienda/${encodeURIComponent(biz.slug)}`} target="_blank" rel="noreferrer" className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1.5">
+              <ExternalLink className="w-4 h-4" /> Abrir tienda
+            </a>
+            <button
+              onClick={handleLogout}
+              className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              Salir
+            </button>
+          </div>
         </header>
 
         {toast && (
@@ -2754,8 +2762,9 @@ export default function ClientDashboard({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-white truncate">{s.contact_name || s.phone}</span>
+                    <span className="font-semibold text-white truncate">{s.contact_name || (isStorefrontPhone(s.phone) ? "Cliente web" : s.phone)}</span>
                     <div className="flex items-center gap-1.5 shrink-0">
+                      {isStorefrontPhone(s.phone) && <span className="rounded bg-sky-900 px-1.5 py-0.5 text-[10px] text-sky-100">Tienda</span>}
                       <span className="text-[10px] text-slate-400">
                         {formatBogotaTime(s.last_interaction)}
                       </span>
@@ -2779,9 +2788,9 @@ export default function ClientDashboard({
                   <div className="p-3 border-b border-slate-800 flex items-center justify-between text-xs">
                     <div>
                       <span className="font-semibold text-white">
-                        {activeSession.contact_name || activeSession.phone}
+                        {activeSession.contact_name || (isStorefrontPhone(activeSession.phone) ? "Cliente web" : activeSession.phone)}
                       </span>
-                      <span className="text-slate-400 ml-2">+{activeSession.phone}</span>
+                      <span className="text-slate-400 ml-2">{isStorefrontPhone(activeSession.phone) ? "Tienda web" : `+${activeSession.phone}`}</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <button
@@ -2854,6 +2863,11 @@ export default function ClientDashboard({
                             </div>
                           </div>
                           {m.content}
+                          {m.ui_payload?.receiptId && (
+                            <a href={`/api/tienda/${encodeURIComponent(biz.slug)}/comprobante/${m.ui_payload.receiptId}`} target="_blank" rel="noreferrer" className="mt-2 block underline">
+                              Ver comprobante
+                            </a>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -2937,7 +2951,7 @@ export default function ClientDashboard({
                               )) : o.product_name}
                             </div>
                             <div className="text-slate-400 font-mono">
-                              #{o.id.slice(0, 8).toUpperCase()} · {o.type}
+                              #{o.id.slice(0, 8).toUpperCase()} · {o.type}{isStorefrontPhone(o.customer_phone) ? " · Tienda web" : ""}
                             </div>
                           </td>
                           <td className="p-3">
@@ -3196,7 +3210,7 @@ export default function ClientDashboard({
                           </td>
                           <td className="p-3 font-semibold text-white">{c.nombre || "Sin nombre"}</td>
                           <td className="p-3 font-mono text-slate-300">
-                            {c.phone.startsWith("ced_") ? "Sin WhatsApp aún" : `+${c.phone}`}
+                            {isStorefrontPhone(c.phone) ? "Tienda web" : c.phone.startsWith("ced_") ? "Sin WhatsApp aún" : `+${c.phone}`}
                           </td>
                           <td className="p-3 text-slate-400">
                             {[c.ciudad, c.direccion, c.correo].filter(Boolean).join(" · ") || "—"}

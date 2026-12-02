@@ -1,0 +1,126 @@
+import { NextResponse } from "next/server";
+import { query } from "@/lib/db";
+import { processInboundMessage } from "@/lib/funnel";
+import { storefrontBusiness, storefrontPhone } from "@/lib/storefront-server";
+
+type Context = { params: Promise<{ slug: string }> };
+const maxReceiptBytes = 5 * 1024 * 1024;
+const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
+
+async function storefrontSession(businessId: string, phone: string | null) {
+  if (!phone) return undefined;
+  const { rows: [session] } = await query<{
+    id: string; step: string; bot_paused: boolean; captured_data: { _options?: Array<{ id: string }> };
+  }>("SELECT id, step, bot_paused, captured_data FROM sessions WHERE business_id = $1 AND phone = $2", [businessId, phone]);
+  return session;
+}
+
+async function conversation(businessId: string, phone: string | null) {
+  const session = await storefrontSession(businessId, phone);
+  if (!session) return NextResponse.json({ messages: [], orders: [], actions: [], step: "INICIO", paused: false }, privateResponse);
+
+  const [messages, orders] = await Promise.all([
+    query(
+      `SELECT * FROM (
+         SELECT id, sender, content, ui_payload, created_at FROM messages
+         WHERE business_id = $1 AND session_id = $2
+         ORDER BY created_at DESC, id DESC LIMIT 150
+       ) recent ORDER BY created_at, id`, [businessId, session.id]
+    ),
+    query(
+      `SELECT o.id, o.items, p.name AS product_name, o.total, o.status, o.created_at
+       FROM orders o JOIN products p ON p.id = o.product_id
+       WHERE o.business_id = $1 AND o.session_id = $2
+       ORDER BY o.created_at DESC LIMIT 25`, [businessId, session.id]
+    ),
+  ]);
+  return NextResponse.json({
+    messages: messages.rows,
+    orders: orders.rows,
+    actions: session.bot_paused ? [] : (session.captured_data?._options ?? []).map(({ id }) => id),
+    step: session.step,
+    paused: session.bot_paused,
+  }, privateResponse);
+}
+
+function receiptMediaType(bytes: Buffer): string | null {
+  if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return "image/jpeg";
+  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") return "image/webp";
+  return null;
+}
+
+export async function GET(_request: Request, { params }: Context) {
+  const { slug } = await params;
+  const business = await storefrontBusiness(slug);
+  if (!business) return NextResponse.json({ error: "Tienda no disponible." }, { status: 404 });
+  return conversation(business.id, await storefrontPhone());
+}
+
+export async function POST(request: Request, { params }: Context) {
+  const { slug } = await params;
+  const business = await storefrontBusiness(slug);
+  if (!business) return NextResponse.json({ error: "Tienda no disponible." }, { status: 404 });
+
+  if (Number(request.headers.get("content-length")) > maxReceiptBytes + 16 * 1024) {
+    return NextResponse.json({ error: "La imagen excede los 5 MB." }, { status: 413 });
+  }
+  const existingPhone = await storefrontPhone();
+  const session = await storefrontSession(business.id, existingPhone);
+  let text: string | undefined;
+  let interactiveId: string | undefined;
+  let cartQuantity: number | undefined;
+  let receiptId: string | undefined;
+
+  if (request.headers.get("content-type")?.startsWith("multipart/form-data")) {
+    if (session?.step !== "ESPERANDO_COMPROBANTE") {
+      return NextResponse.json({ error: "Selecciona Enviar comprobante en el pedido." }, { status: 409 });
+    }
+    const body = await request.formData().catch(() => null);
+    const image = body?.get("receipt");
+    if (!(image instanceof File) || image.size > maxReceiptBytes) {
+      return NextResponse.json({ error: "Adjunta una imagen JPG, PNG o WEBP de hasta 5 MB." }, { status: 400 });
+    }
+    const bytes = Buffer.from(await image.arrayBuffer());
+    const mediaType = receiptMediaType(bytes);
+    if (!mediaType) return NextResponse.json({ error: "El archivo no es una imagen JPG, PNG o WEBP." }, { status: 400 });
+    const { rows: [receipt] } = await query<{ id: string }>(
+      "INSERT INTO storefront_receipts (session_id, media_type, bytes) VALUES ($1, $2, $3) RETURNING id",
+      [session.id, mediaType, bytes]
+    );
+    receiptId = receipt.id;
+    text = "📎 Comprobante de pago adjunto";
+  } else {
+    const body = await request.json().catch(() => null);
+    text = typeof body?.text === "string" ? body.text.trim() : undefined;
+    interactiveId = typeof body?.action === "string" ? body.action : undefined;
+    if ((!text && !interactiveId) || (text?.length ?? 0) > 2000) {
+      return NextResponse.json({ error: "Escribe un mensaje de hasta 2.000 caracteres." }, { status: 400 });
+    }
+    if (interactiveId && (session?.bot_paused || !session?.captured_data?._options?.some(({ id }) => id === interactiveId))) {
+      return NextResponse.json({ error: "Esta opción ya cambió. Vuelve a elegir en el chat." }, { status: 409 });
+    }
+    if (body?.quantity !== undefined) {
+      if (!interactiveId?.startsWith("CARRITO_SUMAR_") || !Number.isSafeInteger(body.quantity) || body.quantity < 1) {
+        return NextResponse.json({ error: "Elige una cantidad entera mayor que cero." }, { status: 400 });
+      }
+      cartQuantity = body.quantity;
+    }
+  }
+
+  const phone = existingPhone ?? await storefrontPhone(true);
+  if (!phone) throw new Error("No se pudo iniciar la conversación.");
+  try {
+    await processInboundMessage(business, { fromPhone: phone, textBody: text, interactiveId, cartQuantity, storefront: true, receiptId });
+  } catch (error) {
+    if (receiptId) {
+      await query(
+        `DELETE FROM storefront_receipts r WHERE r.id = $1
+         AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = r.session_id AND m.ui_payload->>'receiptId' = $1::text)`,
+        [receiptId]
+      ).catch(() => undefined);
+    }
+    throw error;
+  }
+  return conversation(business.id, phone);
+}
