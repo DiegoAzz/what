@@ -22,6 +22,7 @@ import {
   sendWhatsAppDocument,
   sendWhatsAppList,
   sendWhatsAppText,
+  sendWhatsAppTypingIndicator,
 } from "./whatsapp";
 
 export interface BusinessRow {
@@ -380,9 +381,51 @@ export async function processInboundMessage(
     "precios",
   ].includes(lower);
 
+  // Si está esperando comprobante y envió imagen/texto (sin pedir menú), confirmar recepción una vez y quedar en espera humana
+  if (session.step === "ESPERANDO_COMPROBANTE" && !isResetKeyword && !input.interactiveId) {
+    if (!waConfig.dryRun) {
+      await sendWhatsAppTypingIndicator(waConfig, input.waMessageId);
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    const ordRes = await query<{ id: string; total: string }>(
+      `SELECT id, total FROM orders
+       WHERE business_id = $1 AND customer_phone = $2 AND status = 'pending'
+       ORDER BY created_at DESC LIMIT 1`,
+      [business.id, input.fromPhone]
+    );
+    const pendingOrd = ordRes.rows[0];
+    const ordTag = pendingOrd ? ` para tu *Pedido #${pendingOrd.id.slice(0, 8).toUpperCase()}*` : "";
+    await updateSession(session.id, { step: "MODO_HUMANO", botPaused: true });
+    const ackMsg = `✅ *¡Comprobante recibido${ordTag}!*\nUn asesor está validando tu pago en este momento. Apenas sea aprobado recibirás la confirmación por este chat.\n_(Escribe *menu* cuando quieras volver al bot)_`;
+    const sentAck = await sendWhatsAppText(waConfig, input.fromPhone, ackMsg);
+    await saveMessage({
+      businessId: business.id,
+      sessionId: session.id,
+      direction: "outbound",
+      sender: "bot",
+      msgType: sentAck.msgType,
+      content: sentAck.sendError ? `${ackMsg}\n⚠️ [Error envío WhatsApp: ${sentAck.sendError}]` : ackMsg,
+      waMessageId: sentAck.waMessageId,
+    });
+    if (business.alert_phone && !waConfig.dryRun && pendingOrd) {
+      await sendWhatsAppText(
+        waConfig,
+        business.alert_phone,
+        `🧾 *Comprobante recibido* para *Pedido #${pendingOrd.id.slice(0, 8).toUpperCase()}* (${formatMoney(pendingOrd.total, business.currency)}) en *${business.name}*. Valídalo en Inbox / Pedidos.`
+      );
+    }
+    return { session, replies: [sentAck] };
+  }
+
   // Si está en modo humano y no pidió menú/reinicio, no responde el bot
   if (session.bot_paused && !isResetKeyword) {
     return { session, replies: [], ignoredReason: "Bot pausado (atención humana)" };
+  }
+
+  // Simular lectura y estado "escribiendo..." con retraso humano en WhatsApp real
+  if (!waConfig.dryRun) {
+    await sendWhatsAppTypingIndicator(waConfig, input.waMessageId);
+    await new Promise((r) => setTimeout(r, 1400));
   }
 
   const replies: OutboundUiMessage[] = [];
@@ -1031,6 +1074,31 @@ export async function processInboundMessage(
     await emit(
       sendWhatsAppText(waConfig, input.fromPhone, "Escribe el *nombre completo* para tu turno:")
     );
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "ENVIAR_COMPROBANTE") {
+    const ordRes = await query<{ id: string; total: string; product_name: string }>(
+      `SELECT o.id, o.total, p.name AS product_name
+       FROM orders o
+       JOIN products p ON p.id = o.product_id
+       WHERE o.business_id = $1 AND o.customer_phone = $2 AND o.status = 'pending'
+       ORDER BY o.created_at DESC LIMIT 1`,
+      [business.id, input.fromPhone]
+    );
+    const pendingOrd = ordRes.rows[0];
+    await updateSession(session.id, { step: "ESPERANDO_COMPROBANTE", botPaused: true });
+    const msg = pendingOrd
+      ? `📸 *Envío de comprobante · Pedido #${pendingOrd.id.slice(0, 8).toUpperCase()}*\nProducto: ${pendingOrd.product_name}\nTotal: *${formatMoney(pendingOrd.total, business.currency)}*\n\nEnvíanos por aquí la *foto o captura de tu pago* (o el número de aprobación/referencia).\nEn cuanto lo validemos en nuestro panel recibirás tu confirmación automática.\n_(Escribe *menu* para volver al menú principal)_`
+      : `📸 Por favor envíanos la *foto o captura de tu comprobante de pago* (o número de referencia). Un asesor lo validará en minutos.\n_(Escribe *menu* para volver al bot)_`;
+    await emit(sendWhatsAppText(waConfig, input.fromPhone, msg));
+    if (business.alert_phone && !waConfig.dryRun && pendingOrd) {
+      await sendWhatsAppText(
+        waConfig,
+        business.alert_phone,
+        `🧾 El cliente *${input.contactName || input.fromPhone}* va a enviar comprobante del *Pedido #${pendingOrd.id.slice(0, 8).toUpperCase()}* (${formatMoney(pendingOrd.total, business.currency)}).`
+      );
+    }
     return { session, replies };
   }
 
@@ -2149,7 +2217,7 @@ async function createOrderAndSendPayment(
 
   await emit(
     sendWhatsAppButtons(waConfig, session.phone, summary, [
-      { id: "MODO_ASESOR", title: "Enviar comprobante" },
+      { id: "ENVIAR_COMPROBANTE", title: "📸 Enviar comprobante" },
       ...(product.type === "fisico" ? [{ id: "VER_MI_PEDIDO", title: "📍 Ver mi pedido" }] : []),
       { id: "VOLVER_INICIO", title: "Menú principal" },
     ])

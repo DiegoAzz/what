@@ -77,6 +77,7 @@ export default function PublicDemoChatPage() {
   const [step, setStep] = useState("INICIO");
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [typing, setTyping] = useState(false);
   const [drawer, setDrawer] = useState<SimReply["list"] | null>(null);
 
   useEffect(() => {
@@ -135,7 +136,7 @@ export default function PublicDemoChatPage() {
     location?: { lat: number; lng: number; address?: string };
     resetSession?: boolean;
   }) {
-    if (!visitorPhone || sending) return;
+    if (!visitorPhone || sending || typing) return;
     const userLabel = payload.label || payload.textBody || payload.interactiveId || "";
     const nowIso = new Date().toISOString();
     if (userLabel) {
@@ -143,7 +144,7 @@ export default function PublicDemoChatPage() {
     }
     setSending(true);
     try {
-      const res = await fetch(`/api/public/demo/${encodeURIComponent(slug)}`, {
+      const resPromise = fetch(`/api/public/demo/${encodeURIComponent(slug)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -155,9 +156,12 @@ export default function PublicDemoChatPage() {
           resetSession: Boolean(payload.resetSession),
         }),
       });
+      await new Promise((r) => setTimeout(r, 250));
+      setTyping(true);
+      const res = await resPromise;
       const data = await res.json();
-      const replyIso = new Date().toISOString();
       if (!res.ok) {
+        const replyIso = new Date().toISOString();
         setMessages((prev) => [
           ...prev,
           { from: "bot", text: `⚠️ ${data.error || "Error al procesar el mensaje"}`, createdAt: replyIso },
@@ -172,16 +176,13 @@ export default function PublicDemoChatPage() {
               {
                 from: "bot",
                 text: `⏸️ ${data.ignoredReason}. Un asesor responderá pronto o escribe "hola" / "menu" para reiniciar al bot.`,
-                createdAt: replyIso,
               },
             ]
           : [];
-      setMessages((prev) => [
-        ...prev,
+      const toDeliver: ChatMsg[] = [
         ...replies.map((r) => ({
           from: "bot" as const,
           text: r.text,
-          createdAt: replyIso,
           imageUrl: r.imageUrl,
           documentUrl: r.documentUrl,
           documentFilename: r.documentFilename,
@@ -189,8 +190,14 @@ export default function PublicDemoChatPage() {
           list: r.list,
         })),
         ...notice,
-      ]);
+      ];
+      for (const item of toDeliver) {
+        const delayMs = Math.min(2200, Math.max(1050, 750 + item.text.length * 6));
+        await new Promise((r) => setTimeout(r, delayMs));
+        setMessages((prev) => [...prev, { ...item, createdAt: new Date().toISOString() }]);
+      }
     } finally {
+      setTyping(false);
       setSending(false);
     }
   }
@@ -309,7 +316,7 @@ export default function PublicDemoChatPage() {
             <div>
               <div className="font-semibold text-white">{biz.name}</div>
               <div className="text-[11px] text-emerald-400">
-                {sending ? "Escribiendo..." : "Bot activo · En línea"}
+                {typing || sending ? "escribiendo..." : "Bot activo · En línea"}
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -416,6 +423,15 @@ export default function PublicDemoChatPage() {
                 </div>
               </div>
             ))}
+            {typing && (
+              <div className="flex justify-start">
+                <div className="bg-slate-800 border border-slate-700 rounded-2xl px-3.5 py-2.5 flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.3s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.15s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce" />
+                </div>
+              </div>
+            )}
           </div>
 
           {(step === "CHECKOUT_DIRECCION" || step === "CHECKOUT_CIUDAD") && (

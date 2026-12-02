@@ -14,7 +14,13 @@ export async function POST(request: Request) {
     const accountSid = (params.get("AccountSid") || "").trim();
     const fromRaw = (params.get("From") || "").trim();
     const toRaw = (params.get("To") || "").trim();
-    const bodyText = params.get("Body") || "";
+    const rawBodyText = params.get("Body") || "";
+    const numMedia = Number(params.get("NumMedia") || "0");
+    const mediaUrl0 = params.get("MediaUrl0") || "";
+    const bodyText =
+      numMedia > 0 || mediaUrl0
+        ? `📸 [Archivo / Comprobante adjunto${mediaUrl0 ? `: ${mediaUrl0}` : ""}]${rawBodyText ? ` — ${rawBodyText}` : ""}`
+        : rawBodyText;
     const profileName = params.get("ProfileName") || undefined;
     const messageSid = params.get("MessageSid") || undefined;
     const buttonPayload = params.get("ButtonPayload") || undefined;

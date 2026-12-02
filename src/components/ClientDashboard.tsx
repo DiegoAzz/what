@@ -276,6 +276,7 @@ export default function ClientDashboard({
   const [simThreads, setSimThreads] = useState<Record<string, SimThreadState>>({});
   const [simInput, setSimInput] = useState("");
   const [simDrawer, setSimDrawer] = useState<SimReply["list"] | null>(null);
+  const [simTyping, setSimTyping] = useState(false);
 
   const qSuffix = businessId ? `?businessId=${encodeURIComponent(businessId)}` : "";
 
@@ -954,6 +955,7 @@ export default function ClientDashboard({
     location?: { lat: number; lng: number; address?: string };
     resetSession?: boolean;
   }) {
+    if (simTyping) return;
     const targetPhone = simPhone;
     const preset = DEMO_CUSTOMERS.find((c) => c.phone === targetPhone);
     const contactName = preset ? preset.shortName : `Cliente ${targetPhone.slice(-4)}`;
@@ -973,7 +975,7 @@ export default function ClientDashboard({
       }));
     }
 
-    const res = await fetch("/api/client/simulate", {
+    const resPromise = fetch("/api/client/simulate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -986,26 +988,28 @@ export default function ClientDashboard({
         resetSession: Boolean(payload.resetSession),
       }),
     });
-    const data = await res.json();
-    const replyIso = new Date().toISOString();
-    const replies: SimReply[] = data.replies || [];
-    const fallbackNotice: SimMsg[] =
-      replies.length === 0 && data.ignoredReason
-        ? [
-            {
-              from: "bot",
-              text: `⏸️ ${data.ignoredReason}. Reactívalo en "Inbox en Vivo" o escribe "hola" / "menu".`,
-              createdAt: replyIso,
-            },
-          ]
-        : [];
-    updateSimThread(targetPhone, (prev) => ({
-      messages: [
-        ...prev.messages,
+
+    // Breve pausa de lectura antes de mostrar "escribiendo..."
+    await new Promise((r) => setTimeout(r, 250));
+    setSimTyping(true);
+    try {
+      const res = await resPromise;
+      const data = await res.json();
+      const replies: SimReply[] = data.replies || [];
+      const fallbackNotice: SimMsg[] =
+        replies.length === 0 && data.ignoredReason
+          ? [
+              {
+                from: "bot",
+                text: `⏸️ ${data.ignoredReason}. Reactívalo en "Inbox en Vivo" o escribe "hola" / "menu".`,
+              },
+            ]
+          : [];
+
+      const toDeliver: SimMsg[] = [
         ...replies.map((r) => ({
           from: "bot" as const,
           text: r.text,
-          createdAt: replyIso,
           imageUrl: r.imageUrl,
           documentUrl: r.documentUrl,
           documentFilename: r.documentFilename,
@@ -1013,13 +1017,34 @@ export default function ClientDashboard({
           list: r.list,
         })),
         ...fallbackNotice,
-      ],
-      step: data.currentStep || prev.step,
-      pendingOrderId: data.pendingOrderId || null,
-    }));
-    loadOrders();
-    loadAppointments();
-    loadCustomers();
+      ];
+
+      for (let i = 0; i < toDeliver.length; i++) {
+        const item = toDeliver[i];
+        const delayMs = Math.min(2200, Math.max(1050, 750 + item.text.length * 6));
+        await new Promise((r) => setTimeout(r, delayMs));
+        const replyIso = new Date().toISOString();
+        updateSimThread(targetPhone, (prev) => ({
+          messages: [...prev.messages, { ...item, createdAt: replyIso }],
+          step: i === toDeliver.length - 1 ? data.currentStep || prev.step : prev.step,
+          pendingOrderId:
+            i === toDeliver.length - 1 ? data.pendingOrderId || null : prev.pendingOrderId,
+        }));
+      }
+
+      if (toDeliver.length === 0) {
+        updateSimThread(targetPhone, (prev) => ({
+          ...prev,
+          step: data.currentStep || prev.step,
+          pendingOrderId: data.pendingOrderId || null,
+        }));
+      }
+      loadOrders();
+      loadAppointments();
+      loadCustomers();
+    } finally {
+      setSimTyping(false);
+    }
   }
 
   async function simulateSimPayment() {
@@ -3188,10 +3213,12 @@ export default function ClientDashboard({
                     Simulando a: <span className="text-emerald-300 font-medium">{activeSimCustomerName}</span> ({simPhone})
                   </div>
                 </div>
-                <span className="text-emerald-400">En línea</span>
+                <span className="text-emerald-400">
+                  {simTyping ? "escribiendo..." : "En línea"}
+                </span>
               </div>
               <div className="flex-1 p-3 space-y-2.5 overflow-y-auto">
-                {simMessages.length === 0 && (
+                {simMessages.length === 0 && !simTyping && (
                   <div className="text-center text-xs text-slate-500 mt-10">
                     Pulsa <strong>▶ Iniciar Demo como cliente nuevo</strong> o escribe cualquier saludo abajo.
                   </div>
@@ -3259,6 +3286,15 @@ export default function ClientDashboard({
                     </div>
                   </div>
                 ))}
+                {simTyping && (
+                  <div className="flex justify-start">
+                    <div className="bg-slate-800 border border-slate-700 rounded-2xl px-3.5 py-2.5 flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.3s]" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.15s]" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce" />
+                    </div>
+                  </div>
+                )}
               </div>
 
               {({

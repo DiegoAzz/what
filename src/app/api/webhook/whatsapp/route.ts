@@ -42,6 +42,8 @@ interface MetaWebhookBody {
           from?: string;
           type?: string;
           text?: { body?: string };
+          image?: { caption?: string };
+          document?: { filename?: string; caption?: string };
           location?: {
             latitude?: number;
             longitude?: number;
@@ -106,6 +108,13 @@ export async function POST(request: Request) {
               interactiveId = msg.interactive.list_reply.id;
               textBody = msg.interactive.list_reply.title;
             }
+          } else if (msg.type === "image") {
+            const cap = msg.image?.caption ? ` — ${msg.image.caption}` : "";
+            textBody = `📸 [Imagen / Comprobante adjunto]${cap}`;
+          } else if (msg.type === "document") {
+            const fname = msg.document?.filename || "archivo";
+            const cap = msg.document?.caption ? ` — ${msg.document.caption}` : "";
+            textBody = `📎 [Documento adjunto: ${fname}]${cap}`;
           } else if (
             msg.type === "location" &&
             msg.location?.latitude !== undefined &&

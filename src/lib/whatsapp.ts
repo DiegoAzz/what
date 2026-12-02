@@ -187,6 +187,52 @@ async function postToMeta(
   }
 }
 
+/**
+ * Best-effort WhatsApp read receipt + typing indicator before sending a reply.
+ */
+export async function sendWhatsAppTypingIndicator(
+  config: WhatsAppSendConfig,
+  incomingWaMessageId?: string
+): Promise<void> {
+  if (config.dryRun || !incomingWaMessageId) return;
+  try {
+    if (config.provider === "twilio") {
+      const sid = config.twilioAccountSid || "";
+      const token = config.twilioAuthToken || "";
+      if (!sid || !token) return;
+      const auth = Buffer.from(`${sid}:${token}`).toString("base64");
+      await fetch("https://messaging.twilio.com/v3/Indicators/Typing.json", {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${auth}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ channel: "WHATSAPP", messageId: incomingWaMessageId }),
+        signal: AbortSignal.timeout(2500),
+      });
+      return;
+    }
+
+    if (!config.phoneNumberId || !config.accessToken) return;
+    await fetch(`https://graph.facebook.com/${META_GRAPH_VERSION}/${config.phoneNumberId}/messages`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${config.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        status: "read",
+        message_id: incomingWaMessageId,
+        typing_indicator: { type: "text" },
+      }),
+      signal: AbortSignal.timeout(2500),
+    });
+  } catch {
+    // Non-blocking best-effort indicator
+  }
+}
+
 export async function sendWhatsAppText(
   config: WhatsAppSendConfig,
   to: string,
