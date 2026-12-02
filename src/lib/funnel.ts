@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { query, withTransaction } from "./db";
 import { formatMoney } from "./currency";
 import { itemSubtotal, orderProductNames, type OrderItem } from "./order-items";
+import { orderReviewStep, readCheckoutReview, reviewAction, type CheckoutReview } from "./order-review";
 import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "./order-fulfillment";
 import {
   paymentMethodLabel,
@@ -1620,6 +1622,25 @@ export async function processInboundMessage(
       ])
     : null;
   const selectedProduct = prodRes?.rows[0];
+  const orderReview = readCheckoutReview(session.step, session.captured_data?._order_review);
+  if (orderReview && selectedProduct && input.interactiveId === reviewAction(orderReview.id, "ENVIAR")) {
+    await reviewOrCreateOrder(
+      business, session, selectedProduct, session.captured_data, waConfig, emit, orderReview.fulfillmentMode, orderReview.id
+    );
+    return { session, replies };
+  }
+  if (orderReview && input.interactiveId === reviewAction(orderReview.id, "VOLVER")) {
+    const back = await query(
+      `UPDATE sessions SET step = $2, captured_data = captured_data - '_order_review', last_interaction = NOW()
+       WHERE id = $1 AND step = $3 AND captured_data->>'_order_review' = $4`,
+      [session.id, selectedProduct?.type === "fisico" ? "CARRITO" : "INICIO", orderReviewStep, session.captured_data._order_review]
+    );
+    if (back.rowCount) {
+      if (selectedProduct?.type === "fisico") await showCart();
+      else await sendWelcome();
+    }
+    return { session, replies };
+  }
 
   if (checkoutFromCart && selectedProduct) {
     const moved = await query(
@@ -1912,7 +1933,7 @@ export async function processInboundMessage(
       );
       return { session, replies };
     }
-    await createOrderAndSendPayment(business, session, selectedProduct, captured, waConfig, emit);
+    await reviewOrCreateOrder(business, session, selectedProduct, captured, waConfig, emit);
     return { session, replies };
   }
 
@@ -2306,7 +2327,7 @@ export async function processInboundMessage(
   if (["CHECKOUT_NOMBRE_LOCAL", "CHECKOUT_NOMBRE_RECOGIDA"].includes(session.step) &&
       textValue && selectedProduct?.type === "fisico" && !input.interactiveId && !input.location) {
     const fulfillment = session.step === "CHECKOUT_NOMBRE_RECOGIDA" ? "pickup" : "dine_in";
-    await createOrderAndSendPayment(business, session, selectedProduct, { nombre: textValue }, waConfig, emit, fulfillment);
+    await reviewOrCreateOrder(business, session, selectedProduct, { nombre: textValue }, waConfig, emit, fulfillment);
     return { session, replies };
   }
 
@@ -2337,7 +2358,7 @@ export async function processInboundMessage(
 
   if (session.step === "CHECKOUT_CORREO" && textValue && selectedProduct) {
     const captured = { ...(session.captured_data || {}), correo: textValue };
-    await createOrderAndSendPayment(business, session, selectedProduct, captured, waConfig, emit);
+    await reviewOrCreateOrder(business, session, selectedProduct, captured, waConfig, emit);
     return { session, replies };
   }
 
@@ -2352,7 +2373,7 @@ export async function processInboundMessage(
         customer_lat: String(input.location.lat),
         customer_lng: String(input.location.lng),
       };
-      await createOrderAndSendPayment(business, session, selectedProduct, captured, waConfig, emit);
+      await reviewOrCreateOrder(business, session, selectedProduct, captured, waConfig, emit);
       return { session, replies };
     }
     const captured = { ...(session.captured_data || {}), ciudad: textValue };
@@ -2489,7 +2510,7 @@ export async function processInboundMessage(
       );
       return { session, replies };
     }
-    await createOrderAndSendPayment(business, session, selectedProduct, captured, waConfig, emit);
+    await reviewOrCreateOrder(business, session, selectedProduct, captured, waConfig, emit);
     return { session, replies };
   }
 
@@ -2502,7 +2523,7 @@ export async function processInboundMessage(
       zona: chosen?.label || "Zona",
       shipping_override: String(chosen?.cost ?? 0),
     };
-    await createOrderAndSendPayment(business, session, selectedProduct, captured, waConfig, emit);
+    await reviewOrCreateOrder(business, session, selectedProduct, captured, waConfig, emit);
     return { session, replies };
   }
 
@@ -2549,14 +2570,15 @@ export async function processInboundMessage(
   return { session, replies };
 }
 
-async function createOrderAndSendPayment(
+async function reviewOrCreateOrder(
   business: BusinessRow,
   session: SessionRow,
   product: ProductRow,
   captured: Record<string, string>,
   waConfig: WhatsAppSendConfig,
   emit: (p: Promise<OutboundUiMessage & { waMessageId?: string }>) => Promise<void>,
-  fulfillmentMode: OrderFulfillment = "delivery"
+  fulfillmentMode: OrderFulfillment = "delivery",
+  confirmationId?: string
 ) {
   const mode = business.shipping_mode || "on_delivery";
   const local = isLocalFulfillment(fulfillmentMode);
@@ -2568,6 +2590,7 @@ async function createOrderAndSendPayment(
   // Calcular distancia con OpenStreetMap / OSRM si el negocio y el cliente tienen coordenadas
   if (
     needsDelivery &&
+    !confirmationId &&
     business.store_lat != null &&
     business.store_lng != null &&
     finalCaptured.customer_lat &&
@@ -2600,6 +2623,13 @@ async function createOrderAndSendPayment(
       shipping = 0;
     }
   }
+  const shippingPending = needsDelivery && (mode === "on_delivery" || (mode === "distance" && !finalCaptured.distance_km));
+  const currency = business.currency || "COP";
+  const fulfillment = product.type === "fisico" ? orderFulfillmentLabels[fulfillmentMode] : "Entrega digital";
+  const detail = [
+    finalCaptured.nombre,
+    local ? business.store_address : needsDelivery ? [finalCaptured.direccion, finalCaptured.ciudad].filter(Boolean).join(", ") : "",
+  ].filter(Boolean).join("\n");
   const created = await withTransaction(async (client) => {
     const { rows: [current] } = await client.query<SessionRow>(
       "SELECT * FROM sessions WHERE id = $1 FOR UPDATE", [session.id]
@@ -2607,6 +2637,8 @@ async function createOrderAndSendPayment(
     if (!current || current.step !== session.step || current.selected_product_id !== product.id) {
       return { kind: "changed" } as const;
     }
+    const previous = readCheckoutReview(current.step, current.captured_data?._order_review);
+    if (confirmationId && previous?.id !== confirmationId) return { kind: "changed" } as const;
     const hasCart = product.type === "fisico" && current.cart_items.length > 0;
     const requested = hasCart ? current.cart_items : [{ productId: product.id, quantity: 1 }];
     const lines = product.type === "fisico" ? await loadCartLines(business.id, requested, client) : [];
@@ -2627,12 +2659,26 @@ async function createOrderAndSendPayment(
       : [{ productId: product.id, quantity: 1, name: product.name, unitPrice: digitalPrice }];
     const subtotal = itemSubtotal(items);
     const total = (Math.round(subtotal * 100) + Math.round(shipping * 100)) / 100;
+    if (!confirmationId || !previous || previous.total !== total || previous.shipping !== shipping ||
+        previous.currency !== currency ||
+        previous.fulfillment !== fulfillment || previous.fulfillmentMode !== fulfillmentMode ||
+        previous.shippingPending !== shippingPending || previous.detail !== detail ||
+        JSON.stringify(previous.items) !== JSON.stringify(items)) {
+      const review: CheckoutReview = {
+        id: randomUUID(), items, currency, subtotal, shipping, total, shippingPending, fulfillment, fulfillmentMode, detail,
+      };
+      await client.query(
+        "UPDATE sessions SET step = $2, captured_data = $3, last_interaction = NOW() WHERE id = $1",
+        [session.id, orderReviewStep, JSON.stringify({ ...finalCaptured, _order_review: JSON.stringify(review) })]
+      );
+      return { kind: "review", review } as const;
+    }
     const { rows: [order] } = await client.query<{ id: string }>(
-      `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, shipping, total, status, customer_data, items, fulfillment_mode)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10, $11)
+      `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, shipping, total, status, customer_data, items, fulfillment_mode, currency)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10, $11, $12)
        RETURNING id`,
       [business.id, session.id, items[0].productId, session.phone, product.type, subtotal, shipping, total,
-        JSON.stringify(finalCaptured), JSON.stringify(items), product.type === "fisico" ? fulfillmentMode : null]
+        JSON.stringify(finalCaptured), JSON.stringify(items), product.type === "fisico" ? fulfillmentMode : null, currency]
     );
     await client.query(
       `UPDATE sessions SET step = 'ESPERANDO_PAGO', captured_data = $2, cart_items = $3,
@@ -2643,6 +2689,19 @@ async function createOrderAndSendPayment(
     return { kind: "created", order, items, total } as const;
   });
   if (created.kind === "changed") return;
+  if (created.kind === "review") {
+    const { review } = created;
+    const changed = confirmationId ? "El pedido cambió. Revisa el resumen actualizado.\n\n" : "";
+    const products = orderProductNames(review.items, product.name);
+    const shippingNote = review.shippingPending ? "\nDomicilio por confirmar."
+      : review.shipping > 0 ? `\nDomicilio ${formatMoney(review.shipping, business.currency)}` : "";
+    const summary = `${changed}*Revisa tu pedido*\n${products.length > 300 ? `${review.items.length} productos en el carrito` : products}\n${review.fulfillment}${detail ? `\n${detail}` : ""}${shippingNote}\n${review.shippingPending ? "Total de productos" : "Total"} *${formatMoney(review.total, business.currency)}*\n\nConfirma para enviarlo al negocio.`;
+    await emit(sendWhatsAppButtons(waConfig, session.phone, summary, [
+      { id: reviewAction(review.id, "ENVIAR"), title: "Confirmar y enviar" },
+      { id: reviewAction(review.id, "VOLVER"), title: "Volver a editar" },
+    ]));
+    return;
+  }
   if (created.kind === "unavailable") {
     await updateSession(session.id, { step: created.hasCart ? "CARRITO" : "CATALOGO" });
     await emit(sendWhatsAppButtons(

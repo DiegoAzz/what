@@ -5,6 +5,8 @@ import { ChevronLeft, ChevronRight, Download, MessageCircle, Paperclip, RotateCc
 import { useChatSounds } from "@/lib/chat-sounds";
 import { formatMoney } from "@/lib/currency";
 import type { OrderItem } from "@/lib/order-items";
+import { reviewAction, type CheckoutReview } from "@/lib/order-review";
+import OrderReviewDialog from "@/components/OrderReviewDialog";
 import { orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import type { StorefrontMessageUi } from "@/lib/storefront-channel";
@@ -33,6 +35,7 @@ type ChatState = {
   messages: ChatMessage[];
   orders: ChatOrder[];
   orderHistory: { page: number; pages: number };
+  orderReview?: CheckoutReview | null;
   actions: string[];
   step: string;
   paused: boolean;
@@ -64,6 +67,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
   const [draft, setDraft] = useState("");
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [receipt, setReceipt] = useState<File | null>(null);
+  const [dismissedReview, setDismissedReview] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -71,6 +75,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
   const [ordersPage, setOrdersPage] = useState(1);
   const conversationUrl = `${api}?ordersPage=${ordersPage}`;
   const history = chat?.orderHistory;
+  const orderReview = chat?.orderReview;
   const loadingOrders = Boolean(history && ordersPage !== history.page);
   const [installPrompt, setInstallPrompt] = useState<InstallPrompt | null>(null);
   const [installHelp, setInstallHelp] = useState(false);
@@ -236,6 +241,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
       setDraft("");
       setEmojiOpen(false);
       setReceipt(null);
+      setDismissedReview("");
       setQuantity("1");
       setError("");
       setAccountMode(null);
@@ -404,6 +410,11 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                 );
               })}
             </div>
+            {orderReview && dismissedReview === orderReview.id && (
+              <button type="button" className="mx-3 my-2 min-h-11 rounded-lg border border-sky-300 px-3 text-sm font-semibold text-sky-900 hover:bg-sky-50" onClick={() => setDismissedReview("")}>
+                Revisar pedido
+              </button>
+            )}
             <form onSubmit={submitMessage} onKeyDown={(event) => {
               if (event.key === "Escape" && emojiOpen) setEmojiOpen(false);
             }} className="relative space-y-2 border-t border-stone-200 p-3">
@@ -509,6 +520,17 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
           </section>
         </div>
       </div>
+      {orderReview && dismissedReview !== orderReview.id && (
+        <OrderReviewDialog
+          key={orderReview.id}
+          review={orderReview}
+          busy={busy}
+          error={error}
+          onConfirm={() => { void send({ action: reviewAction(orderReview.id, "ENVIAR") }); }}
+          onBack={() => { void send({ action: reviewAction(orderReview.id, "VOLVER") }); }}
+          onDismiss={() => setDismissedReview(orderReview.id)}
+        />
+      )}
     </main>
   );
 }

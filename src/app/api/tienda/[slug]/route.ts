@@ -1,6 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { processInboundMessage } from "@/lib/funnel";
+import { readCheckoutReview, reviewAction } from "@/lib/order-review";
 import { linkOrderReceipt, notifyOrderReceipt } from "@/lib/panel-push";
 import { storefrontBusiness, storefrontIdentity, type StorefrontIdentity } from "@/lib/storefront-server";
 
@@ -13,7 +14,7 @@ const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 async function storefrontSession(businessId: string, phone: string | null) {
   if (!phone) return undefined;
   const { rows: [session] } = await query<{
-    id: string; step: string; bot_paused: boolean; captured_data: { _options?: Array<{ id: string }>; _receiptOrderId?: string };
+    id: string; step: string; bot_paused: boolean; captured_data: { _options?: Array<{ id: string }>; _receiptOrderId?: string; _order_review?: string };
   }>("SELECT id, step, bot_paused, captured_data FROM sessions WHERE business_id = $1 AND phone = $2", [businessId, phone]);
   return session;
 }
@@ -59,6 +60,7 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
     account,
     messages: messages.rows,
     ...history,
+    orderReview: session.bot_paused ? null : readCheckoutReview(session.step, session.captured_data?._order_review),
     actions: session.bot_paused ? [] : (session.captured_data?._options ?? []).map(({ id }) => id),
     step: session.step,
     paused: session.bot_paused,
@@ -140,7 +142,9 @@ export async function POST(request: Request, { params }: Context) {
     if ((!text && !interactiveId) || (text?.length ?? 0) > 2000) {
       return NextResponse.json({ error: "Escribe un mensaje de hasta 2.000 caracteres." }, { status: 400 });
     }
-    if (interactiveId && !repeat && (session?.bot_paused || !session?.captured_data?._options?.some(({ id }) => id === interactiveId))) {
+    const review = session && readCheckoutReview(session.step, session.captured_data?._order_review);
+    const canReview = review && (interactiveId === reviewAction(review.id, "ENVIAR") || interactiveId === reviewAction(review.id, "VOLVER"));
+    if (interactiveId && !repeat && (session?.bot_paused || (!canReview && !session?.captured_data?._options?.some(({ id }) => id === interactiveId)))) {
       return NextResponse.json({ error: "Esta opción ya cambió. Vuelve a elegir en el chat." }, { status: 409 });
     }
     if (body?.quantity !== undefined) {

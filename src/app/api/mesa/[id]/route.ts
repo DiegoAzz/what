@@ -67,6 +67,7 @@ export async function POST(request: Request, { params }: Context) {
       [table.id, requestId]
     );
     if (existing) return { kind: "existing" as const, orderId: existing.id };
+    if (body.currency !== undefined && body.currency !== (table.currency || "COP")) return { kind: "changed" as const };
 
     const { rows: products } = await client.query<Product>(
       `SELECT id, name, price, stock ${menuProducts} AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
@@ -89,10 +90,10 @@ export async function POST(request: Request, { params }: Context) {
     );
     const { rows: [order] } = await client.query<{ id: string }>(
       `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, total,
-                           items, fulfillment_mode, restaurant_table_id, table_request_id)
-       VALUES ($1, $2, $3, $4, 'fisico', $5, $5, $6, 'dine_in', $7, $8)
+                           items, fulfillment_mode, restaurant_table_id, table_request_id, currency)
+       VALUES ($1, $2, $3, $4, 'fisico', $5, $5, $6, 'dine_in', $7, $8, $9)
        RETURNING id`,
-      [table.business_id, session.id, items[0].productId, phone, total, JSON.stringify(items), table.id, requestId]
+      [table.business_id, session.id, items[0].productId, phone, total, JSON.stringify(items), table.id, requestId, table.currency || "COP"]
     );
     for (const item of items) {
       await client.query("UPDATE products SET stock = stock - $2 WHERE id = $1", [item.productId, item.quantity]);

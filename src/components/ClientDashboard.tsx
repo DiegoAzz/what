@@ -3514,6 +3514,15 @@ export default function ClientDashboard({
                                 Ver comprobante
                               </button>
                             )}
+                            <Link
+                              href={`/dashboard/facturas/${o.id}?businessId=${encodeURIComponent(biz.id)}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-slate-200 hover:bg-slate-800"
+                            >
+                              <FileText className="size-3.5" />
+                              Factura
+                            </Link>
                             {(cashDue || tableDue || (o.status === "pending" && !o.paid_at)) && (
                               <button
                                 onClick={() => updateOrderStatus(o.id, "paid")}

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, Minus, Plus, ShoppingBag } from "lucide-react";
 import { formatMoney } from "@/lib/currency";
 import { getMenuCategory, menuCategories, menuCategoryKey } from "@/lib/menu-categories";
+import type { OrderReviewSummary } from "@/lib/order-review";
+import OrderReviewDialog from "@/components/OrderReviewDialog";
 
 type Menu = {
   tableName: string;
@@ -11,7 +13,7 @@ type Menu = {
   currency: string;
   products: { id: string; name: string; price: string; stock: number; short_desc: string; image_url: string | null; menu_category?: string | null }[];
 };
-type Submission = { requestId: string; items: { productId: string; price: number; quantity: number }[] };
+type Submission = { requestId: string; currency?: string; items: { productId: string; price: number; quantity: number }[] };
 const categoryOrder = new Map<string, number>(menuCategories.map((category, index) => [menuCategoryKey(category), index]));
 
 export default function TableMenu({ tableId }: { tableId: string }) {
@@ -20,6 +22,7 @@ export default function TableMenu({ tableId }: { tableId: string }) {
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [selectedCategory, setSelectedCategory] = useState("");
   const [orderId, setOrderId] = useState("");
+  const [review, setReview] = useState<OrderReviewSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(false);
   const [error, setError] = useState("");
@@ -81,10 +84,10 @@ export default function TableMenu({ tableId }: { tableId: string }) {
 
   const lines = products.flatMap((product) => {
     const quantity = Math.min(quantities[product.id] ?? 0, product.stock);
-    return quantity ? [{ productId: product.id, quantity, price: Math.round(Number(product.price) * 100) }] : [];
+    return quantity ? [{ productId: product.id, name: product.name, quantity, unitPrice: Number(product.price) }] : [];
   });
   const count = lines.reduce((sum, item) => sum + item.quantity, 0);
-  const total = lines.reduce((sum, item) => sum + item.price * item.quantity, 0) / 100;
+  const total = lines.reduce((sum, item) => sum + Math.round(item.unitPrice * 100) * item.quantity, 0) / 100;
   const changed = count !== Object.values(quantities).reduce((sum, quantity) => sum + quantity, 0);
 
   function selectCategory(key: string) {
@@ -94,11 +97,15 @@ export default function TableMenu({ tableId }: { tableId: string }) {
   }
 
   async function sendOrder() {
-    if (submitting.current || (!lines.length && !pending.current)) return;
+    if (submitting.current || (!review?.items.length && !pending.current)) return;
     submitting.current = true;
     setBusy(true);
     setError("");
-    const submission = pending.current ?? { requestId: crypto.randomUUID(), items: lines };
+    const submission = pending.current ?? {
+      requestId: crypto.randomUUID(),
+      currency: review?.currency,
+      items: (review?.items ?? []).map(({ productId, quantity, unitPrice }) => ({ productId, quantity, price: Math.round(unitPrice * 100) })),
+    };
     pending.current = submission;
     try {
       const response = await fetch(api, {
@@ -111,11 +118,13 @@ export default function TableMenu({ tableId }: { tableId: string }) {
         if (response.status >= 500) throw new Error("Resultado no confirmado");
         pending.current = null;
         setRetry(false);
+        setReview(null);
         setError(data.error || "No se pudo enviar el pedido.");
         await refresh();
         return;
       }
       setOrderId(data.orderId);
+      setReview(null);
       setQuantities({});
       pending.current = null;
       setRetry(false);
@@ -127,6 +136,16 @@ export default function TableMenu({ tableId }: { tableId: string }) {
       submitting.current = false;
       setBusy(false);
     }
+  }
+
+  function reviewOrder() {
+    if (retry) {
+      void sendOrder();
+      return;
+    }
+    if (!lines.length) return;
+    setError("");
+    setReview({ items: lines, currency: menu?.currency || "COP", subtotal: total, total, shipping: 0, shippingPending: false, fulfillment: menu?.tableName ?? "Pedido en mesa" });
   }
 
   return (
@@ -208,13 +227,16 @@ export default function TableMenu({ tableId }: { tableId: string }) {
             {changed && !retry && <p className="text-sm text-amber-900" role="status">El menú cambió. El total refleja las unidades disponibles.</p>}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm"><span className="block text-stone-600">{count} {count === 1 ? "unidad" : "unidades"}</span><strong>{formatMoney(total, menu?.currency)}</strong></p>
-              <button type="button" onClick={sendOrder} disabled={busy || (!retry && !count)} className="flex min-h-11 items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-45">
+              <button type="button" onClick={reviewOrder} disabled={busy || (!retry && !count)} className="flex min-h-11 items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-45">
                 <ShoppingBag className="size-4" />
-                {busy ? "Enviando…" : retry ? "Reintentar envío" : "Enviar pedido"}
+                {busy ? "Enviando…" : retry ? "Reintentar envío" : "Revisar pedido"}
               </button>
             </div>
           </div>
         </footer>
+      )}
+      {review && (
+        <OrderReviewDialog review={review} busy={busy} error={error} onBack={() => setReview(null)} onConfirm={sendOrder} />
       )}
     </main>
   );
