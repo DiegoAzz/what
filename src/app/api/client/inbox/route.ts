@@ -65,10 +65,11 @@ export async function POST(request: Request) {
     text
   );
 
+  const storedText = sent.sendError ? `${text}\n⚠️ [Error envío WhatsApp: ${sent.sendError}]` : text;
   await query(
     `INSERT INTO messages (business_id, session_id, direction, sender, msg_type, content, wa_message_id)
      VALUES ($1, $2, 'outbound', 'human', 'text', $3, $4)`,
-    [ctx.business.id, session.id, text, sent.waMessageId || null]
+    [ctx.business.id, session.id, storedText, sent.waMessageId || null]
   );
 
   // Pausar bot automáticamente cuando el humano responde
@@ -76,7 +77,7 @@ export async function POST(request: Request) {
     session.id,
   ]);
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, sendError: sent.sendError || null });
 }
 
 export async function DELETE(request: Request) {

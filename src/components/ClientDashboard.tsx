@@ -169,11 +169,24 @@ interface SimReply {
 interface SimMsg {
   from: "user" | "bot";
   text: string;
+  createdAt?: string;
   imageUrl?: string;
   documentUrl?: string;
   documentFilename?: string;
   buttons?: SimReply["buttons"];
   list?: SimReply["list"];
+}
+
+function formatBogotaTime(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("es-CO", {
+    timeZone: "America/Bogota",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
 }
 
 interface SimThreadState {
@@ -946,16 +959,17 @@ export default function ClientDashboard({
     const contactName = preset ? preset.shortName : `Cliente ${targetPhone.slice(-4)}`;
     const userLabel = payload.label || payload.textBody || payload.interactiveId || "";
 
+    const nowIso = new Date().toISOString();
     if (payload.resetSession) {
       updateSimThread(targetPhone, () => ({
-        messages: userLabel ? [{ from: "user", text: userLabel }] : [],
+        messages: userLabel ? [{ from: "user", text: userLabel, createdAt: nowIso }] : [],
         step: "INICIO",
         pendingOrderId: null,
       }));
     } else if (userLabel) {
       updateSimThread(targetPhone, (prev) => ({
         ...prev,
-        messages: [...prev.messages, { from: "user", text: userLabel }],
+        messages: [...prev.messages, { from: "user", text: userLabel, createdAt: nowIso }],
       }));
     }
 
@@ -973,6 +987,7 @@ export default function ClientDashboard({
       }),
     });
     const data = await res.json();
+    const replyIso = new Date().toISOString();
     const replies: SimReply[] = data.replies || [];
     const fallbackNotice: SimMsg[] =
       replies.length === 0 && data.ignoredReason
@@ -980,6 +995,7 @@ export default function ClientDashboard({
             {
               from: "bot",
               text: `⏸️ ${data.ignoredReason}. Reactívalo en "Inbox en Vivo" o escribe "hola" / "menu".`,
+              createdAt: replyIso,
             },
           ]
         : [];
@@ -989,6 +1005,7 @@ export default function ClientDashboard({
         ...replies.map((r) => ({
           from: "bot" as const,
           text: r.text,
+          createdAt: replyIso,
           imageUrl: r.imageUrl,
           documentUrl: r.documentUrl,
           documentFilename: r.documentFilename,
@@ -1025,6 +1042,7 @@ export default function ClientDashboard({
             text:
               delivered?.text ||
               "✅ [Webhook de Pago Confirmado] Pedido pagado. Se actualizó el stock / entregó el producto y quedó registrado en Pedidos.",
+            createdAt: new Date().toISOString(),
             documentUrl: delivered?.documentUrl,
             documentFilename: delivered?.documentFilename,
           },
@@ -2522,11 +2540,16 @@ export default function ClientDashboard({
                       : "hover:bg-slate-800 border border-transparent"
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-white">{s.contact_name || s.phone}</span>
-                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
-                      {s.bot_paused ? "Humano" : s.step}
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-white truncate">{s.contact_name || s.phone}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[10px] text-slate-400">
+                        {formatBogotaTime(s.last_interaction)}
+                      </span>
+                      <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                        {s.bot_paused ? "Humano" : s.step}
+                      </span>
+                    </div>
                   </div>
                   <div className="text-slate-400 truncate mt-1">{s.last_message || "..."}</div>
                 </button>
@@ -2572,6 +2595,21 @@ export default function ClientDashboard({
                   </div>
 
                   <div className="flex-1 p-4 space-y-2.5 overflow-y-auto">
+                    {(() => {
+                      const lastSendErr = [...messages]
+                        .reverse()
+                        .find((msg) => msg.content.includes("[Error envío WhatsApp:"));
+                      if (!lastSendErr) return null;
+                      const isDailyLimit = /50 daily messages limit/i.test(lastSendErr.content);
+                      return (
+                        <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px]">
+                          <strong>⚠️ WhatsApp no recibió la última respuesta en el celular:</strong>{" "}
+                          {isDailyLimit
+                            ? "Tu cuenta Trial/Sandbox de Twilio alcanzó el límite diario de 50 mensajes. Por eso aparece aquí en el Inbox, pero Twilio bloqueó el envío al teléfono hasta el siguiente reinicio diario (o al pasar a Meta Cloud API / cuenta paga)."
+                            : "El proveedor WhatsApp rechazó el envío (revisa el detalle en la burbuja inferior o las credenciales en Super-Admin)."}
+                        </div>
+                      );
+                    })()}
                     {messages.map((m) => (
                       <div
                         key={m.id}
@@ -2586,16 +2624,21 @@ export default function ClientDashboard({
                               : "bg-emerald-600 text-white"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-3 text-[11px] opacity-75 mb-0.5 uppercase">
-                            <span>{m.sender}</span>
-                            <button
-                              type="button"
-                              onClick={() => deleteInboxScope({ scope: "message", messageId: m.id })}
-                              className="opacity-60 hover:opacity-100 text-current cursor-pointer"
-                              title="Eliminar este mensaje"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
+                          <div className="flex items-center justify-between gap-3 text-[11px] opacity-80 mb-0.5">
+                            <span className="uppercase">{m.sender}</span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-normal opacity-90">
+                                {formatBogotaTime(m.created_at)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => deleteInboxScope({ scope: "message", messageId: m.id })}
+                                className="opacity-60 hover:opacity-100 text-current cursor-pointer"
+                                title="Eliminar este mensaje"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
                           </div>
                           {m.content}
                         </div>
@@ -3186,6 +3229,11 @@ export default function ClientDashboard({
                       )}
                       <div className={m.from === "bot" ? "p-3 whitespace-pre-wrap" : "whitespace-pre-wrap"}>
                         {m.text}
+                        {m.createdAt && (
+                          <div className="text-[10px] opacity-65 text-right mt-1">
+                            {formatBogotaTime(m.createdAt)}
+                          </div>
+                        )}
                       </div>
                       {m.buttons && m.buttons.length > 0 && (
                         <div className="border-t border-slate-700 divide-y divide-slate-700">
@@ -3215,7 +3263,11 @@ export default function ClientDashboard({
 
               {({
                 CHECKOUT_CEDULA: "1098765432",
+                CHECKOUT_CEDULA_CONFIRMAR: "1098765432",
+                CHECKOUT_CELULAR: "3001234567",
+                CHECKOUT_CELULAR_CONFIRMAR: "3001234567",
                 BUSCAR_CEDULA: "1098765432",
+                BUSCAR_CELULAR: "3001234567",
                 CHECKOUT_NOMBRE: "Carlos Demo",
                 CHECKOUT_CORREO: "carlos@demo.com",
                 CHECKOUT_CIUDAD: "Bogotá",
@@ -3252,7 +3304,11 @@ export default function ClientDashboard({
                       onClick={() => {
                         const sample = ({
                           CHECKOUT_CEDULA: "1098765432",
+                          CHECKOUT_CEDULA_CONFIRMAR: "1098765432",
+                          CHECKOUT_CELULAR: "3001234567",
+                          CHECKOUT_CELULAR_CONFIRMAR: "3001234567",
                           BUSCAR_CEDULA: "1098765432",
+                          BUSCAR_CELULAR: "3001234567",
                           CHECKOUT_NOMBRE: "Carlos Demo",
                           CHECKOUT_CORREO: "carlos@demo.com",
                           CHECKOUT_CIUDAD: "Medellín",

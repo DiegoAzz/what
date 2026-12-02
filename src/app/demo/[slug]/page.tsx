@@ -42,11 +42,24 @@ interface SimReply {
 interface ChatMsg {
   from: "user" | "bot";
   text: string;
+  createdAt?: string;
   imageUrl?: string;
   documentUrl?: string;
   documentFilename?: string;
   buttons?: SimReply["buttons"];
   list?: SimReply["list"];
+}
+
+function formatBogotaTime(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("es-CO", {
+    timeZone: "America/Bogota",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
 }
 
 function makeRandomPhone(): string {
@@ -124,8 +137,9 @@ export default function PublicDemoChatPage() {
   }) {
     if (!visitorPhone || sending) return;
     const userLabel = payload.label || payload.textBody || payload.interactiveId || "";
+    const nowIso = new Date().toISOString();
     if (userLabel) {
-      setMessages((prev) => [...prev, { from: "user", text: userLabel }]);
+      setMessages((prev) => [...prev, { from: "user", text: userLabel, createdAt: nowIso }]);
     }
     setSending(true);
     try {
@@ -142,10 +156,11 @@ export default function PublicDemoChatPage() {
         }),
       });
       const data = await res.json();
+      const replyIso = new Date().toISOString();
       if (!res.ok) {
         setMessages((prev) => [
           ...prev,
-          { from: "bot", text: `⚠️ ${data.error || "Error al procesar el mensaje"}` },
+          { from: "bot", text: `⚠️ ${data.error || "Error al procesar el mensaje"}`, createdAt: replyIso },
         ]);
         return;
       }
@@ -157,6 +172,7 @@ export default function PublicDemoChatPage() {
               {
                 from: "bot",
                 text: `⏸️ ${data.ignoredReason}. Un asesor responderá pronto o escribe "hola" / "menu" para reiniciar al bot.`,
+                createdAt: replyIso,
               },
             ]
           : [];
@@ -165,6 +181,7 @@ export default function PublicDemoChatPage() {
         ...replies.map((r) => ({
           from: "bot" as const,
           text: r.text,
+          createdAt: replyIso,
           imageUrl: r.imageUrl,
           documentUrl: r.documentUrl,
           documentFilename: r.documentFilename,
@@ -367,6 +384,11 @@ export default function PublicDemoChatPage() {
                   )}
                   <div className={m.from === "bot" ? "p-3 whitespace-pre-wrap" : "whitespace-pre-wrap"}>
                     {m.text}
+                    {m.createdAt && (
+                      <div className="text-[10px] opacity-65 text-right mt-1">
+                        {formatBogotaTime(m.createdAt)}
+                      </div>
+                    )}
                   </div>
                   {m.buttons && m.buttons.length > 0 && (
                     <div className="border-t border-slate-700 divide-y divide-slate-700">
