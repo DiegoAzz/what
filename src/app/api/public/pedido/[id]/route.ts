@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import type { OrderItem } from "@/lib/order-items";
-import { buildWompiCheckoutUrl } from "@/lib/wompi";
+import { orderWompiCheckoutUrl } from "@/lib/wompi";
+import type { PaymentMethod } from "@/lib/payment-methods";
 
 export async function GET(
   _request: Request,
@@ -19,6 +20,9 @@ export async function GET(
     subtotal: string;
     shipping: string;
     total: string;
+    payment_method: PaymentMethod | null;
+    payment_ref: string | null;
+    paid_at: string | null;
     customer_data: Record<string, string>;
     driver_name: string | null;
     driver_phone: string | null;
@@ -34,12 +38,13 @@ export async function GET(
     wompi_enabled: boolean;
     wompi_public_key: string | null;
     wompi_integrity_secret: string | null;
+    wompi_events_secret: string | null;
   }>(
-    `SELECT o.id, o.status, o.type, o.subtotal, o.shipping, o.total, o.customer_data,
+    `SELECT o.id, o.status, o.type, o.subtotal, o.shipping, o.total, o.customer_data, o.payment_method, o.payment_ref, o.paid_at,
             o.driver_name, o.driver_phone, o.created_at, o.status_updated_at,
             p.name AS product_name, o.items,
             b.name AS business_name, b.currency, b.store_lat, b.store_lng, b.store_address,
-            b.wompi_enabled, b.wompi_public_key, b.wompi_integrity_secret
+            b.wompi_enabled, b.wompi_public_key, b.wompi_integrity_secret, b.wompi_events_secret
      FROM orders o
      JOIN products p ON p.id = o.product_id
      JOIN businesses b ON b.id = o.business_id
@@ -56,26 +61,10 @@ export async function GET(
   const fullName = (r.customer_data?.nombre || "Cliente").trim();
   const firstName = fullName.split(/\s+/)[0] || "Cliente";
 
-  let wompiCheckoutUrl: string | null = null;
-  if (
-    r.status === "pending" &&
-    r.wompi_enabled &&
-    r.wompi_public_key &&
-    r.wompi_integrity_secret
-  ) {
-    const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(
-      /\/$/,
-      ""
-    );
-    wompiCheckoutUrl = buildWompiCheckoutUrl({
-      publicKey: r.wompi_public_key,
-      integritySecret: r.wompi_integrity_secret,
-      reference: `ORD_${r.id}`,
-      amountInCents: Math.round(Number(r.total) * 100),
-      currency: r.currency || "COP",
-      redirectUrl: `${appBase}/pedido/${r.id}`,
-    });
-  }
+  const wompiCheckoutUrl = r.status === "pending" && !r.paid_at &&
+    r.payment_ref === `ORD_${r.id}` && (r.payment_method === null || r.payment_method === "wompi")
+    ? orderWompiCheckoutUrl(r, r.id, Number(r.total))
+    : null;
 
   return NextResponse.json({
     order: {
@@ -89,6 +78,8 @@ export async function GET(
       shipping: Number(r.shipping),
       total: Number(r.total),
       status: r.status,
+      paymentMethod: r.payment_method,
+      paidAt: r.paid_at,
       driverName: r.driver_name,
       driverPhone: r.driver_phone,
       customerFirstName: firstName,

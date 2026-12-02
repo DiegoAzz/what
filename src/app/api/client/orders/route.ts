@@ -46,12 +46,13 @@ export async function PATCH(request: Request) {
   if (ownRes.rowCount === 0) return NextResponse.json({ error: "Pedido no encontrado" }, { status: 404 });
   const ord = ownRes.rows[0];
 
-  const waConfig = buildWhatsAppConfig(ctx.business);
+  const webOrder = isStorefrontPhone(ord.customer_phone);
+  const waConfig = buildWhatsAppConfig(ctx.business, webOrder);
 
   if (status === "paid") {
     const simulated = Boolean(waConfig.dryRun);
     const result = await fulfillOrderPaid(orderId, simulated);
-    return NextResponse.json({ ...result, simulated, webOrder: isStorefrontPhone(ord.customer_phone) });
+    return NextResponse.json({ ...result, simulated, webOrder });
   }
 
   if (["pending", "preparing", "on_the_way", "shipped", "delivered", "cancelled"].includes(status)) {
@@ -59,15 +60,21 @@ export async function PATCH(request: Request) {
     const driverPhone =
       body.driverPhone !== undefined ? String(body.driverPhone).trim() || null : null;
 
-    await query(
+    const updated = await query(
       `UPDATE orders
        SET status = $2,
            status_updated_at = NOW(),
            driver_name = COALESCE($3, driver_name),
            driver_phone = COALESCE($4, driver_phone)
-       WHERE id = $1`,
+       WHERE id = $1 AND (
+         $2 NOT IN ('preparing', 'on_the_way', 'shipped', 'delivered') OR status <> 'pending'
+         OR payment_method IS NULL OR payment_method = 'cash'
+       )`,
       [orderId, status, driverName, driverPhone]
     );
+    if (!updated.rowCount) {
+      return NextResponse.json({ error: "Confirma el pago antes de avanzar el pedido." }, { status: 409 });
+    }
 
     const shortId = orderId.slice(0, 8).toUpperCase();
     const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(

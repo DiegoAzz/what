@@ -11,7 +11,7 @@ const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 async function storefrontSession(businessId: string, phone: string | null) {
   if (!phone) return undefined;
   const { rows: [session] } = await query<{
-    id: string; step: string; bot_paused: boolean; captured_data: { _options?: Array<{ id: string }> };
+    id: string; step: string; bot_paused: boolean; captured_data: { _options?: Array<{ id: string }>; _receiptOrderId?: string };
   }>("SELECT id, step, bot_paused, captured_data FROM sessions WHERE business_id = $1 AND phone = $2", [businessId, phone]);
   return session;
 }
@@ -30,7 +30,7 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
        ) recent ORDER BY created_at, id`, [businessId, session.id]
     ),
     query(
-      `SELECT o.id, o.items, p.name AS product_name, o.total, o.status, o.created_at
+      `SELECT o.id, o.items, p.name AS product_name, o.total, o.status, o.payment_method, o.paid_at, o.created_at
        FROM orders o JOIN products p ON p.id = o.product_id
        WHERE o.business_id = $1 AND o.session_id = $2
        ORDER BY o.created_at DESC LIMIT 25`, [businessId, session.id]
@@ -88,15 +88,18 @@ export async function POST(request: Request, { params }: Context) {
     const bytes = Buffer.from(await image.arrayBuffer());
     const mediaType = receiptMediaType(bytes);
     if (!mediaType) return NextResponse.json({ error: "El archivo no es una imagen JPG, PNG o WEBP." }, { status: 400 });
-    const { rows: [receipt] } = await query<{ id: string; order_id: string | null }>(
+    const { rows: [receipt] } = await query<{ id: string; order_id: string }>(
       `WITH latest_order AS (
-         SELECT id FROM orders WHERE session_id = $1 AND business_id = $4 AND status = 'pending'
+         SELECT id FROM orders
+         WHERE session_id = $1 AND business_id = $4 AND status = 'pending' AND paid_at IS NULL
+           AND ($5::uuid IS NULL OR id = $5) AND (payment_method IS NULL OR payment_method = 'transfer')
          ORDER BY created_at DESC, id DESC LIMIT 1
        )
-       INSERT INTO storefront_receipts (session_id, media_type, bytes) VALUES ($1, $2, $3)
+       INSERT INTO storefront_receipts (session_id, media_type, bytes) SELECT $1, $2, $3 FROM latest_order
        RETURNING id, (SELECT id FROM latest_order) AS order_id`,
-      [session.id, mediaType, bytes, business.id]
+      [session.id, mediaType, bytes, business.id, session.captured_data?._receiptOrderId ?? null]
     );
+    if (!receipt) return NextResponse.json({ error: "El pedido ya no está pendiente de pago." }, { status: 409 });
     receiptId = receipt.id;
     receiptOrderId = receipt.order_id;
     text = "📎 Comprobante de pago adjunto";

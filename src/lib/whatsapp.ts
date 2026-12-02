@@ -393,6 +393,7 @@ export async function sendWhatsAppCtaUrl(
     ctaUrl: { label: displayText, url },
     metaPayload,
     waMessageId: res.waMessageId,
+    sendError: res.error,
   };
 }
 

@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import { query, withTransaction } from "./db";
 import { formatMoney } from "./currency";
 import { itemSubtotal, orderProductNames, type OrderItem } from "./order-items";
+import { paymentMethodLabels, type PaymentMethod } from "./payment-methods";
 import { isStorefrontPhone, storefrontReply, type StorefrontMessageUi } from "./storefront-channel";
 import {
   calculateDeliveryRoute,
@@ -16,12 +17,13 @@ import {
   getQueueForDate,
   parseClosedDates,
 } from "./appointments";
-import { buildWompiCheckoutUrl } from "./wompi";
+import { orderWompiCheckoutUrl } from "./wompi";
 import {
   OutboundUiMessage,
   WhatsAppSendConfig,
   buildWhatsAppConfig,
   sendWhatsAppButtons,
+  sendWhatsAppCtaUrl,
   sendWhatsAppDocument,
   sendWhatsAppList,
   sendWhatsAppText,
@@ -54,6 +56,7 @@ export interface BusinessRow {
   price_per_km?: string;
   min_shipping_cost?: string;
   payment_instructions: string;
+  cash_on_delivery_enabled?: boolean;
   work_start_hour?: number;
   work_end_hour?: number;
   slot_interval_minutes?: number;
@@ -482,9 +485,10 @@ export async function processInboundMessage(
     }
     const ordRes = await query<{ id: string; total: string }>(
       `SELECT id, total FROM orders
-       WHERE business_id = $1 AND customer_phone = $2 AND status = 'pending'
-       ORDER BY created_at DESC LIMIT 1`,
-      [business.id, input.fromPhone]
+       WHERE business_id = $1 AND session_id = $2 AND status = 'pending' AND paid_at IS NULL
+         AND ($3::uuid IS NULL OR id = $3) AND (payment_method IS NULL OR payment_method = 'transfer')
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [business.id, session.id, session.captured_data?._receiptOrderId ?? null]
     );
     const pendingOrd = ordRes.rows[0];
     const ordTag = pendingOrd ? ` para tu *Pedido #${pendingOrd.id.slice(0, 8).toUpperCase()}*` : "";
@@ -727,11 +731,13 @@ export async function processInboundMessage(
       id: string;
       status: string;
       total: string;
+      payment_method: PaymentMethod | null;
+      paid_at: string | null;
       driver_name: string | null;
       product_name: string;
       items: OrderItem[];
     }>(
-      `SELECT o.id, o.status, o.total, o.driver_name, o.items, p.name AS product_name
+      `SELECT o.id, o.status, o.total, o.payment_method, o.paid_at, o.driver_name, o.items, p.name AS product_name
        FROM orders o
        JOIN products p ON p.id = o.product_id
        WHERE o.business_id = $1 AND o.customer_phone = $2 AND o.status <> 'cancelled'
@@ -762,11 +768,14 @@ export async function processInboundMessage(
         ? `\n📍 Seguimiento en vivo:\n${appBase}/pedido/${ord.id}`
         : "";
     const driverLine = ord.driver_name ? `\n🛵 Domiciliario: *${ord.driver_name}*` : "";
+    const paymentLine = ord.payment_method
+      ? `\nPago: *${paymentMethodLabels[ord.payment_method]}*${ord.payment_method === "cash" && !ord.paid_at ? " · pendiente de cobro" : ""}`
+      : "";
     await emit(
       sendWhatsAppButtons(
         waConfig,
         input.fromPhone,
-        `📦 *Pedido #${ord.id.slice(0, 8).toUpperCase()}*\nProductos: *${orderProductNames(ord.items, ord.product_name)}*\nTotal: ${formatMoney(ord.total, business.currency)}\nEstado: *${statusLabels[ord.status] || ord.status}*${driverLine}${trackLine}`,
+        `📦 *Pedido #${ord.id.slice(0, 8).toUpperCase()}*\nProductos: *${orderProductNames(ord.items, ord.product_name)}*\nTotal: ${formatMoney(ord.total, business.currency)}\nEstado: *${statusLabels[ord.status] || ord.status}*${paymentLine}${driverLine}${trackLine}`,
         [{ id: "VOLVER_INICIO", title: "Menú principal" }]
       )
     );
@@ -1266,20 +1275,87 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
-  if (input.interactiveId === "ENVIAR_COMPROBANTE") {
+  const paymentChoice = /^PAGO_(cash|transfer|wompi)_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(input.interactiveId ?? "");
+  if (paymentChoice && savedOptions.some(({ id }) => id === input.interactiveId)) {
+    const method = paymentChoice[1] as PaymentMethod;
+    const id = paymentChoice[2];
+    const { rows: [order] } = await query<{ type: "fisico" | "digital"; total: string }>(
+      `SELECT type, total FROM orders
+       WHERE id = $1 AND business_id = $2 AND session_id = $3 AND status = 'pending' AND paid_at IS NULL`,
+      [id, business.id, session.id]
+    );
+    const checkoutUrl = order && method === "wompi" ? orderWompiCheckoutUrl(business, id, Number(order.total)) : null;
+    const available = order && (method === "transfer" ||
+      (method === "cash" && order.type === "fisico" && business.cash_on_delivery_enabled !== false) ||
+      Boolean(checkoutUrl));
+    if (!available) {
+      await emit(sendWhatsAppText(waConfig, input.fromPhone, "Esa opción de pago ya no está disponible para este pedido."), false);
+      return { session, replies };
+    }
+    const selected = await query(
+      `UPDATE orders SET payment_method = $4, payment_ref = $5
+       WHERE id = $1 AND business_id = $2 AND session_id = $3 AND status = 'pending' AND paid_at IS NULL
+         AND (payment_method IS NULL OR payment_method = $4)`,
+      [id, business.id, session.id, method, checkoutUrl ? `ORD_${id}` : null]
+    );
+    if (!selected.rowCount) {
+      await emit(sendWhatsAppText(waConfig, input.fromPhone, "El pedido ya tiene un método de pago o cambió de estado."), false);
+      return { session, replies };
+    }
+    const shortId = id.slice(0, 8).toUpperCase();
+    const amount = formatMoney(order.total, business.currency);
+    if (checkoutUrl) {
+      await emit(sendWhatsAppCtaUrl(
+        waConfig, input.fromPhone,
+        `💳 *Pedido #${shortId}* · ${amount}\nAbre Wompi y selecciona el pago con tarjeta. La confirmación llegará a este chat.`,
+        "Pagar con Wompi", checkoutUrl
+      ));
+    } else if (method === "cash") {
+      await emit(sendWhatsAppButtons(waConfig, input.fromPhone,
+        `💵 *Pedido #${shortId}* · ${amount}\nElegiste pagar en efectivo al recibir tu pedido.`,
+        [{ id: "VER_MI_PEDIDO", title: "📍 Ver mi pedido" }, { id: "VOLVER_INICIO", title: "Menú principal" }]
+      ));
+      if (business.alert_phone && !waConfig.dryRun) {
+        await sendWhatsAppText(waConfig, business.alert_phone,
+          `💵 Pedido #${shortId} · ${amount}\nEl cliente eligió efectivo contra entrega.`
+        );
+      }
+    } else {
+      const instructions = business.payment_instructions.trim();
+      const transferDetails = instructions && instructions !== "Realiza tu pago por transferencia o link y espera la confirmación automática."
+        ? instructions
+        : "Solicita al negocio los datos para hacer la transferencia.";
+      await emit(sendWhatsAppButtons(waConfig, input.fromPhone,
+        `🏦 *Transferencia · Pedido #${shortId}*\nTotal: *${amount}*\n\n${transferDetails}\n\nCuando realices el pago, envía tu comprobante por este chat.`,
+        [{ id: `ENVIAR_COMPROBANTE_${id}`, title: "📸 Enviar comprobante" }, { id: "VOLVER_INICIO", title: "Menú principal" }]
+      ));
+    }
+    return { session, replies };
+  }
+
+  const receiptAction = /^ENVIAR_COMPROBANTE(?:_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/.exec(input.interactiveId ?? "");
+  if (receiptAction) {
     const ordRes = await query<{ id: string; total: string; product_name: string; items: OrderItem[] }>(
       `SELECT o.id, o.total, o.items, p.name AS product_name
        FROM orders o
        JOIN products p ON p.id = o.product_id
-       WHERE o.business_id = $1 AND o.customer_phone = $2 AND o.status = 'pending'
-       ORDER BY o.created_at DESC LIMIT 1`,
-      [business.id, input.fromPhone]
+       WHERE o.business_id = $1 AND o.session_id = $2 AND o.status = 'pending' AND o.paid_at IS NULL
+         AND CASE WHEN $3::uuid IS NULL THEN o.payment_method IS NULL
+                  ELSE o.id = $3 AND o.payment_method = 'transfer' END
+       ORDER BY o.created_at DESC, o.id DESC LIMIT 1`,
+      [business.id, session.id, receiptAction[1] ?? null]
     );
     const pendingOrd = ordRes.rows[0];
-    await updateSession(session.id, { step: "ESPERANDO_COMPROBANTE", botPaused: true });
-    const msg = pendingOrd
-      ? `📸 *Envío de comprobante · Pedido #${pendingOrd.id.slice(0, 8).toUpperCase()}*\nProductos: ${orderProductNames(pendingOrd.items, pendingOrd.product_name)}\nTotal: *${formatMoney(pendingOrd.total, business.currency)}*\n\nEnvíanos por aquí la *foto o captura de tu pago* (o el número de aprobación/referencia).\nEn cuanto lo validemos en nuestro panel recibirás tu confirmación automática.\n_(Escribe *menu* para volver al menú principal)_`
-      : `📸 Por favor envíanos la *foto o captura de tu comprobante de pago* (o número de referencia). Un asesor lo validará en minutos.\n_(Escribe *menu* para volver al bot)_`;
+    if (!pendingOrd) {
+      await emit(sendWhatsAppText(waConfig, input.fromPhone, "No hay un pedido pendiente que pueda recibir este comprobante."), false);
+      return { session, replies };
+    }
+    await updateSession(session.id, {
+      step: "ESPERANDO_COMPROBANTE",
+      botPaused: true,
+      capturedData: { ...session.captured_data, _receiptOrderId: pendingOrd.id },
+    });
+    const msg = `📸 *Envío de comprobante · Pedido #${pendingOrd.id.slice(0, 8).toUpperCase()}*\nProductos: ${orderProductNames(pendingOrd.items, pendingOrd.product_name)}\nTotal: *${formatMoney(pendingOrd.total, business.currency)}*\n\nEnvíanos por aquí la *foto o captura de tu pago* (o el número de aprobación/referencia).\nEn cuanto lo validemos en nuestro panel recibirás tu confirmación automática.\n_(Escribe *menu* para volver al menú principal)_`;
     await emit(sendWhatsAppText(waConfig, input.fromPhone, msg));
     if (business.alert_phone && !waConfig.dryRun && pendingOrd) {
       await sendWhatsAppText(
@@ -2427,25 +2503,6 @@ async function createOrderAndSendPayment(
   const orderId = fullOrderId.slice(0, 8).toUpperCase();
   const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
 
-  let wompiLine = "";
-  if (
-    business.wompi_enabled &&
-    business.wompi_public_key &&
-    business.wompi_integrity_secret
-  ) {
-    const reference = `ORD_${fullOrderId}`;
-    const checkoutUrl = buildWompiCheckoutUrl({
-      publicKey: business.wompi_public_key,
-      integritySecret: business.wompi_integrity_secret,
-      reference,
-      amountInCents: Math.round(total * 100),
-      currency: business.currency || "COP",
-      redirectUrl: `${appBase}/pedido/${fullOrderId}`,
-    });
-    await query("UPDATE orders SET payment_ref = $2 WHERE id = $1", [fullOrderId, reference]);
-    wompiLine = `\n\n💳 *Paga en línea con Wompi (Nequi / PSE / Bancolombia / Tarjeta):*\n${checkoutUrl}`;
-  }
-
   const trackingLine =
     product.type === "fisico" && business.delivery_tracking_enabled !== false
       ? `\n\n📍 *Sigue tu pedido en tiempo real aquí:*\n${appBase}/pedido/${fullOrderId}`
@@ -2476,14 +2533,16 @@ async function createOrderAndSendPayment(
 
   const summary =
     product.type === "digital"
-      ? `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nTotal a pagar: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}${wompiLine}`
-      : `🧾 *Pedido #${orderId}*\nProductos: ${orderSummary}\n${shippingLine}\nTotal productos${shipping > 0 ? " + domicilio" : ""}: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}${wompiLine}${trackingLine}`;
+      ? `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nTotal a pagar: *${formatMoney(total, business.currency)}*`
+      : `🧾 *Pedido #${orderId}*\nProductos: ${orderSummary}\n${shippingLine}\nTotal productos${shipping > 0 ? " + domicilio" : ""}: *${formatMoney(total, business.currency)}*${trackingLine}`;
 
   await emit(
-    sendWhatsAppButtons(waConfig, session.phone, summary, [
-      { id: "ENVIAR_COMPROBANTE", title: "📸 Enviar comprobante" },
-      ...(product.type === "fisico" ? [{ id: "VER_MI_PEDIDO", title: "📍 Ver mi pedido" }] : []),
-      { id: "VOLVER_INICIO", title: "Menú principal" },
+    sendWhatsAppButtons(waConfig, session.phone, `${summary}\n\n¿Cómo quieres pagar?`, [
+      ...(product.type === "fisico" && business.cash_on_delivery_enabled !== false
+        ? [{ id: `PAGO_cash_${fullOrderId}`, title: "Efectivo al recibir" }] : []),
+      { id: `PAGO_transfer_${fullOrderId}`, title: paymentMethodLabels.transfer },
+      ...(orderWompiCheckoutUrl(business, fullOrderId, total)
+        ? [{ id: `PAGO_wompi_${fullOrderId}`, title: "Tarjeta en línea" }] : []),
     ])
   );
 
@@ -2506,6 +2565,8 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
     customer_phone: string;
     type: "digital" | "fisico";
     status: string;
+    payment_method: PaymentMethod | null;
+    paid_at: string | null;
     total: string;
     customer_data: Record<string, string>;
     items: OrderItem[];
@@ -2513,7 +2574,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
 
   if (orderRes.rowCount === 0) throw new Error("Pedido no encontrado");
   const order = orderRes.rows[0];
-  if (order.status !== "pending") {
+  if (order.paid_at || (order.status !== "pending" && (order.payment_method !== "cash" || order.status === "cancelled"))) {
     return { alreadyPaid: true };
   }
 
@@ -2527,12 +2588,19 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
   if (!business || !product) throw new Error("Negocio o producto no encontrado");
 
   const approved = await withTransaction(async (client) => {
-    const result = await client.query(
-      `UPDATE orders SET status = 'paid', status_updated_at = NOW(), payment_ref = COALESCE($2, payment_ref)
-       WHERE id = $1 AND status = 'pending'`,
+    const { rows: [payment] } = await client.query<{ payment_method: PaymentMethod | null }>(
+      `UPDATE orders
+       SET status = CASE WHEN status = 'pending' THEN 'paid' ELSE status END,
+           status_updated_at = CASE WHEN status = 'pending' THEN NOW() ELSE status_updated_at END,
+           paid_at = NOW(), payment_ref = COALESCE($2, payment_ref)
+       WHERE id = $1 AND paid_at IS NULL
+         AND (status = 'pending' OR (payment_method = 'cash' AND status IN ('preparing', 'on_the_way', 'shipped', 'delivered')))
+         AND ($2::text IS NULL OR (status = 'pending' AND payment_ref = 'ORD_' || id::text
+           AND (payment_method IS NULL OR payment_method = 'wompi')))
+       RETURNING payment_method`,
       [order.id, paymentRef || null]
     );
-    if (!result.rowCount) return false;
+    if (!payment) return null;
     if (order.type === "fisico") {
       const stockItems = order.items.length ? [...order.items] : [{ productId: product.id, quantity: 1 }];
       stockItems.sort((a, b) => a.productId.localeCompare(b.productId));
@@ -2543,7 +2611,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
         );
       }
     }
-    return true;
+    return payment;
   });
   if (!approved) return { alreadyPaid: true };
 
@@ -2576,7 +2644,9 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
       business.delivery_tracking_enabled !== false
         ? `\n\n📍 Sigue tu pedido en vivo:\n${appBase}/pedido/${order.id}`
         : "";
-    const msg = `✅ *¡Pago confirmado (#${shortId})!*\nTu pedido de *${orderProductNames(order.items, product.name)}* pasó a cocina/preparación para envío hacia *${order.customer_data?.direccion || ""}, ${order.customer_data?.ciudad || ""}*. Te avisaremos por aquí cada avance.${trackLine}`;
+    const msg = approved.payment_method === "cash"
+      ? `✅ *¡Pago confirmado (#${shortId})!*\nRegistramos tu pago en efectivo. ¡Gracias por tu compra!`
+      : `✅ *¡Pago confirmado (#${shortId})!*\nTu pedido de *${orderProductNames(order.items, product.name)}* pasó a cocina/preparación para envío hacia *${order.customer_data?.direccion || ""}, ${order.customer_data?.ciudad || ""}*. Te avisaremos por aquí cada avance.${trackLine}`;
     const sent = await sendWhatsAppText(waConfig, order.customer_phone, msg);
     await saveMessage({
       businessId: business.id,
@@ -2595,7 +2665,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
     await sendWhatsAppText(
       waConfig,
       business.alert_phone,
-      `💸 *Pago confirmado Pedido #${shortId}* en *${business.name}* (${formatMoney(order.total, business.currency)}). Ya puedes pasarlo a preparación.`
+      `💸 *Pago confirmado Pedido #${shortId}* en *${business.name}* (${formatMoney(order.total, business.currency)}).${approved.payment_method === "cash" ? " Cobro en efectivo registrado." : " Ya puedes pasarlo a preparación."}`
     );
   }
 

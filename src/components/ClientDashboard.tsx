@@ -7,6 +7,7 @@ import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
 import { buildModuleDefaults } from "@/lib/templates";
 import { demoProductImages } from "@/lib/demo-product-images";
 import type { OrderItem } from "@/lib/order-items";
+import { paymentMethodLabels, type PaymentMethod } from "@/lib/payment-methods";
 import { isStorefrontPhone, type StorefrontMessageUi } from "@/lib/storefront-channel";
 import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
@@ -60,6 +61,7 @@ interface BusinessData {
   price_per_km: number;
   min_shipping_cost: number;
   payment_instructions: string;
+  cash_on_delivery_enabled: boolean;
   work_start_hour: number;
   work_end_hour: number;
   slot_interval_minutes: number;
@@ -150,6 +152,8 @@ interface Order {
   type: "digital" | "fisico";
   total: string;
   status: string;
+  payment_method: PaymentMethod | null;
+  paid_at: string | null;
   driver_name?: string | null;
   driver_phone?: string | null;
   customer_data: Record<string, string>;
@@ -245,6 +249,7 @@ interface SimReply {
   imageUrl?: string;
   documentUrl?: string;
   documentFilename?: string;
+  ctaUrl?: { label: string; url: string };
   buttons?: Array<{ id: string; title: string }>;
   list?: { buttonLabel: string; sectionTitle: string; rows: Array<{ id: string; title: string; description?: string }> };
 }
@@ -257,6 +262,7 @@ interface SimMsg {
   imageFallback?: string;
   documentUrl?: string;
   documentFilename?: string;
+  ctaUrl?: SimReply["ctaUrl"];
   buttons?: SimReply["buttons"];
   list?: SimReply["list"];
 }
@@ -705,7 +711,7 @@ export default function ClientDashboard({
   async function saveFunnel(e: React.FormEvent) {
     e.preventDefault();
     if (!biz) return;
-    await fetch("/api/client/business", {
+    const response = await fetch("/api/client/business", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -725,6 +731,7 @@ export default function ClientDashboard({
         currency: biz.currency,
         alert_phone: biz.alert_phone,
         payment_instructions: biz.payment_instructions,
+        cash_on_delivery_enabled: biz.cash_on_delivery_enabled,
         work_start_hour: biz.work_start_hour,
         work_end_hour: biz.work_end_hour,
         slot_interval_minutes: biz.slot_interval_minutes,
@@ -743,7 +750,11 @@ export default function ClientDashboard({
         ...(wompiEventsInput.trim() ? { wompi_events_secret: wompiEventsInput.trim() } : {}),
         delivery_tracking_enabled: biz.delivery_tracking_enabled ?? true,
       }),
-    });
+    }).catch(() => null);
+    if (!response?.ok) {
+      notify("No se pudo guardar la configuración.");
+      return;
+    }
     if (wompiIntegrityInput.trim() || wompiEventsInput.trim()) {
       setBiz({
         ...biz,
@@ -1302,6 +1313,7 @@ export default function ClientDashboard({
             : undefined,
           documentUrl: r.documentUrl,
           documentFilename: r.documentFilename,
+          ctaUrl: r.ctaUrl,
           buttons: r.buttons,
           list: r.list,
         })),
@@ -2606,10 +2618,12 @@ export default function ClientDashboard({
                 />
               </div>
               <div>
-                <label className="block text-slate-400 mb-1">Instrucciones de pago (Link / Nequi / Transferencia)</label>
+                <label htmlFor="transfer-instructions" className="block text-slate-400 mb-1">Instrucciones para transferencia</label>
                 <input
+                  id="transfer-instructions"
                   value={biz.payment_instructions}
                   onChange={(e) => setBiz({ ...biz, payment_instructions: e.target.value })}
+                  placeholder="Banco, número de cuenta o Nequi y titular"
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
                 />
               </div>
@@ -2643,7 +2657,7 @@ export default function ClientDashboard({
               <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-white">
-                    💳 Pagos en línea con Wompi (Opcional) &amp; Delivery en Vivo
+                    Métodos de pago y seguimiento
                   </span>
                   {biz.enable_physical && (
                     <label className="flex items-center gap-2 cursor-pointer text-slate-200">
@@ -2660,6 +2674,17 @@ export default function ClientDashboard({
                   )}
                 </div>
 
+                {biz.enable_physical && (
+                  <label className="flex items-center gap-2 text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={biz.cash_on_delivery_enabled}
+                      onChange={(e) => setBiz({ ...biz, cash_on_delivery_enabled: e.target.checked })}
+                      className="accent-emerald-500 w-4 h-4"
+                    />
+                    <span>Aceptar efectivo contra entrega</span>
+                  </label>
+                )}
                 <label className="flex items-center gap-2 cursor-pointer text-slate-200">
                   <input
                     type="checkbox"
@@ -2667,11 +2692,12 @@ export default function ClientDashboard({
                     onChange={(e) => setBiz({ ...biz, wompi_enabled: e.target.checked })}
                     className="accent-emerald-500 w-4 h-4"
                   />
-                  <span>Habilitar botón/link de pago automático con Wompi Colombia (Nequi / PSE / Tarjeta)</span>
+                  <span>Aceptar pago en línea con Wompi (COP)</span>
                 </label>
 
                 {biz.wompi_enabled && (
                   <div className="space-y-3 pt-2 border-t border-slate-800">
+                    <p className="text-xs text-slate-300">Para mostrar la opción de tarjeta, usa COP y guarda la llave pública y los dos secretos de Wompi.</p>
                     <div className="text-slate-400 flex flex-wrap items-center gap-2">
                       <span>URL Webhook Eventos en Wompi:</span>
                       <code className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-emerald-400">
@@ -3021,6 +3047,7 @@ export default function ClientDashboard({
                         label: o.status,
                         cls: "bg-slate-800 text-slate-200",
                       };
+                      const cashDue = o.payment_method === "cash" && !o.paid_at && o.status !== "cancelled";
                       return (
                         <tr key={o.id}>
                           <td className="p-3">
@@ -3052,6 +3079,13 @@ export default function ClientDashboard({
                           </td>
                           <td className="p-3 font-semibold text-emerald-400">
                             {formatMoney(o.total, biz.currency)}
+                            {o.payment_method && (
+                              <div className="mt-1 font-normal text-slate-300">{paymentMethodLabels[o.payment_method]}</div>
+                            )}
+                            {cashDue && <div className="mt-0.5 text-amber-300">Pendiente de cobro</div>}
+                            {o.payment_method === "cash" && o.paid_at && o.status !== "paid" && (
+                              <div className="mt-0.5 text-emerald-300">Efectivo cobrado</div>
+                            )}
                           </td>
                           <td className="p-3">
                             <span className={`px-2 py-0.5 rounded-full font-medium ${st.cls}`}>
@@ -3088,16 +3122,16 @@ export default function ClientDashboard({
                                 Ver comprobante
                               </button>
                             )}
-                            {o.status === "pending" && (
+                            {(cashDue || (o.status === "pending" && !o.paid_at)) && (
                               <button
                                 onClick={() => updateOrderStatus(o.id, "paid")}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                Confirmar Pago
+                                {cashDue ? "Registrar cobro" : "Confirmar Pago"}
                               </button>
                             )}
-                            {(o.status === "paid" || (o.status === "pending" && o.type === "fisico")) &&
+                            {(o.status === "paid" || (o.status === "pending" && (cashDue || o.payment_method === null))) &&
                               o.type === "fisico" && (
                                 <button
                                   onClick={() => updateOrderStatus(o.id, "preparing")}
@@ -3551,6 +3585,11 @@ export default function ClientDashboard({
                       )}
                       <div className={m.from === "bot" ? "p-3 whitespace-pre-wrap" : "whitespace-pre-wrap"}>
                         {m.text}
+                        {m.ctaUrl && (
+                          <a href={m.ctaUrl.url} target="_blank" rel="noreferrer" className="mt-2 block text-emerald-300 underline">
+                            {m.ctaUrl.label}
+                          </a>
+                        )}
                         {m.createdAt && (
                           <div className="text-[10px] opacity-65 text-right mt-1">
                             {formatBogotaTime(m.createdAt)}

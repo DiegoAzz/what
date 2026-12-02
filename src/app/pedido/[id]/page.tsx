@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { formatMoney } from "@/lib/currency";
 import { itemSubtotal, type OrderItem } from "@/lib/order-items";
+import { paymentMethodLabels, type PaymentMethod } from "@/lib/payment-methods";
 import { CheckCircle2, Clock, CreditCard, MapPin, Package, Phone, Truck, UtensilsCrossed } from "lucide-react";
 
 const OsmDeliveryMap = dynamic(() => import("@/components/OsmDeliveryMap"), { ssr: false });
@@ -35,6 +36,8 @@ interface TrackOrder {
   createdAt: string;
   statusUpdatedAt: string;
   wompiCheckoutUrl: string | null;
+  paymentMethod: PaymentMethod | null;
+  paidAt: string | null;
 }
 
 const STEPS = [
@@ -179,7 +182,9 @@ export default function PublicOrderTrackerPage() {
 
           {order.status === "pending" && (
             <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl p-3">
-              ⏳ Tu pedido fue recibido y está esperando confirmación de pago o aceptación del local.
+              {order.paymentMethod === "cash"
+                ? "⏳ El negocio recibió tu pedido. Paga en efectivo al recibirlo."
+                : "⏳ Tu pedido fue recibido y está esperando confirmación de pago o aceptación del local."}
             </div>
           )}
 
@@ -225,6 +230,13 @@ export default function PublicOrderTrackerPage() {
             <div className="text-emerald-400 font-bold text-sm">
               Total: {formatMoney(order.total, order.currency)}
             </div>
+            {order.paymentMethod && (
+              <div className="text-slate-300">
+                {paymentMethodLabels[order.paymentMethod]}
+                {order.paymentMethod === "cash" && order.status !== "cancelled" &&
+                  (order.paidAt ? " · Pagado" : " · Pendiente de cobro")}
+              </div>
+            )}
           </div>
 
           <div className="space-y-1">

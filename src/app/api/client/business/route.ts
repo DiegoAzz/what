@@ -40,6 +40,7 @@ export async function GET(request: Request) {
       price_per_km: Number(business.price_per_km ?? 2000),
       min_shipping_cost: Number(business.min_shipping_cost ?? 4000),
       payment_instructions: business.payment_instructions,
+      cash_on_delivery_enabled: business.cash_on_delivery_enabled ?? true,
       work_start_hour: business.work_start_hour ?? 9,
       work_end_hour: business.work_end_hour ?? 18,
       slot_interval_minutes: business.slot_interval_minutes ?? 60,
@@ -119,7 +120,8 @@ export async function PATCH(request: Request) {
          wompi_integrity_secret = COALESCE($30, wompi_integrity_secret),
          wompi_events_secret = COALESCE($31, wompi_events_secret),
          delivery_tracking_enabled = COALESCE($32, delivery_tracking_enabled),
-         barbers_count = COALESCE($33, barbers_count)
+         barbers_count = COALESCE($33, barbers_count),
+         cash_on_delivery_enabled = COALESCE($34, cash_on_delivery_enabled)
      WHERE id = $1`,
     [
       ctx.business.id,
@@ -157,6 +159,7 @@ export async function PATCH(request: Request) {
       body.barbers_count !== undefined
         ? Math.min(20, Math.max(1, parseInt(String(body.barbers_count || "1"), 10)))
         : null,
+      typeof body.cash_on_delivery_enabled === "boolean" ? body.cash_on_delivery_enabled : null,
     ]
   );
 

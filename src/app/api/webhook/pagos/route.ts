@@ -3,12 +3,9 @@ import { fulfillOrderPaid } from "@/lib/funnel";
 
 export async function POST(request: Request) {
   try {
-    const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET;
-    if (webhookSecret) {
-      const provided = request.headers.get("x-webhook-secret");
-      if (provided !== webhookSecret) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-      }
+    const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET?.trim();
+    if (!webhookSecret || request.headers.get("x-webhook-secret") !== webhookSecret) {
+      return NextResponse.json({ error: "No autorizado" }, { status: 401 });
     }
 
     const body = await request.json();

@@ -5,6 +5,7 @@ import { Download, MessageCircle, Paperclip, Send, ShoppingBag, Smile, Volume2, 
 import { useChatSounds } from "@/lib/chat-sounds";
 import { formatMoney } from "@/lib/currency";
 import type { OrderItem } from "@/lib/order-items";
+import { paymentMethodLabels, type PaymentMethod } from "@/lib/payment-methods";
 import type { StorefrontMessageUi } from "@/lib/storefront-channel";
 
 type ChatMessage = {
@@ -15,7 +16,15 @@ type ChatMessage = {
   ui_payload: StorefrontMessageUi | null;
 };
 
-type ChatOrder = { id: string; items: OrderItem[]; product_name: string; total: string; status: string };
+type ChatOrder = {
+  id: string;
+  items: OrderItem[];
+  product_name: string;
+  total: string;
+  status: string;
+  payment_method: PaymentMethod | null;
+  paid_at: string | null;
+};
 type ChatState = {
   account: { name: string; email: string } | null;
   messages: ChatMessage[];
@@ -425,7 +434,17 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                   <a className="font-bold text-sky-900 underline" href={`/pedido/${order.id}`}>Pedido #{order.id.slice(0, 8).toUpperCase()}</a>
                   <p>{order.items.length ? order.items.map(({ quantity: units, name: product }) => `${units} × ${product}`).join(", ") : order.product_name}</p>
                   <p className="font-semibold">{formatMoney(order.total, currency)}</p>
-                  <p className="text-xs text-slate-600">{orderLabels[order.status] ?? order.status}</p>
+                  <p className="text-xs text-slate-600">
+                    {order.payment_method === "cash" && order.status === "pending"
+                      ? "Pedido recibido" : orderLabels[order.status] ?? order.status}
+                  </p>
+                  {order.payment_method && (
+                    <p className="text-xs text-slate-600">
+                      {paymentMethodLabels[order.payment_method]}
+                      {order.payment_method === "cash" && order.status !== "cancelled" &&
+                        (order.paid_at ? " · Pagado" : " · Pendiente de cobro")}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>

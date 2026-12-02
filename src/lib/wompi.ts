@@ -28,6 +28,30 @@ export function buildWompiCheckoutUrl(params: WompiCheckoutParams): string {
   return `https://checkout.wompi.co/p/?${qs.toString()}`;
 }
 
+export function orderWompiCheckoutUrl(config: {
+  currency?: string;
+  wompi_enabled?: boolean;
+  wompi_public_key?: string | null;
+  wompi_integrity_secret?: string | null;
+  wompi_events_secret?: string | null;
+}, orderId: string, total: number): string | null {
+  const currency = config.currency || "COP";
+  if (
+    currency !== "COP" || total < 1 || !config.wompi_enabled ||
+    !config.wompi_public_key?.trim() || !config.wompi_integrity_secret?.trim() || !config.wompi_events_secret?.trim()
+  ) return null;
+
+  const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
+  return buildWompiCheckoutUrl({
+    publicKey: config.wompi_public_key.trim(),
+    integritySecret: config.wompi_integrity_secret.trim(),
+    reference: `ORD_${orderId}`,
+    amountInCents: Math.round(total * 100),
+    currency,
+    redirectUrl: `${appBase}/pedido/${orderId}`,
+  });
+}
+
 function getNestedValue(obj: unknown, path: string): unknown {
   const keys = path.split(".");
   let current: unknown = obj;
