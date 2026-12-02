@@ -22,6 +22,8 @@ import {
   CheckCircle2,
   Upload,
   FileText,
+  Paperclip,
+  X,
   Calendar,
   MapPin,
   Copy,
@@ -201,6 +203,9 @@ const EMPTY_SIM_THREAD: SimThreadState = {
   pendingOrderId: null,
 };
 
+const SIM_RECEIPT_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const SIM_RECEIPT_MAX_BYTES = 5 * 1024 * 1024;
+
 const DEMO_CUSTOMERS = [
   { phone: "573001111111", name: "Cliente 1 (Ana)", shortName: "Ana" },
   { phone: "573002222222", name: "Cliente 2 (Carlos)", shortName: "Carlos" },
@@ -281,7 +286,10 @@ export default function ClientDashboard({
   const [customSimPhone, setCustomSimPhone] = useState<string>("");
   const [simThreads, setSimThreads] = useState<Record<string, SimThreadState>>({});
   const simMessagesRef = useRef<HTMLDivElement>(null);
+  const simReceiptInputRef = useRef<HTMLInputElement>(null);
+  const simSendingRef = useRef(false);
   const [simInput, setSimInput] = useState("");
+  const [simReceipt, setSimReceipt] = useState<{ phone: string; name: string; imageUrl: string } | null>(null);
   const [simDrawer, setSimDrawer] = useState<SimReply["list"] | null>(null);
   const [simTyping, setSimTyping] = useState(false);
 
@@ -940,6 +948,8 @@ export default function ClientDashboard({
   const activeSimThread = simThreads[simPhone] ?? EMPTY_SIM_THREAD;
   const simMessages = activeSimThread.messages;
   const simStep = activeSimThread.step;
+  const awaitingSimReceipt = simStep === "ESPERANDO_COMPROBANTE";
+  const activeSimReceipt = awaitingSimReceipt && simReceipt?.phone === simPhone ? simReceipt : null;
   const pendingSimOrderId = activeSimThread.pendingOrderId;
   const activeSimPreset = DEMO_CUSTOMERS.find((c) => c.phone === simPhone);
   const activeSimCustomerName = activeSimPreset?.name || `Cliente (${simPhone.slice(-4)})`;
@@ -947,7 +957,7 @@ export default function ClientDashboard({
   useLayoutEffect(() => {
     const viewport = simMessagesRef.current;
     if (viewport) viewport.scrollTop = viewport.scrollHeight;
-  }, [tab, simPhone, simMessages, simTyping, simStep]);
+  }, [tab, simPhone, simMessages, simTyping, simStep, activeSimReceipt]);
 
   function updateSimThread(phone: string, updater: (prev: SimThreadState) => SimThreadState) {
     setSimThreads((prev) => {
@@ -960,49 +970,59 @@ export default function ClientDashboard({
     textBody?: string;
     interactiveId?: string;
     label?: string;
+    receiptImageUrl?: string;
     location?: { lat: number; lng: number; address?: string };
     resetSession?: boolean;
   }) {
-    if (simTyping) return;
+    if (simSendingRef.current) return;
+    simSendingRef.current = true;
     const targetPhone = simPhone;
     const preset = DEMO_CUSTOMERS.find((c) => c.phone === targetPhone);
     const contactName = preset ? preset.shortName : `Cliente ${targetPhone.slice(-4)}`;
-    const userLabel = payload.label || payload.textBody || payload.interactiveId || "";
+    const receiptText = payload.receiptImageUrl
+      ? `📸 [Imagen / Comprobante adjunto]${payload.textBody ? ` — ${payload.textBody}` : ""}`
+      : undefined;
+    const userLabel = payload.label || receiptText || payload.textBody || payload.interactiveId || "";
 
-    const nowIso = new Date().toISOString();
+    const userMessage: SimMsg = {
+      from: "user",
+      text: userLabel,
+      createdAt: new Date().toISOString(),
+      imageUrl: payload.receiptImageUrl,
+    };
     if (payload.resetSession) {
       updateSimThread(targetPhone, () => ({
-        messages: userLabel ? [{ from: "user", text: userLabel, createdAt: nowIso }] : [],
+        messages: userLabel ? [userMessage] : [],
         step: "INICIO",
         pendingOrderId: null,
       }));
     } else if (userLabel) {
       updateSimThread(targetPhone, (prev) => ({
         ...prev,
-        messages: [...prev.messages, { from: "user", text: userLabel, createdAt: nowIso }],
+        messages: [...prev.messages, userMessage],
       }));
     }
 
-    const resPromise = fetch("/api/client/simulate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        businessId,
-        fromPhone: targetPhone,
-        contactName,
-        textBody: payload.textBody,
-        interactiveId: payload.interactiveId,
-        location: payload.location,
-        resetSession: Boolean(payload.resetSession),
-      }),
-    });
-
-    // Breve pausa de lectura antes de mostrar "escribiendo..."
-    await new Promise((r) => setTimeout(r, 250));
-    setSimTyping(true);
+    const typingTimer = setTimeout(() => setSimTyping(true), 250);
     try {
-      const res = await resPromise;
+      const res = await fetch("/api/client/simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          businessId,
+          fromPhone: targetPhone,
+          contactName,
+          textBody: receiptText ?? payload.textBody,
+          interactiveId: payload.interactiveId,
+          location: payload.location,
+          resetSession: Boolean(payload.resetSession),
+        }),
+      });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo enviar el mensaje.");
+      if (data.currentStep !== "ESPERANDO_COMPROBANTE") {
+        setSimReceipt((receipt) => receipt?.phone === targetPhone ? null : receipt);
+      }
       const replies: SimReply[] = data.replies || [];
       const fallbackNotice: SimMsg[] =
         replies.length === 0 && data.ignoredReason
@@ -1050,7 +1070,17 @@ export default function ClientDashboard({
       loadOrders();
       loadAppointments();
       loadCustomers();
+    } catch (error) {
+      if (payload.receiptImageUrl) {
+        updateSimThread(targetPhone, (prev) => ({
+          ...prev,
+          messages: prev.messages.filter((message) => message !== userMessage),
+        }));
+      }
+      notify(error instanceof Error ? error.message : "No se pudo enviar el mensaje.");
     } finally {
+      clearTimeout(typingTimer);
+      simSendingRef.current = false;
       setSimTyping(false);
     }
   }
@@ -1058,7 +1088,7 @@ export default function ClientDashboard({
   async function simulateSimPayment() {
     const targetPhone = simPhone;
     const threadOrderId = simThreads[targetPhone]?.pendingOrderId;
-    if (!threadOrderId) return;
+    if (simSendingRef.current || !threadOrderId) return;
     const res = await fetch("/api/client/orders", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -1067,6 +1097,7 @@ export default function ClientDashboard({
     if (res.ok) {
       const data = await res.json();
       const delivered = data.deliveredMessage as SimReply | undefined;
+      setSimReceipt((receipt) => receipt?.phone === targetPhone ? null : receipt);
       updateSimThread(targetPhone, (prev) => ({
         messages: [
           ...prev.messages,
@@ -3244,8 +3275,10 @@ export default function ClientDashboard({
                         /* eslint-disable-next-line @next/next/no-img-element */
                         <img
                           src={m.imageUrl}
-                          alt="Producto"
-                          className="w-full max-h-44 object-cover border-b border-slate-700"
+                          alt={m.from === "user" ? "Comprobante de pago simulado" : "Producto"}
+                          className={m.from === "user"
+                            ? "w-48 h-36 mb-1 rounded-lg bg-emerald-700 object-contain"
+                            : "w-full max-h-44 object-cover border-b border-slate-700"}
                         />
                       )}
                       {m.documentUrl && (
@@ -3372,25 +3405,80 @@ export default function ClientDashboard({
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (!simInput.trim()) return;
-                  const t = simInput;
+                  const textBody = simInput.trim();
+                  if (simSendingRef.current || (!textBody && !activeSimReceipt)) return;
                   setSimInput("");
-                  sendSim({ textBody: t });
+                  sendSim({ textBody, receiptImageUrl: activeSimReceipt?.imageUrl });
                 }}
-                className="p-2.5 bg-slate-950 border-t border-slate-800 flex gap-2"
+                className="p-2.5 bg-slate-950 border-t border-slate-800 space-y-2"
               >
-                <input
-                  value={simInput}
-                  onChange={(e) => setSimInput(e.target.value)}
-                  placeholder="Escribe respuesta (nombre, ciudad, 'hola')..."
-                  className="flex-1 px-3 py-2 rounded-full bg-slate-900 border border-slate-700 text-xs"
-                />
-                <button
-                  type="submit"
-                  className="px-3.5 py-2 rounded-full bg-emerald-500 text-slate-950 font-semibold text-xs cursor-pointer"
-                >
-                  Enviar
-                </button>
+                {activeSimReceipt && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-800 px-3 py-1.5 text-xs">
+                    <span className="truncate">{activeSimReceipt.name}</span>
+                    <button
+                      type="button"
+                      aria-label="Quitar comprobante"
+                      disabled={simTyping}
+                      onClick={() => setSimReceipt(null)}
+                      className="shrink-0 text-slate-300 hover:text-white"
+                    >
+                      <X className="size-4" />
+                    </button>
+                  </div>
+                )}
+                <div className="flex items-center gap-2">
+                  {awaitingSimReceipt && (
+                    <>
+                      <input
+                        ref={simReceiptInputRef}
+                        aria-label="Imagen del comprobante"
+                        type="file"
+                        accept={SIM_RECEIPT_TYPES.join(",")}
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.currentTarget.files?.[0];
+                          e.currentTarget.value = "";
+                          if (!file) return;
+                          if (!SIM_RECEIPT_TYPES.includes(file.type) || file.size === 0 || file.size > SIM_RECEIPT_MAX_BYTES) {
+                            notify("Adjunta una imagen JPG, PNG o WEBP de hasta 5 MB.");
+                            return;
+                          }
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            if (typeof reader.result === "string") {
+                              setSimReceipt({ phone: simPhone, name: file.name, imageUrl: reader.result });
+                            }
+                          };
+                          reader.onerror = () => notify("No se pudo leer la imagen.");
+                          reader.readAsDataURL(file);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        aria-label="Adjuntar comprobante"
+                        title="Adjuntar comprobante"
+                        disabled={simTyping}
+                        onClick={() => simReceiptInputRef.current?.click()}
+                        className="shrink-0 rounded-full border border-slate-700 p-2 text-emerald-300 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Paperclip className="size-4" />
+                      </button>
+                    </>
+                  )}
+                  <input
+                    value={simInput}
+                    onChange={(e) => setSimInput(e.target.value)}
+                    placeholder={awaitingSimReceipt ? "Escribe la referencia del pago..." : "Escribe respuesta (nombre, ciudad, 'hola')..."}
+                    className="min-w-0 flex-1 px-3 py-2 rounded-full bg-slate-900 border border-slate-700 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={simTyping}
+                    className="px-3.5 py-2 rounded-full bg-emerald-500 text-slate-950 font-semibold text-xs disabled:opacity-50 cursor-pointer"
+                  >
+                    Enviar
+                  </button>
+                </div>
               </form>
 
               {simDrawer && (
