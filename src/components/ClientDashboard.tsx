@@ -6,6 +6,7 @@ import Link from "next/link";
 import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
 import { buildModuleDefaults } from "@/lib/templates";
 import { demoProductImages } from "@/lib/demo-product-images";
+import type { OrderItem } from "@/lib/order-items";
 import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
 import {
@@ -139,6 +140,7 @@ interface ChatMessage {
 interface Order {
   id: string;
   product_name: string;
+  items?: OrderItem[];
   customer_phone: string;
   type: "digital" | "fisico";
   total: string;
@@ -1151,7 +1153,9 @@ export default function ClientDashboard({
           from: "bot" as const,
           text: r.text,
           imageUrl: r.imageUrl,
-          imageFallback: r.buttons?.some(({ id }) => id === "COMPRAR_AHORA") ? imageFallback : undefined,
+          imageFallback: r.buttons?.some(({ id }) => id === "COMPRAR_AHORA" || id.startsWith("CARRITO_SUMAR_"))
+            ? imageFallback
+            : undefined,
           documentUrl: r.documentUrl,
           documentFilename: r.documentFilename,
           buttons: r.buttons,
@@ -2864,7 +2868,11 @@ export default function ClientDashboard({
                       return (
                         <tr key={o.id}>
                           <td className="p-3">
-                            <div className="font-semibold text-white">{o.product_name}</div>
+                            <div className="font-semibold text-white">
+                              {o.items?.length ? o.items.map((item) => (
+                                <div key={item.productId}>{item.quantity} × {item.name}</div>
+                              )) : o.product_name}
+                            </div>
                             <div className="text-slate-400 font-mono">
                               #{o.id.slice(0, 8).toUpperCase()} · {o.type}
                             </div>

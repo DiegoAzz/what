@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
+import type { OrderItem } from "@/lib/order-items";
 import { buildWompiCheckoutUrl } from "@/lib/wompi";
 
 export async function GET(
@@ -24,6 +25,7 @@ export async function GET(
     created_at: string;
     status_updated_at: string;
     product_name: string;
+    items: OrderItem[];
     business_name: string;
     currency: string;
     store_lat: number | null;
@@ -35,7 +37,7 @@ export async function GET(
   }>(
     `SELECT o.id, o.status, o.type, o.subtotal, o.shipping, o.total, o.customer_data,
             o.driver_name, o.driver_phone, o.created_at, o.status_updated_at,
-            p.name AS product_name,
+            p.name AS product_name, o.items,
             b.name AS business_name, b.currency, b.store_lat, b.store_lng, b.store_address,
             b.wompi_enabled, b.wompi_public_key, b.wompi_integrity_secret
      FROM orders o
@@ -82,6 +84,7 @@ export async function GET(
       businessName: r.business_name,
       currency: r.currency || "COP",
       productName: r.product_name,
+      items: r.items,
       subtotal: Number(r.subtotal),
       shipping: Number(r.shipping),
       total: Number(r.total),

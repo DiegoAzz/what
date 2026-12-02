@@ -1,5 +1,7 @@
-import { query } from "./db";
+import type { PoolClient } from "pg";
+import { query, withTransaction } from "./db";
 import { formatMoney } from "./currency";
+import { itemSubtotal, orderProductNames, type OrderItem } from "./order-items";
 import {
   calculateDeliveryRoute,
   calculateDistanceShippingCost,
@@ -175,6 +177,7 @@ interface SessionRow {
   step: string;
   selected_product_id: string | null;
   captured_data: Record<string, string>;
+  cart_items: CartItem[];
   bot_paused: boolean;
 }
 
@@ -189,6 +192,72 @@ interface ProductRow {
   image_url: string | null;
   delivery_url: string | null;
   active: boolean;
+}
+
+type CartItem = Pick<OrderItem, "productId" | "quantity">;
+
+const cartButtons = [
+  { id: "CAT_FISICO", title: "Agregar más" },
+  { id: "CARRITO_CONFIRMAR", title: "Confirmar pedido" },
+  { id: "CARRITO_EDITAR", title: "Quitar productos" },
+];
+
+async function loadCartLines(businessId: string, items: CartItem[], client?: PoolClient) {
+  if (!items.length) return [];
+  const sql = `SELECT id, name, price, stock, active FROM products
+               WHERE business_id = $1 AND type = 'fisico' AND id = ANY($2::uuid[])
+               ORDER BY id`;
+  const params = [businessId, items.map((item) => item.productId)];
+  const products = client
+    ? await client.query<ProductRow>(`${sql} FOR SHARE`, params)
+    : await query<ProductRow>(sql, params);
+  const byId = new Map(products.rows.map((product) => [product.id, product]));
+  return items.map((item) => {
+    const product = byId.get(item.productId);
+    return {
+      ...item,
+      name: product?.name ?? "Producto retirado",
+      unitPrice: Number(product?.price ?? 0),
+      stock: product?.active ? product.stock : 0,
+    };
+  });
+}
+
+async function changeCart(businessId: string, sessionId: string, productId: string, increase: boolean, waMessageId?: string) {
+  return withTransaction(async (client) => {
+    const { rows: [current] } = await client.query<{ cart_items: CartItem[] }>(
+      "SELECT cart_items FROM sessions WHERE id = $1 AND business_id = $2 FOR UPDATE",
+      [sessionId, businessId]
+    );
+    if (!current) return "No se pudo abrir tu carrito.";
+    if (waMessageId) {
+      const action = await client.query(
+        `UPDATE messages SET msg_type = 'cart_action'
+         WHERE business_id = $1 AND session_id = $2 AND wa_message_id = $3 AND direction = 'inbound'
+           AND NOT EXISTS (SELECT 1 FROM messages WHERE session_id = $2 AND wa_message_id = $3
+                           AND direction = 'inbound' AND msg_type = 'cart_action')`,
+        [businessId, sessionId, waMessageId]
+      );
+      if (!action.rowCount) return "El carrito ya se actualizó con este mensaje.";
+    }
+    const cart = current.cart_items;
+    const previous = cart.find((item) => item.productId === productId);
+    if (increase) {
+      const [line] = await loadCartLines(businessId, [{ productId, quantity: 1 }], client);
+      if (!line.stock || (previous?.quantity ?? 0) >= line.stock) {
+        return "No hay más unidades disponibles de ese producto.";
+      }
+      if (previous) previous.quantity++;
+      else cart.push({ productId, quantity: 1 });
+    } else if (previous) {
+      previous.quantity--;
+    }
+    await client.query(
+      "UPDATE sessions SET cart_items = $2, step = 'CARRITO', selected_product_id = NULL WHERE id = $1",
+      [sessionId, JSON.stringify(cart.filter((item) => item.quantity > 0))]
+    );
+    return increase ? "Producto agregado al carrito." : "Unidad retirada del carrito.";
+  });
 }
 
 export interface InboundInput {
@@ -562,7 +631,37 @@ export async function processInboundMessage(
       welcomeText = `¡Hola! 👋 Bienvenido a *${business.name}*. ¿En qué podemos ayudarte hoy? Elige una opción:`;
     }
 
+    if (session.cart_items.length) welcomeText += "\n\nEscribe *carrito* para retomar tu pedido.";
     await emit(sendWhatsAppButtons(waConfig, input.fromPhone, welcomeText, initialButtons));
+  };
+
+  const showCart = async (notice?: string) => {
+    const { rows: [latest] } = await query<{ cart_items: CartItem[] }>(
+      "SELECT cart_items FROM sessions WHERE id = $1",
+      [session.id]
+    );
+    const lines = await loadCartLines(business.id, latest?.cart_items ?? []);
+    await updateSession(session.id, { step: "CARRITO", selectedProductId: null });
+    if (!lines.length) {
+      await emit(sendWhatsAppButtons(
+        waConfig, input.fromPhone, [notice, "Tu carrito está vacío."].filter(Boolean).join("\n\n"),
+        [cartButtons[0], { id: "VOLVER_INICIO", title: "Menú principal" }]
+      ));
+      return;
+    }
+    let summary = [notice, "🛒 *Tu carrito*"].filter(Boolean).join("\n\n");
+    for (const item of lines) {
+      const line = `\n${item.quantity} × ${item.name} · ${formatMoney(itemSubtotal([item]), business.currency)}` +
+        (item.quantity > item.stock ? " (revisa disponibilidad)" : "");
+      if (summary.length + line.length > 800) {
+        await emit(sendWhatsAppText(waConfig, input.fromPhone, summary), false);
+        summary = line.trimStart();
+      } else {
+        summary += line;
+      }
+    }
+    summary += `\n\nSubtotal: *${formatMoney(itemSubtotal(lines), business.currency)}*\nEl domicilio se calcula al finalizar el pedido.`;
+    await emit(sendWhatsAppButtons(waConfig, input.fromPhone, summary, cartButtons));
   };
 
   const isQueueKeyword = [
@@ -605,8 +704,9 @@ export async function processInboundMessage(
       total: string;
       driver_name: string | null;
       product_name: string;
+      items: OrderItem[];
     }>(
-      `SELECT o.id, o.status, o.total, o.driver_name, p.name AS product_name
+      `SELECT o.id, o.status, o.total, o.driver_name, o.items, p.name AS product_name
        FROM orders o
        JOIN products p ON p.id = o.product_id
        WHERE o.business_id = $1 AND o.customer_phone = $2 AND o.status <> 'cancelled'
@@ -641,7 +741,7 @@ export async function processInboundMessage(
       sendWhatsAppButtons(
         waConfig,
         input.fromPhone,
-        `📦 *Pedido #${ord.id.slice(0, 8).toUpperCase()}*\nProducto: *${ord.product_name}*\nTotal: ${formatMoney(ord.total, business.currency)}\nEstado: *${statusLabels[ord.status] || ord.status}*${driverLine}${trackLine}`,
+        `📦 *Pedido #${ord.id.slice(0, 8).toUpperCase()}*\nProductos: *${orderProductNames(ord.items, ord.product_name)}*\nTotal: ${formatMoney(ord.total, business.currency)}\nEstado: *${statusLabels[ord.status] || ord.status}*${driverLine}${trackLine}`,
         [{ id: "VOLVER_INICIO", title: "Menú principal" }]
       )
     );
@@ -704,6 +804,42 @@ export async function processInboundMessage(
 
     await emit(sendWhatsAppButtons(waConfig, input.fromPhone, msg, buttons));
     return { session, replies };
+  }
+
+  const cartChange = /^CARRITO_(SUMAR|QUITAR)_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(input.interactiveId ?? "");
+  const editCartPage = /^CARRITO_EDITAR(?:_(\d{1,6}))?$/.exec(input.interactiveId ?? "");
+  if (business.enable_physical !== false) {
+    if (cartChange) {
+      const notice = await changeCart(business.id, session.id, cartChange[2], cartChange[1] === "SUMAR", input.waMessageId);
+      await showCart(notice);
+      return { session, replies };
+    }
+    if (input.interactiveId === "CARRITO_VER" || (!input.interactiveId && lower === "carrito" && !FREE_TEXT_STEPS.has(session.step))) {
+      await showCart();
+      return { session, replies };
+    }
+    if (editCartPage) {
+      const lines = await loadCartLines(business.id, session.cart_items);
+      if (!lines.length) {
+        await showCart();
+        return { session, replies };
+      }
+      const pageSize = 8;
+      const page = Math.min(Number(editCartPage[1] ?? 0), Math.floor((lines.length - 1) / pageSize));
+      const offset = page * pageSize;
+      const rows = lines.slice(offset, offset + pageSize).map((item) => ({
+        id: `CARRITO_QUITAR_${item.productId}`,
+        title: item.name,
+        description: `Quitar una unidad · ${item.quantity} en el carrito`,
+      }));
+      if (page > 0) rows.push({ id: `CARRITO_EDITAR_${page - 1}`, title: "Anterior", description: "Ver más productos del carrito" });
+      if (offset + pageSize < lines.length) rows.push({ id: `CARRITO_EDITAR_${page + 1}`, title: "Siguiente", description: "Ver más productos del carrito" });
+      await emit(sendWhatsAppList(
+        waConfig, input.fromPhone, "Elige un producto para quitar una unidad. Para volver al resumen, escribe *carrito*.",
+        "Elegir producto", "Quitar del carrito", rows
+      ));
+      return { session, replies };
+    }
   }
 
   // 1. Primer mensaje de un cliente nuevo, saludo natural, o botón de volver al inicio
@@ -1078,8 +1214,8 @@ export async function processInboundMessage(
   }
 
   if (input.interactiveId === "ENVIAR_COMPROBANTE") {
-    const ordRes = await query<{ id: string; total: string; product_name: string }>(
-      `SELECT o.id, o.total, p.name AS product_name
+    const ordRes = await query<{ id: string; total: string; product_name: string; items: OrderItem[] }>(
+      `SELECT o.id, o.total, o.items, p.name AS product_name
        FROM orders o
        JOIN products p ON p.id = o.product_id
        WHERE o.business_id = $1 AND o.customer_phone = $2 AND o.status = 'pending'
@@ -1089,7 +1225,7 @@ export async function processInboundMessage(
     const pendingOrd = ordRes.rows[0];
     await updateSession(session.id, { step: "ESPERANDO_COMPROBANTE", botPaused: true });
     const msg = pendingOrd
-      ? `📸 *Envío de comprobante · Pedido #${pendingOrd.id.slice(0, 8).toUpperCase()}*\nProducto: ${pendingOrd.product_name}\nTotal: *${formatMoney(pendingOrd.total, business.currency)}*\n\nEnvíanos por aquí la *foto o captura de tu pago* (o el número de aprobación/referencia).\nEn cuanto lo validemos en nuestro panel recibirás tu confirmación automática.\n_(Escribe *menu* para volver al menú principal)_`
+      ? `📸 *Envío de comprobante · Pedido #${pendingOrd.id.slice(0, 8).toUpperCase()}*\nProductos: ${orderProductNames(pendingOrd.items, pendingOrd.product_name)}\nTotal: *${formatMoney(pendingOrd.total, business.currency)}*\n\nEnvíanos por aquí la *foto o captura de tu pago* (o el número de aprobación/referencia).\nEn cuanto lo validemos en nuestro panel recibirás tu confirmación automática.\n_(Escribe *menu* para volver al menú principal)_`
       : `📸 Por favor envíanos la *foto o captura de tu comprobante de pago* (o número de referencia). Un asesor lo validará en minutos.\n_(Escribe *menu* para volver al bot)_`;
     await emit(sendWhatsAppText(waConfig, input.fromPhone, msg));
     if (business.alert_phone && !waConfig.dryRun && pendingOrd) {
@@ -1109,7 +1245,8 @@ export async function processInboundMessage(
   }
 
   // 2. Categoría elegida -> Lista de productos desde PostgreSQL
-  if (input.interactiveId === "CAT_DIGITAL" || input.interactiveId === "CAT_FISICO") {
+  const physicalCatalog = /^CAT_FISICO(?:_P_(\d{1,6}))?$/.exec(input.interactiveId ?? "");
+  if (input.interactiveId === "CAT_DIGITAL" || physicalCatalog) {
     const typeFilter = input.interactiveId === "CAT_DIGITAL" ? "digital" : "fisico";
     if (
       (typeFilter === "digital" && business.enable_digital === false) ||
@@ -1118,13 +1255,15 @@ export async function processInboundMessage(
       await sendWelcome();
       return { session, replies };
     }
+    const page = Number(physicalCatalog?.[1] ?? 0);
+    const pageSize = physicalCatalog ? 7 : 10;
     const prodRes = await query<ProductRow>(
       `SELECT * FROM products
        WHERE business_id = $1 AND active = TRUE AND type = $2
          AND (type = 'digital' OR stock > 0)
-       ORDER BY created_at ASC
-       LIMIT 10`,
-      [business.id, typeFilter]
+       ORDER BY created_at, id
+       LIMIT $3 OFFSET $4`,
+      [business.id, typeFilter, physicalCatalog ? pageSize + 1 : pageSize, page * pageSize]
     );
 
     if (prodRes.rowCount === 0) {
@@ -1133,7 +1272,9 @@ export async function processInboundMessage(
           waConfig,
           input.fromPhone,
           `Por ahora no hay productos ${typeFilter === "digital" ? "digitales" : "físicos"} disponibles.`,
-          [{ id: "VOLVER_INICIO", title: "Volver al menú" }]
+          page > 0
+            ? [{ id: "CAT_FISICO", title: "Inicio del catálogo" }, { id: "CARRITO_VER", title: "Ver carrito" }]
+            : [{ id: "VOLVER_INICIO", title: "Volver al menú" }]
         )
       );
       return { session, replies };
@@ -1141,6 +1282,16 @@ export async function processInboundMessage(
 
     await updateSession(session.id, { step: "CATALOGO" });
     const label = typeFilter === "digital" ? "Digitales" : "Físicos";
+    const rows = prodRes.rows.slice(0, pageSize).map((p) => ({
+      id: `PROD_${p.id}`,
+      title: p.name,
+      description: `${formatMoney(p.price, business.currency)} · ${p.short_desc}`,
+    }));
+    if (physicalCatalog) {
+      if (page > 0) rows.push({ id: `CAT_FISICO_P_${page - 1}`, title: "Anterior", description: "Ver la página anterior" });
+      if (prodRes.rows.length > pageSize) rows.push({ id: `CAT_FISICO_P_${page + 1}`, title: "Siguiente", description: "Ver más productos" });
+      if (session.cart_items.length) rows.push({ id: "CARRITO_VER", title: "Ver carrito", description: "Revisar productos y subtotal" });
+    }
     await emit(
       sendWhatsAppList(
         waConfig,
@@ -1148,11 +1299,7 @@ export async function processInboundMessage(
         `Estos son nuestros productos *${label}* disponibles. Selecciona uno para ver detalles y comprar:`,
         `Ver ${label}`,
         label,
-        prodRes.rows.map((p) => ({
-          id: `PROD_${p.id}`,
-          title: p.name,
-          description: `${formatMoney(p.price, business.currency)} · ${p.short_desc}`,
-        }))
+        rows
       )
     );
     return { session, replies };
@@ -1188,7 +1335,13 @@ export async function processInboundMessage(
         waConfig,
         input.fromPhone,
         pitch,
-        [
+        p.type === "fisico" ? [
+          { id: `CARRITO_SUMAR_${p.id}`, title: "Agregar al carrito" },
+          { id: "CAT_FISICO", title: "Volver al catálogo" },
+          session.cart_items.length
+            ? { id: "CARRITO_VER", title: "Ver carrito" }
+            : { id: "VER_FAQ", title: "Dudas frecuentes" },
+        ] : [
           { id: "COMPRAR_AHORA", title: "Comprar ahora" },
           { id: "VER_FAQ", title: "Dudas frecuentes" },
           { id: "VOLVER_INICIO", title: "Menú principal" },
@@ -1221,9 +1374,19 @@ export async function processInboundMessage(
   }
 
   // 5. Iniciar Checkout (con reconocimiento por celular o cédula)
-  const prodRes = session.selected_product_id
+  const checkoutFromCart = input.interactiveId === "CARRITO_CONFIRMAR";
+  const checkoutCart = checkoutFromCart ? await loadCartLines(business.id, session.cart_items) : [];
+  const cartUnavailable = checkoutCart.some((line) => line.stock < line.quantity);
+  if (checkoutFromCart && (session.step !== "CARRITO" || !checkoutCart.length ||
+    cartUnavailable || business.enable_physical === false)) {
+    if (session.step.startsWith("CHECKOUT_") || session.step.startsWith("BUSCAR_")) return { session, replies };
+    await showCart(cartUnavailable ? "Hay productos sin suficientes unidades. Ajusta el carrito para continuar." : undefined);
+    return { session, replies };
+  }
+  const selectedId = checkoutFromCart ? checkoutCart[0].productId : session.selected_product_id;
+  const prodRes = selectedId
     ? await query<ProductRow>("SELECT * FROM products WHERE id = $1 AND business_id = $2", [
-        session.selected_product_id,
+        selectedId,
         business.id,
       ])
     : null;
@@ -1280,9 +1443,18 @@ export async function processInboundMessage(
     );
   };
 
-  if (input.interactiveId === "COMPRAR_AHORA") {
+  if (input.interactiveId === "COMPRAR_AHORA" || checkoutFromCart) {
     if (!selectedProduct) {
       await sendWelcome();
+      return { session, replies };
+    }
+    if (checkoutFromCart) {
+      await updateSession(session.id, { selectedProductId: selectedProduct.id });
+    } else if (selectedProduct.type === "fisico") {
+      const notice = session.step === "DETALLE"
+        ? await changeCart(business.id, session.id, selectedProduct.id, true, input.waMessageId)
+        : undefined;
+      await showCart(notice);
       return { session, replies };
     }
     const custRes = await query<CustomerRow>(
@@ -1441,7 +1613,7 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
-  if (input.interactiveId === "USAR_MIS_DATOS" && selectedProduct) {
+  if (input.interactiveId === "USAR_MIS_DATOS" && session.step === "CHECKOUT_CONFIRMAR_CLIENTE" && selectedProduct) {
     const captured = session.captured_data || {};
     const zones = parseShippingZones(business.shipping_zones);
     if (selectedProduct.type === "fisico" && business.shipping_mode === "zones" && zones.length > 0) {
@@ -2098,7 +2270,6 @@ async function createOrderAndSendPayment(
   waConfig: WhatsAppSendConfig,
   emit: (p: Promise<OutboundUiMessage & { waMessageId?: string }>) => Promise<void>
 ) {
-  const subtotal = Number(product.price);
   const mode = business.shipping_mode || "on_delivery";
   const finalCaptured: Record<string, string> = Object.fromEntries(
     Object.entries(captured).filter(([k, v]) => !k.startsWith("_") && typeof v === "string")
@@ -2139,25 +2310,52 @@ async function createOrderAndSendPayment(
       shipping = 0;
     }
   }
-  const total = subtotal + shipping;
-
-  const orderRes = await query<{ id: string }>(
-    `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, shipping, total, status, customer_data)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9)
-     RETURNING id`,
-    [
-      business.id,
-      session.id,
-      product.id,
-      session.phone,
-      product.type,
-      subtotal,
-      shipping,
-      total,
-      JSON.stringify(finalCaptured),
-    ]
-  );
-  const fullOrderId = orderRes.rows[0].id;
+  const created = await withTransaction(async (client) => {
+    const { rows: [current] } = await client.query<SessionRow>(
+      "SELECT * FROM sessions WHERE id = $1 FOR UPDATE", [session.id]
+    );
+    if (!current || current.step !== session.step || current.selected_product_id !== product.id) {
+      return { kind: "changed" } as const;
+    }
+    const hasCart = product.type === "fisico" && current.cart_items.length > 0;
+    const requested = hasCart ? current.cart_items : [{ productId: product.id, quantity: 1 }];
+    const lines = product.type === "fisico" ? await loadCartLines(business.id, requested, client) : [];
+    if (lines.some((line) => line.stock < line.quantity)) {
+      return { kind: "unavailable", hasCart } as const;
+    }
+    const items: OrderItem[] = product.type === "fisico"
+      ? lines.map(({ productId, quantity, name, unitPrice }) => ({ productId, quantity, name, unitPrice }))
+      : [{ productId: product.id, quantity: 1, name: product.name, unitPrice: Number(product.price) }];
+    const subtotal = itemSubtotal(items);
+    const total = (Math.round(subtotal * 100) + Math.round(shipping * 100)) / 100;
+    const { rows: [order] } = await client.query<{ id: string }>(
+      `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, shipping, total, status, customer_data, items)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10)
+       RETURNING id`,
+      [business.id, session.id, items[0].productId, session.phone, product.type, subtotal, shipping, total,
+        JSON.stringify(finalCaptured), JSON.stringify(items)]
+    );
+    await client.query(
+      `UPDATE sessions SET step = 'ESPERANDO_PAGO', captured_data = $2, cart_items = $3,
+              last_interaction = NOW() WHERE id = $1`,
+      [session.id, JSON.stringify(finalCaptured), JSON.stringify(hasCart ? [] : current.cart_items)]
+    );
+    return { kind: "created", order, items, total } as const;
+  });
+  if (created.kind === "changed") return;
+  if (created.kind === "unavailable") {
+    await updateSession(session.id, { step: created.hasCart ? "CARRITO" : "CATALOGO" });
+    await emit(sendWhatsAppButtons(
+      waConfig, session.phone, "Cambió la disponibilidad de un producto. Revisa las unidades antes de continuar.",
+      created.hasCart ? cartButtons : [{ id: "CAT_FISICO", title: "Ver catálogo" }]
+    ));
+    return;
+  }
+  const { order: { id: fullOrderId }, items, total } = created;
+  const productsLabel = orderProductNames(items, product.name);
+  const orderSummary = productsLabel.length > 260
+    ? `${items.reduce((count, item) => count + item.quantity, 0)} unidades (ver detalle del pedido)`
+    : productsLabel;
   const orderId = fullOrderId.slice(0, 8).toUpperCase();
   const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
 
@@ -2196,8 +2394,6 @@ async function createOrderAndSendPayment(
     lng: finalCaptured.customer_lng ? Number(finalCaptured.customer_lng) : null,
   });
 
-  await updateSession(session.id, { step: "ESPERANDO_PAGO", capturedData: finalCaptured });
-
   const distTag = finalCaptured.distance_km ? ` · 📏 ${finalCaptured.distance_km} km` : "";
   const shippingLine =
     mode === "on_delivery"
@@ -2213,7 +2409,7 @@ async function createOrderAndSendPayment(
   const summary =
     product.type === "digital"
       ? `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nTotal a pagar: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}${wompiLine}`
-      : `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\n${shippingLine}\nTotal productos${shipping > 0 ? " + domicilio" : ""}: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}${wompiLine}${trackingLine}`;
+      : `🧾 *Pedido #${orderId}*\nProductos: ${orderSummary}\n${shippingLine}\nTotal productos${shipping > 0 ? " + domicilio" : ""}: *${formatMoney(total, business.currency)}*\n\n${business.payment_instructions}${wompiLine}${trackingLine}`;
 
   await emit(
     sendWhatsAppButtons(waConfig, session.phone, summary, [
@@ -2228,7 +2424,7 @@ async function createOrderAndSendPayment(
     await sendWhatsAppText(
       waConfig,
       business.alert_phone,
-      `🔔 Nuevo pedido #${orderId} en *${business.name}*\nCliente: ${finalCaptured.nombre || session.phone}\nProducto: ${product.name}${distTag}\nTotal: ${formatMoney(total, business.currency)}`
+      `🔔 Nuevo pedido #${orderId} en *${business.name}*\nCliente: ${finalCaptured.nombre || session.phone}\nProductos: ${productsLabel}${distTag}\nTotal: ${formatMoney(total, business.currency)}`
     );
   }
 }
@@ -2244,6 +2440,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
     status: string;
     total: string;
     customer_data: Record<string, string>;
+    items: OrderItem[];
   }>("SELECT * FROM orders WHERE id = $1", [orderId]);
 
   if (orderRes.rowCount === 0) throw new Error("Pedido no encontrado");
@@ -2261,18 +2458,26 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
   const product = prodRes.rows[0];
   if (!business || !product) throw new Error("Negocio o producto no encontrado");
 
-  await query(
-    `UPDATE orders
-     SET status = 'paid',
-         status_updated_at = NOW(),
-         payment_ref = COALESCE($2, payment_ref)
-     WHERE id = $1`,
-    [order.id, paymentRef || null]
-  );
-
-  if (product.type === "fisico") {
-    await query("UPDATE products SET stock = GREATEST(stock - 1, 0) WHERE id = $1", [product.id]);
-  }
+  const approved = await withTransaction(async (client) => {
+    const result = await client.query(
+      `UPDATE orders SET status = 'paid', status_updated_at = NOW(), payment_ref = COALESCE($2, payment_ref)
+       WHERE id = $1 AND status = 'pending'`,
+      [order.id, paymentRef || null]
+    );
+    if (!result.rowCount) return false;
+    if (order.type === "fisico") {
+      const stockItems = order.items.length ? [...order.items] : [{ productId: product.id, quantity: 1 }];
+      stockItems.sort((a, b) => a.productId.localeCompare(b.productId));
+      for (const item of stockItems) {
+        await client.query(
+          "UPDATE products SET stock = GREATEST(stock - $2, 0) WHERE id = $1 AND business_id = $3",
+          [item.productId, item.quantity, order.business_id]
+        );
+      }
+    }
+    return true;
+  });
+  if (!approved) return { alreadyPaid: true };
 
   const waConfig = buildWhatsAppConfig(business, dryRun);
   const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
@@ -2301,7 +2506,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
       business.delivery_tracking_enabled !== false
         ? `\n\n📍 Sigue tu pedido en vivo:\n${appBase}/pedido/${order.id}`
         : "";
-    const msg = `✅ *¡Pago confirmado (#${shortId})!*\nTu pedido de *${product.name}* pasó a cocina/preparación para envío hacia *${order.customer_data?.direccion || ""}, ${order.customer_data?.ciudad || ""}*. Te avisaremos por aquí cada avance.${trackLine}`;
+    const msg = `✅ *¡Pago confirmado (#${shortId})!*\nTu pedido de *${orderProductNames(order.items, product.name)}* pasó a cocina/preparación para envío hacia *${order.customer_data?.direccion || ""}, ${order.customer_data?.ciudad || ""}*. Te avisaremos por aquí cada avance.${trackLine}`;
     const sent = await sendWhatsAppText(waConfig, order.customer_phone, msg);
     await saveMessage({
       businessId: business.id,
@@ -2323,6 +2528,11 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
     );
   }
 
-  await updateSession(order.session_id, { step: "ENTREGADO", botPaused: false });
+  await query(
+    `UPDATE sessions SET step = 'ENTREGADO', bot_paused = FALSE, last_interaction = NOW()
+     WHERE id = $1 AND step IN ('ESPERANDO_PAGO', 'ESPERANDO_COMPROBANTE', 'MODO_HUMANO')
+       AND $2 = (SELECT id FROM orders WHERE session_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1)`,
+    [order.session_id, order.id]
+  );
   return { ok: true, deliveredMessage };
 }

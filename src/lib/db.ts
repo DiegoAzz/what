@@ -155,10 +155,13 @@ CREATE TABLE IF NOT EXISTS sessions (
   step TEXT NOT NULL DEFAULT 'INICIO',
   selected_product_id UUID REFERENCES products(id) ON DELETE SET NULL,
   captured_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  cart_items JSONB NOT NULL DEFAULT '[]'::jsonb,
   bot_paused BOOLEAN NOT NULL DEFAULT FALSE,
   last_interaction TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (business_id, phone)
 );
+
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS cart_items JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS messages (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -184,6 +187,7 @@ CREATE TABLE IF NOT EXISTS orders (
   total NUMERIC(12,2) NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'preparing', 'on_the_way', 'shipped', 'delivered', 'cancelled')),
   customer_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  items JSONB NOT NULL DEFAULT '[]'::jsonb,
   payment_ref TEXT,
   driver_name TEXT,
   driver_phone TEXT,
@@ -192,6 +196,7 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_name TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS items JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_phone TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_status_check;

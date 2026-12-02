@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { formatMoney } from "@/lib/currency";
+import { itemSubtotal, type OrderItem } from "@/lib/order-items";
 import { CheckCircle2, Clock, CreditCard, MapPin, Package, Phone, Truck, UtensilsCrossed } from "lucide-react";
 
 const OsmDeliveryMap = dynamic(() => import("@/components/OsmDeliveryMap"), { ssr: false });
@@ -14,6 +15,7 @@ interface TrackOrder {
   businessName: string;
   currency: string;
   productName: string;
+  items?: OrderItem[];
   subtotal: number;
   shipping: number;
   total: number;
@@ -206,7 +208,16 @@ export default function PublicOrderTrackerPage() {
         <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 grid sm:grid-cols-2 gap-4 text-xs">
           <div className="space-y-1">
             <div className="text-slate-400">Resumen</div>
-            <div className="text-sm font-semibold text-white">{order.productName}</div>
+            {order.items?.length ? (
+              <ul className="space-y-1 text-sm text-white">
+                {order.items.map((item) => (
+                  <li key={item.productId} className="flex justify-between gap-2">
+                    <span>{item.quantity} × {item.name}</span>
+                    <span className="shrink-0">{formatMoney(itemSubtotal([item]), order.currency)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : <div className="text-sm font-semibold text-white">{order.productName}</div>}
             <div className="text-slate-300">
               Subtotal: {formatMoney(order.subtotal, order.currency)}
               {order.shipping > 0 ? ` · Envío: ${formatMoney(order.shipping, order.currency)}` : ""}
