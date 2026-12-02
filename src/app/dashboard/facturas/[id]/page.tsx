@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Image from "next/image";
 import { notFound } from "next/navigation";
 import PrintOrderReceipt from "@/components/PrintOrderReceipt";
 import { formatMoney } from "@/lib/currency";
@@ -10,7 +10,7 @@ import { requireClientBusiness } from "@/lib/tenant";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const dateFormat = new Intl.DateTimeFormat("es-CO", {
-  dateStyle: "medium",
+  dateStyle: "short",
   timeStyle: "short",
   timeZone: "America/Bogota",
 });
@@ -31,10 +31,12 @@ export default async function OrderReceipt({ params, searchParams }: {
     subtotal: string; shipping: string; total: string; fulfillment_mode: OrderFulfillment | null;
     payment_method: PaymentMethod | null; transfer_provider: TransferProvider | null;
     customer_data: { nombre?: string; direccion?: string; ciudad?: string }; table_name: string | null;
+    invoice_logo: Buffer | null;
   }>(
-    `SELECT o.*, p.name AS product_name, t.name AS table_name
+    `SELECT o.*, p.name AS product_name, t.name AS table_name, logo.png AS invoice_logo
      FROM orders o JOIN products p ON p.id = o.product_id
      LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
+     LEFT JOIN business_invoice_logos logo ON logo.business_id = o.business_id
      WHERE o.id = $1 AND o.business_id = $2`,
     [id, businessId]
   );
@@ -54,54 +56,53 @@ export default async function OrderReceipt({ params, searchParams }: {
     on_the_way: "En camino", shipped: "Enviado", delivered: orderCompletedLabel(mode), cancelled: "Cancelado",
   };
   const payment = order.payment_method ? paymentMethodLabel(order.payment_method, order.transfer_provider, order.fulfillment_mode) : "";
+  const logo = order.invoice_logo ? `data:image/png;base64,${order.invoice_logo.toString("base64")}` : null;
 
   return (
-    <main className="min-h-dvh bg-stone-100 px-3 py-4 text-slate-900 sm:px-6 sm:py-8 print:min-h-0 print:bg-white print:p-0">
-      <div className="mx-auto w-full max-w-xl">
-        <nav aria-label="Acciones del comprobante" className="mb-3 flex flex-wrap items-center justify-between gap-2 print:hidden">
-          <Link href={`/dashboard?businessId=${businessId}&tab=orders`} className="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-sky-900 underline">Volver a Pedidos</Link>
-          <PrintOrderReceipt />
-        </nav>
-        <article className="space-y-4 rounded-2xl border border-stone-300 bg-white p-4 sm:p-6 print:space-y-2 print:rounded-none print:border-0 print:p-0 print:text-xs print:leading-tight">
-          <header className="space-y-1 print:break-inside-avoid">
-            <p className="text-xs font-semibold tracking-wide text-slate-600">Comprobante interno de pedido</p>
-            <h1 className="text-xl font-bold [overflow-wrap:anywhere] print:text-base">{business.name}</h1>
-            {business.store_address && <p className="text-sm [overflow-wrap:anywhere] print:text-xs">{business.store_address}</p>}
-            <p className="pt-1 text-sm font-semibold print:text-xs">Pedido #{order.id.slice(0, 8).toUpperCase()}</p>
-            <time className="block text-xs text-slate-700" dateTime={order.created_at.toISOString()}>{dateFormat.format(order.created_at)}</time>
+    <main className="min-h-dvh bg-stone-100 px-3 py-4 text-slate-900 sm:px-6 print:min-h-0 print:bg-white print:p-0">
+      <PrintOrderReceipt backHref={`/dashboard?businessId=${businessId}&tab=orders`}>
+        <article className="space-y-1.5 px-1.5 py-2 text-[11px] leading-tight text-black [overflow-wrap:anywhere]">
+          <header className="text-center print:break-inside-avoid">
+            {logo && <Image src={logo} width={128} height={45} alt={`Logo de ${business.name}`} unoptimized loading="eager" className="mx-auto mb-1 h-[12mm] w-[34mm] max-w-full object-contain" />}
+            <h1 className="text-sm leading-tight font-bold">{business.name}</h1>
+            {business.store_address && <p>{business.store_address}</p>}
+            <p className="mt-0.5 font-semibold">Pedido #{order.id.slice(0, 8).toUpperCase()}</p>
+            <time className="block" dateTime={order.created_at.toISOString()}>{dateFormat.format(order.created_at)}</time>
           </header>
-          <dl className="space-y-1 border-y border-stone-300 py-3 text-sm [overflow-wrap:anywhere] print:py-1 print:text-xs">
-            <div><dt className="inline font-semibold">Modalidad</dt> <dd className="inline">{fulfillment}{order.table_name ? ` · ${order.table_name}` : ""}</dd></div>
-            {order.customer_data?.nombre && <div><dt className="inline font-semibold">Cliente</dt> <dd className="inline">{order.customer_data.nombre}</dd></div>}
-            {address && <div><dt className="inline font-semibold">Entrega</dt> <dd className="inline">{address}</dd></div>}
-            <div><dt className="inline font-semibold">Estado</dt> <dd className="inline">{status[order.status] ?? order.status}</dd></div>
-            {payment && <div><dt className="inline font-semibold">Método de pago</dt> <dd className="inline">{payment}</dd></div>}
-            {order.paid_at && <div><dt className="inline font-semibold">Pago registrado</dt> <dd className="inline">{dateFormat.format(order.paid_at)}</dd></div>}
-          </dl>
+          <div className="border-t border-dashed border-black pt-1 print:break-inside-avoid">
+            <p className="font-semibold">{fulfillment}{order.table_name ? ` · ${order.table_name}` : ""}</p>
+            {order.customer_data?.nombre && <p>{order.customer_data.nombre}</p>}
+            {address && <p>{address}</p>}
+          </div>
           <section aria-labelledby="receipt-products">
-            <h2 id="receipt-products" className="mb-1 text-sm font-bold">Productos</h2>
-            <ul className="divide-y divide-stone-200">
+            <h2 id="receipt-products" className="sr-only">Productos</h2>
+            <ul className="space-y-1 border-t border-dashed border-black pt-1">
               {items.map((item) => (
-                <li key={item.productId} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 py-2 text-sm print:break-inside-avoid print:py-1 print:text-xs">
-                  <div className="[overflow-wrap:anywhere]">
+                <li key={item.productId} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 print:break-inside-avoid">
+                  <div>
                     <p>{item.quantity} × {item.name}</p>
-                    <p className="text-xs text-slate-600">{formatMoney(item.unitPrice, currency)} por unidad</p>
+                    {item.quantity > 1 && <p className="text-[10px]">{formatMoney(item.unitPrice, currency)} c/u</p>}
                   </div>
                   <p className="text-right font-medium tabular-nums">{formatMoney(itemSubtotal([item]), currency)}</p>
                 </li>
               ))}
             </ul>
           </section>
-          <dl className="space-y-1 border-t border-stone-300 pt-3 text-sm print:break-inside-avoid print:pt-1 print:text-xs">
-            <div className="flex justify-between gap-2"><dt>Subtotal</dt><dd>{formatMoney(order.subtotal, currency)}</dd></div>
-            {Number(order.shipping) > 0 && <div className="flex justify-between gap-2"><dt>Domicilio</dt><dd>{formatMoney(order.shipping, currency)}</dd></div>}
-            <div className="flex justify-between gap-2 pt-1 font-bold"><dt>Total registrado</dt><dd>{formatMoney(order.total, currency)}</dd></div>
-          </dl>
-          <footer className="border-t border-stone-300 pt-2 text-xs text-slate-600 [overflow-wrap:anywhere]">
-            Referencia {order.id}
+          <footer className="border-t border-dashed border-black pt-1 print:break-inside-avoid">
+            <dl>
+              {Number(order.shipping) > 0 && (
+                <>
+                  <div className="flex justify-between gap-2"><dt>Subtotal</dt><dd>{formatMoney(order.subtotal, currency)}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>Domicilio</dt><dd>{formatMoney(order.shipping, currency)}</dd></div>
+                </>
+              )}
+              <div className="flex justify-between gap-2 text-xs font-bold"><dt>Total</dt><dd>{formatMoney(order.total, currency)}</dd></div>
+            </dl>
+            <p className="mt-0.5">{status[order.status] ?? order.status}{payment ? ` · ${payment}` : ""}</p>
+            {order.paid_at && <p>Pago registrado {dateFormat.format(order.paid_at)}</p>}
           </footer>
         </article>
-      </div>
+      </PrintOrderReceipt>
     </main>
   );
 }

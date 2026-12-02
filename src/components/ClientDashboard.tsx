@@ -23,6 +23,7 @@ import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
 import PanelPushControl from "@/components/PanelPushControl";
 import RestaurantTables from "@/components/RestaurantTables";
+import InvoiceLogoSettings from "@/components/InvoiceLogoSettings";
 import {
   Package,
   MessageSquare,
@@ -2778,6 +2779,7 @@ export default function ClientDashboard({
             onSubmit={saveFunnel}
             className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 text-xs"
           >
+            <InvoiceLogoSettings key={biz.id} businessId={biz.id} />
             <div className="grid md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-slate-400 mb-1">Nombre comercial</label>

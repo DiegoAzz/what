@@ -113,6 +113,11 @@ ALTER TABLE businesses ADD COLUMN IF NOT EXISTS demo_food_extras_added BOOLEAN N
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS enable_appointments BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS table_faq_text TEXT NOT NULL DEFAULT '';
 
+CREATE TABLE IF NOT EXISTS business_invoice_logos (
+  business_id UUID PRIMARY KEY REFERENCES businesses(id) ON DELETE CASCADE,
+  png BYTEA NOT NULL
+);
+
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'COP';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS shipping_mode TEXT NOT NULL DEFAULT 'on_delivery';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS shipping_zones TEXT NOT NULL DEFAULT 'Recoger en local=0\nZona cercana=4000\nZona lejana=7000';
