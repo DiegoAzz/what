@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Bot, Lock, Mail, ArrowRight } from "lucide-react";
 
-export default function LoginForm() {
+export default function LoginForm({ destination }: { destination?: string }) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -26,11 +26,7 @@ export default function LoginForm() {
         setError(data.error || "Error al iniciar sesión");
         return;
       }
-      if (data.user?.role === "superadmin") {
-        router.push("/admin");
-      } else {
-        router.push("/dashboard");
-      }
+      router.push(destination || (data.user?.role === "superadmin" ? "/admin" : "/dashboard"));
       router.refresh();
     } catch {
       setError("Error de conexión con el servidor");

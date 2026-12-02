@@ -10,6 +10,8 @@ import type { OrderItem } from "@/lib/order-items";
 import { isStorefrontPhone, type StorefrontMessageUi } from "@/lib/storefront-channel";
 import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
+import PanelPushControl from "@/components/PanelPushControl";
+import { receiptReviewUrl } from "@/lib/payment-review-link";
 import {
   Package,
   MessageSquare,
@@ -143,6 +145,7 @@ interface Order {
   id: string;
   product_name: string;
   items?: OrderItem[];
+  has_receipt?: boolean;
   customer_phone: string;
   type: "digital" | "fisico";
   total: string;
@@ -1323,6 +1326,7 @@ export default function ClientDashboard({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <PanelPushControl key={biz.id} businessId={biz.id} />
             <a href={`/tienda/${encodeURIComponent(biz.slug)}`} target="_blank" rel="noreferrer" className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1.5">
               <ExternalLink className="w-4 h-4" /> Abrir tienda
             </a>
@@ -2942,6 +2946,7 @@ export default function ClientDashboard({
                         label: o.status,
                         cls: "bg-slate-800 text-slate-200",
                       };
+                      const reviewUrl = o.has_receipt ? receiptReviewUrl(o.id, biz.id) : undefined;
                       return (
                         <tr key={o.id}>
                           <td className="p-3">
@@ -2953,6 +2958,7 @@ export default function ClientDashboard({
                             <div className="text-slate-400 font-mono">
                               #{o.id.slice(0, 8).toUpperCase()} · {o.type}{isStorefrontPhone(o.customer_phone) ? " · Tienda web" : ""}
                             </div>
+                            {reviewUrl && <Link className="mt-1 inline-block text-sky-300 underline" href={reviewUrl}>Revisar comprobante</Link>}
                           </td>
                           <td className="p-3">
                             <div>{o.customer_data?.nombre || o.customer_phone}</div>

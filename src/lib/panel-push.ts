@@ -1,0 +1,97 @@
+import webPush from "web-push";
+import { query } from "./db";
+import { receiptReviewUrl } from "./payment-review-link";
+
+export function validPushEndpoint(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 2048) return false;
+  try {
+    const url = new URL(value);
+    const host = url.hostname;
+    return url.protocol === "https:" && !url.port && !url.username && !url.password && !url.hash && (
+      host === "fcm.googleapis.com" || host === "android.googleapis.com" ||
+      host === "push.services.mozilla.com" || host.endsWith(".push.services.mozilla.com") ||
+      host.endsWith(".push.apple.com") || host.endsWith(".notify.windows.com")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function panelPushKeys() {
+  const read = () => query<{ public_key: string; private_key: string }>(
+    "SELECT public_key, private_key FROM panel_push_keys WHERE id = 1"
+  );
+  const existing = (await read()).rows[0];
+  if (existing) return existing;
+  const { publicKey, privateKey } = webPush.generateVAPIDKeys();
+  await query(
+    "INSERT INTO panel_push_keys (id, public_key, private_key) VALUES (1, $1, $2) ON CONFLICT (id) DO NOTHING",
+    [publicKey, privateKey]
+  );
+  return (await read()).rows[0];
+}
+
+export async function linkOrderReceipt(businessId: string, orderId: string, receiptId: string) {
+  const params = [businessId, orderId, receiptId];
+  const inserted = await query(
+    `INSERT INTO order_receipt_alerts (order_id, receipt_id)
+       SELECT o.id, r.id FROM orders o JOIN storefront_receipts r ON r.session_id = o.session_id
+       WHERE o.business_id = $1 AND o.id = $2 AND r.id = $3
+       ON CONFLICT (order_id) DO NOTHING`,
+    params
+  );
+  if (inserted.rowCount) return true;
+  await query(
+    `UPDATE order_receipt_alerts a SET receipt_id = r.id
+     FROM orders o JOIN storefront_receipts r ON r.session_id = o.session_id
+     WHERE a.order_id = o.id AND o.business_id = $1 AND o.id = $2 AND r.id = $3`,
+    params
+  );
+  return false;
+}
+
+export async function notifyOrderReceipt(businessId: string, orderId: string) {
+  const url = receiptReviewUrl(orderId, businessId);
+  if (!url) return;
+  const { rows } = await query<{ endpoint: string; encryption_key: string; auth_key: string }>(
+    `SELECT p.endpoint, p.encryption_key, p.auth_key
+     FROM panel_push_subscriptions p JOIN businesses b ON b.id = p.business_id
+     JOIN users u ON u.id = p.user_id
+     WHERE b.id = $1 AND (b.owner_id = u.id OR u.role = 'superadmin')`,
+    [businessId]
+  );
+  if (!rows.length) return;
+  const keys = await panelPushKeys();
+  const payload = JSON.stringify({
+    title: "Nuevo pedido con comprobante",
+    body: `Pedido #${orderId.slice(0, 8).toUpperCase()} · Toca para revisar.`,
+    url,
+    tag: `receipt-${orderId}`,
+  });
+  await Promise.all(rows.map(async (device) => {
+    if (!validPushEndpoint(device.endpoint)) return;
+    try {
+      await webPush.sendNotification(
+        { endpoint: device.endpoint, keys: { p256dh: device.encryption_key, auth: device.auth_key } },
+        payload,
+        {
+          TTL: 86400,
+          urgency: "high",
+          timeout: 5000,
+          vapidDetails: {
+            subject: "https://what.appzplay.online",
+            publicKey: keys.public_key,
+            privateKey: keys.private_key,
+          },
+        }
+      );
+    } catch (error) {
+      const statusCode = (error as { statusCode?: number })?.statusCode;
+      if (statusCode === 404 || statusCode === 410) {
+        await query("DELETE FROM panel_push_subscriptions WHERE business_id = $1 AND endpoint = $2", [businessId, device.endpoint]);
+      } else {
+        console.error("[Aviso de comprobante] Error de Web Push", statusCode ?? "conexión");
+      }
+    }
+  }));
+}

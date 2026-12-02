@@ -1,6 +1,7 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { processInboundMessage } from "@/lib/funnel";
+import { linkOrderReceipt, notifyOrderReceipt } from "@/lib/panel-push";
 import { storefrontBusiness, storefrontIdentity, type StorefrontIdentity } from "@/lib/storefront-server";
 
 type Context = { params: Promise<{ slug: string }> };
@@ -73,6 +74,7 @@ export async function POST(request: Request, { params }: Context) {
   let interactiveId: string | undefined;
   let cartQuantity: number | undefined;
   let receiptId: string | undefined;
+  let receiptOrderId: string | null = null;
 
   if (request.headers.get("content-type")?.startsWith("multipart/form-data")) {
     if (session?.step !== "ESPERANDO_COMPROBANTE") {
@@ -86,11 +88,17 @@ export async function POST(request: Request, { params }: Context) {
     const bytes = Buffer.from(await image.arrayBuffer());
     const mediaType = receiptMediaType(bytes);
     if (!mediaType) return NextResponse.json({ error: "El archivo no es una imagen JPG, PNG o WEBP." }, { status: 400 });
-    const { rows: [receipt] } = await query<{ id: string }>(
-      "INSERT INTO storefront_receipts (session_id, media_type, bytes) VALUES ($1, $2, $3) RETURNING id",
-      [session.id, mediaType, bytes]
+    const { rows: [receipt] } = await query<{ id: string; order_id: string | null }>(
+      `WITH latest_order AS (
+         SELECT id FROM orders WHERE session_id = $1 AND business_id = $4 AND status = 'pending'
+         ORDER BY created_at DESC, id DESC LIMIT 1
+       )
+       INSERT INTO storefront_receipts (session_id, media_type, bytes) VALUES ($1, $2, $3)
+       RETURNING id, (SELECT id FROM latest_order) AS order_id`,
+      [session.id, mediaType, bytes, business.id]
     );
     receiptId = receipt.id;
+    receiptOrderId = receipt.order_id;
     text = "📎 Comprobante de pago adjunto";
   } else {
     const body = await request.json().catch(() => null);
@@ -125,6 +133,16 @@ export async function POST(request: Request, { params }: Context) {
       ).catch(() => undefined);
     }
     throw error;
+  }
+  if (receiptId && receiptOrderId) {
+    const orderId = receiptOrderId;
+    const firstReceipt = await linkOrderReceipt(business.id, orderId, receiptId).catch(() => {
+      console.error("[Aviso de comprobante] No se pudo vincular el comprobante al pedido");
+      return false;
+    });
+    if (firstReceipt) after(async () => {
+      await notifyOrderReceipt(business.id, orderId).catch(() => console.error("[Aviso de comprobante] No se pudo enviar el aviso"));
+    });
   }
   return conversation(business.id, identity);
 }

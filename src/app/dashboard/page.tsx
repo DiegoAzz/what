@@ -1,8 +1,14 @@
 import { redirect } from "next/navigation";
+import type { Metadata } from "next";
 import { getSessionUser } from "@/lib/auth";
 import ClientDashboard from "@/components/ClientDashboard";
 
 export const dynamic = "force-dynamic";
+export const metadata: Metadata = {
+  manifest: "/panel.webmanifest",
+  appleWebApp: { capable: true, title: "Panel WhatSaaS" },
+  icons: { apple: "/tienda-icon-192.png" },
+};
 
 export default async function DashboardPage({
   searchParams,

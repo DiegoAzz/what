@@ -1,14 +1,19 @@
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth";
 import LoginForm from "@/components/LoginForm";
+import { receiptReviewUrl } from "@/lib/payment-review-link";
 import { Bot, CheckCircle2, Layers, MessageSquare, ShoppingBag } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage() {
+export default async function HomePage({ searchParams }: {
+  searchParams: Promise<{ pedido?: string; businessId?: string }>;
+}) {
+  const { pedido, businessId } = await searchParams;
+  const destination = receiptReviewUrl(pedido, businessId);
   const user = await getSessionUser();
   if (user) {
-    redirect(user.role === "superadmin" ? "/admin" : "/dashboard");
+    redirect(destination || (user.role === "superadmin" ? "/admin" : "/dashboard"));
   }
 
   return (
@@ -57,7 +62,7 @@ export default async function HomePage() {
               Accede como Administrador de plataforma o como Negocio cliente.
             </p>
           </div>
-          <LoginForm />
+          <LoginForm destination={destination} />
         </div>
       </div>
     </main>

@@ -252,6 +252,26 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ NOT NU
 ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_status_check;
 ALTER TABLE orders ADD CONSTRAINT orders_status_check CHECK (status IN ('pending', 'paid', 'preparing', 'on_the_way', 'shipped', 'delivered', 'cancelled'));
 
+CREATE TABLE IF NOT EXISTS order_receipt_alerts (
+  order_id UUID PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  receipt_id UUID NOT NULL REFERENCES storefront_receipts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS panel_push_keys (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  public_key TEXT NOT NULL,
+  private_key TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS panel_push_subscriptions (
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL,
+  encryption_key TEXT NOT NULL,
+  auth_key TEXT NOT NULL,
+  PRIMARY KEY (business_id, endpoint)
+);
+
 CREATE TABLE IF NOT EXISTS services (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
