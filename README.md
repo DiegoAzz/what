@@ -43,3 +43,5 @@ Sistema SaaS listo para desplegar en **Coolify** (`what.appzplay.online`) que pe
    - Callback URL del Webhook: `https://what.appzplay.online/api/webhook/whatsapp`
    - Verify Token: el mismo valor de `META_VERIFY_TOKEN`
    - Suscribir el campo `messages`.
+
+<!-- Prueba de despliegue automático de Coolify. -->
