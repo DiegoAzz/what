@@ -3402,19 +3402,33 @@ export default function ClientDashboard({
                         Cerrar
                       </button>
                     </div>
-                    {simDrawer.rows.map((r) => (
-                      <button
-                        key={r.id}
-                        onClick={() => {
-                          setSimDrawer(null);
-                          sendSim({ interactiveId: r.id, label: r.title });
-                        }}
-                        className="w-full text-left p-2.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-emerald-500 text-xs cursor-pointer"
-                      >
-                        <div className="font-semibold text-white">{r.title}</div>
-                        <div className="text-slate-400">{r.description}</div>
-                      </button>
-                    ))}
+                    {simDrawer.rows.map(({ id, title, description }) => {
+                      const imageUrl = products.find((product) => id === `PROD_${product.id}`)?.image_url;
+                      return (
+                        <button
+                          key={id}
+                          onClick={() => {
+                            setSimDrawer(null);
+                            sendSim({ interactiveId: id, label: title });
+                          }}
+                          className="flex w-full items-center justify-between gap-3 text-left p-2.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-emerald-500 text-xs cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-white">{title}</div>
+                            <div className="text-slate-400">{description}</div>
+                          </div>
+                          {imageUrl && (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img
+                              src={imageUrl}
+                              alt=""
+                              loading="lazy"
+                              className="w-20 h-12 shrink-0 rounded-md border border-slate-700 object-cover"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
