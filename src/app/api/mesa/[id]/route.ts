@@ -2,18 +2,12 @@ import { after, NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
 import { itemSubtotal, type OrderItem } from "@/lib/order-items";
 import { notifyTableOrder } from "@/lib/panel-push";
+import { activeTableQuery, tableIdPattern as uuid, type ActiveTable } from "@/lib/restaurant-table";
 
 type Context = { params: Promise<{ id: string }> };
-type Table = { id: string; name: string; business_id: string; business_name: string; currency: string };
 type Product = { id: string; name: string; price: string; stock: number };
 type Selection = { productId: string; quantity: number; price: number };
 
-const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const tableQuery = `
-  SELECT t.id, t.name, b.id AS business_id, b.name AS business_name, b.currency
-  FROM restaurant_tables t JOIN businesses b ON b.id = t.business_id
-  WHERE t.id = $1 AND t.active AND b.enable_physical
-    AND b.subscription_status IN ('active', 'trial') AND (b.expires_at IS NULL OR b.expires_at > NOW())`;
 const menuProducts = `
   FROM products WHERE business_id = $1 AND type = 'fisico' AND active AND stock > 0`;
 const privateResponse = { headers: { "Cache-Control": "no-store" } };
@@ -33,7 +27,7 @@ function isSelection(input: unknown): input is Selection {
 export async function GET(_request: Request, { params }: Context) {
   const { id } = await params;
   if (!uuid.test(id)) return unavailable();
-  const { rows: [table] } = await query<Table>(tableQuery, [id]);
+  const { rows: [table] } = await query<ActiveTable>(activeTableQuery, [id]);
   if (!table) return unavailable();
   const products = await query(
     `SELECT id, name, price, stock, short_desc, image_url, menu_category ${menuProducts} ORDER BY created_at, id`,
@@ -60,7 +54,7 @@ export async function POST(request: Request, { params }: Context) {
   }
   const selections = new Map(requested.map((item) => [item.productId.toLowerCase(), item]));
   const result = await withTransaction(async (client) => {
-    const { rows: [table] } = await client.query<Table>(`${tableQuery} FOR UPDATE OF t`, [id]);
+    const { rows: [table] } = await client.query<ActiveTable>(`${activeTableQuery} FOR UPDATE OF t`, [id]);
     if (!table) return { kind: "unavailable" as const };
     const { rows: [existing] } = await client.query<{ id: string }>(
       "SELECT id FROM orders WHERE restaurant_table_id = $1 AND table_request_id = $2",

@@ -11,7 +11,25 @@ export async function GET(request: Request) {
     "SELECT id, name, active FROM restaurant_tables WHERE business_id = $1 ORDER BY lower(name), id",
     [ctx.business.id]
   );
-  return NextResponse.json({ tables: tables.rows });
+  const { rows: [settings] } = await query<{ table_faq_text: string }>(
+    "SELECT table_faq_text FROM businesses WHERE id = $1",
+    [ctx.business.id]
+  );
+  return NextResponse.json({ tables: tables.rows, faq: settings?.table_faq_text ?? "" });
+}
+
+export async function PUT(request: Request) {
+  const body = await request.json().catch(() => null);
+  const ctx = await requireClientBusiness(body?.businessId);
+  if (!ctx || ctx.business.enable_physical === false) {
+    return NextResponse.json({ error: "No autorizado" }, { status: 403 });
+  }
+  if (typeof body?.faq !== "string" || body.faq.includes("\0") || body.faq.length > 3000) {
+    return NextResponse.json({ error: "Escribe hasta 3.000 caracteres." }, { status: 400 });
+  }
+  const faq = body.faq.trim();
+  await query("UPDATE businesses SET table_faq_text = $2 WHERE id = $1", [ctx.business.id, faq]);
+  return NextResponse.json({ faq });
 }
 
 export async function POST(request: Request) {

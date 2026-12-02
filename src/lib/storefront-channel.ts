@@ -1,5 +1,18 @@
 import type { OutboundUiMessage } from "./whatsapp";
 
+export const tableChatPrefix = "web:mesa-chat:";
+
+export function isTableChatPhone(phone: string): boolean {
+  return phone.startsWith(tableChatPrefix);
+}
+
+export type TableChatMessage = {
+  id: string;
+  sender: "customer" | "human";
+  content: string;
+  created_at: string;
+};
+
 export function isStorefrontPhone(phone: string): boolean {
   return phone.startsWith("web:");
 }

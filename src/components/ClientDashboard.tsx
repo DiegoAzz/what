@@ -18,7 +18,7 @@ import {
   type TransferAccounts,
   type TransferProvider,
 } from "@/lib/payment-methods";
-import { isStorefrontPhone, type StorefrontMessageUi } from "@/lib/storefront-channel";
+import { isStorefrontPhone, isTableChatPhone, type StorefrontMessageUi } from "@/lib/storefront-channel";
 import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
 import PanelPushControl from "@/components/PanelPushControl";
@@ -419,10 +419,12 @@ export default function ClientDashboard({
   businessId,
   isSuperAdmin,
   initialTab,
+  initialInboxSession,
 }: {
   businessId?: string;
   isSuperAdmin: boolean;
-  initialTab: "products" | "orders";
+  initialTab: "products" | "orders" | "inbox";
+  initialInboxSession: string;
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<
@@ -452,10 +454,10 @@ export default function ClientDashboard({
   const [walkInName, setWalkInName] = useState("");
   const [walkInPhone, setWalkInPhone] = useState("");
   const [walkInServiceId, setWalkInServiceId] = useState("");
-  const [selectedSessionId, setSelectedSessionId] = useState<string>("");
-  const currentInboxSession = useRef("");
+  const [selectedSessionId, setSelectedSessionId] = useState(initialInboxSession);
+  const currentInboxSession = useRef(initialInboxSession);
   const [inboxSearch, setInboxSearch] = useState("");
-  const [inboxFilter, setInboxFilter] = useState<"all" | "human" | "web">("all");
+  const [inboxFilter, setInboxFilter] = useState<"all" | "human" | "web" | "table">("all");
   const [inboxExpanded, setInboxExpanded] = useState(false);
   const inboxWorkspace = useRef<HTMLElement>(null);
   const nativeInboxFullscreen = useRef(false);
@@ -1593,13 +1595,16 @@ export default function ClientDashboard({
   }
 
   const activeSession = sessions.find((s) => s.id === selectedSessionId);
+  const activeTableChat = activeSession && isTableChatPhone(activeSession.phone);
   const dialNumber = activeSession?.phone.replace(/^\+/, "");
   const callHref = dialNumber && /^\d{7,15}$/.test(dialNumber) ? `tel:+${dialNumber}` : null;
   const search = inboxSearch.trim().toLocaleLowerCase("es");
   const visibleSessions = sessions.filter((session) => {
+    const tableChat = isTableChatPhone(session.phone);
     if (inboxFilter === "human" && !session.bot_paused) return false;
-    if (inboxFilter === "web" && !isStorefrontPhone(session.phone)) return false;
-    return !search || [inboxContactName(session), session.phone, session.last_message].some((value) => value?.toLocaleLowerCase("es").includes(search));
+    if (inboxFilter === "web" && (tableChat || !isStorefrontPhone(session.phone))) return false;
+    if (inboxFilter === "table" && !tableChat) return false;
+    return !search || [inboxContactName(session), tableChat ? "Mesa · QR" : session.phone, session.last_message].some((value) => value?.toLocaleLowerCase("es").includes(search));
   });
 
   return (
@@ -3167,7 +3172,7 @@ export default function ClientDashboard({
                     />
                   </label>
                   <div className="flex flex-wrap gap-1.5" aria-label="Filtrar conversaciones">
-                    {([["all", "Todos"], ["human", "Con asesor"], ["web", "Tienda web"]] as const).map(([value, label]) => (
+                    {([["all", "Todos"], ["human", "Con asesor"], ["web", "Tienda web"], ["table", "Mesas QR"]] as const).map(([value, label]) => (
                       <button
                         key={value}
                         type="button"
@@ -3201,7 +3206,10 @@ export default function ClientDashboard({
                             <span className="truncate text-sm font-semibold text-white">{inboxContactName(session)}</span>
                             <span className="shrink-0 text-[10px] tabular-nums text-slate-400">{formatBogotaTime(session.last_interaction)}</span>
                           </div>
-                          <p className="mt-0.5 truncate text-xs text-slate-400">{session.last_message || "Sin mensajes"}</p>
+                          <p className="mt-0.5 truncate text-xs text-slate-400">
+                            {isTableChatPhone(session.phone) && <span className="mr-1.5 font-semibold text-sky-300">QR</span>}
+                            {session.last_message || "Sin mensajes"}
+                          </p>
                         </div>
                       </button>
                       <button
@@ -3240,8 +3248,12 @@ export default function ClientDashboard({
                       <div className="min-w-0 flex-1">
                         <h2 className="truncate text-sm font-semibold text-white">{inboxContactName(activeSession)}</h2>
                         <p className="truncate text-xs text-slate-400">
-                          {isStorefrontPhone(activeSession.phone) ? "Tienda web" : callHref ? `+${dialNumber}` : "WhatsApp"}
-                          {activeSession.bot_paused ? " · Con asesor" : " · Bot activo"}
+                          {activeTableChat ? "Chat de mesa · QR" : (
+                            <>
+                              {isStorefrontPhone(activeSession.phone) ? "Tienda web" : callHref ? `+${dialNumber}` : "WhatsApp"}
+                              {activeSession.bot_paused ? " · Con asesor" : " · Bot activo"}
+                            </>
+                          )}
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
@@ -3351,12 +3363,14 @@ export default function ClientDashboard({
                   items[next]?.focus();
                 }}
               >
-                <button type="button" role="menuitem" onClick={() => {
-                  closeChatMenu();
-                  void toggleBotPause(menuSession);
-                }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-800 focus:bg-slate-800">
-                  <Pause className="size-4" /> {menuSession.bot_paused ? "Reactivar bot" : "Pausar bot"}
-                </button>
+                {!isTableChatPhone(menuSession.phone) && (
+                  <button type="button" role="menuitem" onClick={() => {
+                    closeChatMenu();
+                    void toggleBotPause(menuSession);
+                  }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-800 focus:bg-slate-800">
+                    <Pause className="size-4" /> {menuSession.bot_paused ? "Reactivar bot" : "Pausar bot"}
+                  </button>
+                )}
                 {!isStorefrontPhone(menuSession.phone) && (
                   <button type="button" role="menuitem" onClick={async () => {
                     closeChatMenu();

@@ -1,11 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, Minus, Plus, ShoppingBag } from "lucide-react";
+import { CheckCircle2, MessageSquare, Minus, Plus, ShoppingBag } from "lucide-react";
 import { formatMoney } from "@/lib/currency";
 import { getMenuCategory, menuCategories, menuCategoryKey } from "@/lib/menu-categories";
 import type { OrderReviewSummary } from "@/lib/order-review";
 import OrderReviewDialog from "@/components/OrderReviewDialog";
+import TableChat from "@/components/TableChat";
 
 type Menu = {
   tableName: string;
@@ -27,10 +28,14 @@ export default function TableMenu({ tableId }: { tableId: string }) {
   const [retry, setRetry] = useState(false);
   const [error, setError] = useState("");
   const [menuError, setMenuError] = useState("");
+  const [showChat, setShowChat] = useState(false);
+  const [chatOpened, setChatOpened] = useState(false);
+  const [unreadReply, setUnreadReply] = useState(false);
   const pending = useRef<Submission | null>(null);
   const submitting = useRef(false);
   const revision = useRef(0);
   const menuSection = useRef<HTMLElement>(null);
+  const markUnread = useCallback(() => setUnreadReply(true), []);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const reading = ++revision.current;
@@ -156,7 +161,24 @@ export default function TableMenu({ tableId }: { tableId: string }) {
           <h1 className="font-serif text-2xl font-semibold [overflow-wrap:anywhere] sm:text-4xl">{menu?.businessName ?? "Menú de mesa"}</h1>
         </div>
       </header>
-      <section ref={menuSection} className="mx-auto max-w-4xl px-3 py-4 sm:px-5 sm:py-5">
+      {menu && (
+        <nav aria-label="Opciones de la mesa" className="mx-auto flex max-w-4xl flex-wrap gap-2 px-3 pt-3 sm:px-5">
+          <button type="button" aria-pressed={!showChat} onClick={() => setShowChat(false)} className="flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-3 text-sm font-semibold aria-pressed:border-emerald-900 aria-pressed:bg-emerald-100">
+            <ShoppingBag className="size-4" aria-hidden="true" /> Menú y pedido
+          </button>
+          <button type="button" aria-pressed={showChat} onClick={() => {
+            setChatOpened(true);
+            setUnreadReply(false);
+            setShowChat(true);
+          }} className="flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-3 text-sm font-semibold aria-pressed:border-emerald-900 aria-pressed:bg-emerald-100">
+            <MessageSquare className="size-4" aria-hidden="true" /> Preguntar
+            {unreadReply && <span className="rounded-full bg-emerald-900 px-2 py-0.5 text-xs text-white">Respuesta nueva</span>}
+          </button>
+          {unreadReply && <span className="sr-only" role="status">Tienes una respuesta nueva del personal.</span>}
+        </nav>
+      )}
+      {chatOpened && <TableChat api={`${api}/chat`} open={showChat && Boolean(menu)} onUnread={markUnread} />}
+      <section hidden={showChat && Boolean(menu)} ref={menuSection} className="mx-auto max-w-4xl px-3 py-4 sm:px-5 sm:py-5">
         {orderId ? (
           <div className="mx-auto my-8 max-w-md space-y-4 rounded-2xl border border-emerald-200 bg-white p-6">
             <CheckCircle2 className="size-7 text-emerald-700" />
@@ -220,7 +242,7 @@ export default function TableMenu({ tableId }: { tableId: string }) {
           </>
         )}
       </section>
-      {!orderId && (menu || retry) && (
+      {(!showChat || !menu) && !orderId && (menu || retry) && (
         <footer className="sticky bottom-0 z-20 border-t border-stone-200 bg-white px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_20px_#0000000a] sm:px-5">
           <div className="mx-auto max-w-4xl space-y-2">
             {error && <p className="text-sm text-red-800" role="alert">{error}</p>}

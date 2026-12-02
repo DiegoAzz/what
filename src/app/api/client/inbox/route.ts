@@ -25,10 +25,12 @@ export async function GET(request: Request) {
   let messages: unknown[] = [];
   if (sessionId) {
     const msgsRes = await query(
-      `SELECT m.* FROM messages m JOIN sessions s ON s.id = m.session_id
-       WHERE m.business_id = $1 AND m.session_id = $2 AND NOT s.inbox_hidden AND NOT m.inbox_hidden
-         AND s.phone NOT LIKE 'web:table:%' AND (s.inbox_cleared_at IS NULL OR m.created_at > s.inbox_cleared_at)
-       ORDER BY m.created_at ASC LIMIT 200`,
+      `SELECT * FROM (
+         SELECT m.* FROM messages m JOIN sessions s ON s.id = m.session_id
+         WHERE m.business_id = $1 AND m.session_id = $2 AND NOT s.inbox_hidden AND NOT m.inbox_hidden
+           AND s.phone NOT LIKE 'web:table:%' AND (s.inbox_cleared_at IS NULL OR m.created_at > s.inbox_cleared_at)
+         ORDER BY m.created_at DESC, m.id DESC LIMIT 200
+       ) latest ORDER BY created_at, id`,
       [ctx.business.id, sessionId]
     );
     messages = msgsRes.rows;
@@ -61,7 +63,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, bot_paused: botPaused });
   }
 
-  // Enviar mensaje humano manual por WhatsApp (Meta o Twilio)
+  // Enviar la respuesta por el canal de la sesión.
   const text = String(body.text || "").trim();
   if (!text) return NextResponse.json({ error: "Mensaje vacío" }, { status: 400 });
 

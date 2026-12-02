@@ -14,6 +14,10 @@ export default function RestaurantTables({ businessId }: { businessId?: string }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [faq, setFaq] = useState("");
+  const [faqSaving, setFaqSaving] = useState(false);
+  const [faqStatus, setFaqStatus] = useState("");
+  const [faqLoaded, setFaqLoaded] = useState(false);
   const api = "/api/client/mesas";
 
   useEffect(() => {
@@ -23,6 +27,8 @@ export default function RestaurantTables({ businessId }: { businessId?: string }
       if (!response.ok) throw new Error("No se pudieron cargar las mesas.");
       const data = await response.json();
       setTables(data.tables);
+      setFaq(data.faq);
+      setFaqLoaded(true);
     }).catch(() => {
       if (!signal.signal.aborted) setError("No se pudieron cargar las mesas.");
     }).finally(() => {
@@ -69,6 +75,28 @@ export default function RestaurantTables({ businessId }: { businessId?: string }
     if (name.trim() && !busy) void save("POST", { name: name.trim() });
   }
 
+  async function saveFaq(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!faqLoaded || faqSaving) return;
+    setFaqSaving(true);
+    setFaqStatus("");
+    try {
+      const response = await fetch(api, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ businessId, faq }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "No se pudieron guardar las preguntas frecuentes.");
+      setFaq(data.faq);
+      setFaqStatus("Preguntas frecuentes guardadas.");
+    } catch (cause) {
+      setFaqStatus(cause instanceof Error ? cause.message : "No se pudieron guardar las preguntas frecuentes.");
+    } finally {
+      setFaqSaving(false);
+    }
+  }
+
   return (
     <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-4">
       <div>
@@ -108,6 +136,19 @@ export default function RestaurantTables({ businessId }: { businessId?: string }
             <Link href={preview.url} target="_blank" rel="noreferrer" className="flex items-center gap-1"><ExternalLink className="size-4" /> Abrir menú</Link>
           </div>
         </div>
+      )}
+      {faqLoaded && (
+        <form onSubmit={saveFaq} className="space-y-3 border-t border-slate-800 pt-4">
+          <label className="grid gap-2 text-sm font-medium">
+            Preguntas frecuentes del chat de mesa
+            <span className="font-normal text-slate-400">Los clientes podrán consultar estas respuestas desde el QR. Las demás preguntas llegan a Inbox en Vivo.</span>
+            <textarea value={faq} onChange={(event) => { setFaq(event.target.value); setFaqStatus(""); }} readOnly={faqSaving} rows={4} maxLength={3000} placeholder="Escribe una pregunta y su respuesta. Puedes agregar varias." className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2" />
+          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <button disabled={faqSaving} className="min-h-11 rounded-lg bg-emerald-500 px-3 text-sm font-semibold text-slate-950 disabled:opacity-45">Guardar preguntas frecuentes</button>
+            {faqStatus && <p role="status" className="text-sm text-slate-300">{faqStatus}</p>}
+          </div>
+        </form>
       )}
     </section>
   );

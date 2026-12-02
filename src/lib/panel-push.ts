@@ -71,6 +71,16 @@ export async function notifyTableOrder(businessId: string, orderId: string, tabl
   });
 }
 
+export async function notifyTableQuestion(businessId: string, sessionId: string, tableName: string) {
+  const params = new URLSearchParams({ businessId, tab: "inbox", sessionId });
+  await sendPanelPush(businessId, {
+    title: "Pregunta desde una mesa",
+    body: `${tableName} · Toca para responder.`,
+    url: `/dashboard?${params}`,
+    tag: `table-chat-${sessionId}`,
+  });
+}
+
 async function sendPanelPush(businessId: string, notice: { title: string; body: string; url: string; tag: string }) {
   const { rows } = await query<{ endpoint: string; encryption_key: string; auth_key: string }>(
     `SELECT p.endpoint, p.encryption_key, p.auth_key
