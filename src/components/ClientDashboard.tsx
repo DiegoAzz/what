@@ -161,6 +161,7 @@ interface CustomerItem {
 
 interface SimReply {
   text: string;
+  sendError?: string;
   imageUrl?: string;
   documentUrl?: string;
   documentFilename?: string;
@@ -928,11 +929,42 @@ export default function ClientDashboard({
         driverPhone: driver?.phone,
       }),
     });
-    if (res.ok) {
+    if (!res.ok) {
+      notify("No se pudo actualizar el pedido.");
+      return;
+    }
+
+    if (status === "paid") {
+      const result: { deliveredMessage?: SimReply; alreadyPaid?: boolean; simulated?: boolean } = await res.json();
+      const { deliveredMessage, alreadyPaid, simulated } = result;
+      const targetPhone = Object.keys(simThreads).find((phone) => simThreads[phone].pendingOrderId === orderId);
+      if (targetPhone && deliveredMessage) {
+        const confirmation: SimMsg = {
+          from: "bot",
+          text: deliveredMessage.text,
+          createdAt: new Date().toISOString(),
+          documentUrl: deliveredMessage.documentUrl,
+          documentFilename: deliveredMessage.documentFilename,
+        };
+        setSimReceipt((receipt) => receipt?.phone === targetPhone ? null : receipt);
+        updateSimThread(targetPhone, (thread) => {
+          if (thread.pendingOrderId !== orderId) return thread;
+          return {
+            messages: [...thread.messages, confirmation],
+            step: "ENTREGADO",
+            pendingOrderId: null,
+          };
+        });
+      }
       notify(
-        status === "paid"
-          ? "Pago confirmado y entrega procesada"
-          : status === "preparing"
+        alreadyPaid ? "El pedido ya no está pendiente"
+          : deliveredMessage?.sendError ? "Pago confirmado. No se pudo enviar el aviso por WhatsApp."
+          : simulated ? "Pago confirmado en modo prueba"
+          : "Pago confirmado y entrega procesada"
+      );
+    } else {
+      notify(
+        status === "preparing"
           ? "Pedido pasado a cocina (cliente notificado)"
           : status === "on_the_way"
           ? "Domiciliario enviado (cliente notificado)"
@@ -940,9 +972,9 @@ export default function ClientDashboard({
           ? "Pedido marcado como entregado"
           : "Pedido actualizado"
       );
-      loadOrders();
-      loadProducts();
     }
+    loadOrders();
+    loadProducts();
   }
 
   const activeSimThread = simThreads[simPhone] ?? EMPTY_SIM_THREAD;
@@ -1086,37 +1118,8 @@ export default function ClientDashboard({
   }
 
   async function simulateSimPayment() {
-    const targetPhone = simPhone;
-    const threadOrderId = simThreads[targetPhone]?.pendingOrderId;
-    if (simSendingRef.current || !threadOrderId) return;
-    const res = await fetch("/api/client/orders", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ businessId, orderId: threadOrderId, status: "paid" }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      const delivered = data.deliveredMessage as SimReply | undefined;
-      setSimReceipt((receipt) => receipt?.phone === targetPhone ? null : receipt);
-      updateSimThread(targetPhone, (prev) => ({
-        messages: [
-          ...prev.messages,
-          {
-            from: "bot",
-            text:
-              delivered?.text ||
-              "✅ [Webhook de Pago Confirmado] Pedido pagado. Se actualizó el stock / entregó el producto y quedó registrado en Pedidos.",
-            createdAt: new Date().toISOString(),
-            documentUrl: delivered?.documentUrl,
-            documentFilename: delivered?.documentFilename,
-          },
-        ],
-        step: "ENTREGADO",
-        pendingOrderId: null,
-      }));
-      notify("Pago simulado y pedido confirmado");
-      loadOrders();
-      loadProducts();
+    if (!simSendingRef.current && pendingSimOrderId) {
+      await updateOrderStatus(pendingSimOrderId, "paid");
     }
   }
 

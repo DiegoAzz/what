@@ -47,8 +47,9 @@ export async function PATCH(request: Request) {
   const waConfig = buildWhatsAppConfig(ctx.business);
 
   if (status === "paid") {
-    const result = await fulfillOrderPaid(orderId, Boolean(waConfig.dryRun));
-    return NextResponse.json(result);
+    const simulated = Boolean(waConfig.dryRun);
+    const result = await fulfillOrderPaid(orderId, simulated);
+    return NextResponse.json({ ...result, simulated });
   }
 
   if (["pending", "preparing", "on_the_way", "shipped", "delivered", "cancelled"].includes(status)) {
