@@ -541,7 +541,8 @@ export default function ClientDashboard({
       body: JSON.stringify({ businessId, preset: "fastfood" }),
     });
     if (res.ok) {
-      notify("Se agregaron 5 productos demo de comidas rápidas");
+      const { added } = await res.json();
+      notify(added ? `Productos demo agregados: ${added}` : "El menú demo ya está cargado");
       loadProducts();
     }
   }
@@ -3556,7 +3557,11 @@ export default function ClientDashboard({
                   <input
                     value={simInput}
                     onChange={(e) => setSimInput(e.target.value)}
-                    placeholder={awaitingSimReceipt ? "Escribe la referencia del pago..." : "Escribe respuesta (nombre, ciudad, 'hola')..."}
+                    placeholder={awaitingSimReceipt
+                      ? "Escribe la referencia del pago..."
+                      : simStep === "CARRITO_CANTIDAD"
+                        ? "Escribe la cantidad, por ejemplo 3"
+                        : "Escribe respuesta (nombre, ciudad, 'hola')..."}
                     className="min-w-0 flex-1 px-3 py-2 rounded-full bg-slate-900 border border-slate-700 text-xs"
                   />
                   <button

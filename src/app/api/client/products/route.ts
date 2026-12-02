@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { query, seedFastFoodDemo } from "@/lib/db";
+import { fastFoodDemoItems } from "@/lib/fast-food-demo";
 import { requireClientBusiness } from "@/lib/tenant";
 
 export async function GET(request: Request) {
@@ -33,84 +34,8 @@ export async function POST(request: Request) {
     const baseUrl = (
       process.env.NEXT_PUBLIC_APP_URL || new URL(request.url).origin
     ).replace(/\/$/, "");
-    const isCop = (ctx.business.currency || "COP") === "COP";
-
-    const fastFoodDemo = [
-      {
-        name: "Perro Especial Julio",
-        type: "fisico",
-        price: isCop ? 18000 : 16.0,
-        stock: 50,
-        short_desc: "Salchicha americana, tocineta, queso fundido, ripio y salsas",
-        long_desc: "🌭 Nuestro perro caliente estrella.\nIncluye: salchicha americana a la plancha, doble queso mozzarella, tocineta crocante, cebolla caramelizada, papas ripio y salsas de la casa.",
-        image_url: `${baseUrl}/demo/perro-especial.jpg`,
-      },
-      {
-        name: "Perro Sencillo Clásico",
-        type: "fisico",
-        price: isCop ? 12000 : 10.0,
-        stock: 60,
-        short_desc: "Pan artesanal, salchicha, queso rallado, ripio y salsas",
-        long_desc: "🌭 El clásico de siempre para calmar el antojo.\nPan suave caliente, salchicha tradicional, queso costeño/mozzarella, papita ripio y salsas al gusto.",
-        image_url: `${baseUrl}/demo/perro-sencillo.jpg`,
-      },
-      {
-        name: "Hamburguesa Doble Carne",
-        type: "fisico",
-        price: isCop ? 26000 : 22.0,
-        stock: 35,
-        short_desc: "2 carnes 150g, doble cheddar, tocineta, vegetales y papas",
-        long_desc: "🍔 Doble carne artesanal a la parrilla con queso cheddar derretido, tocineta ahumada, lechuga, tomate, salsa especial y porción de papas francesas.",
-        image_url: `${baseUrl}/demo/hamburguesa-doble.jpg`,
-      },
-      {
-        name: "Salchipapa Mixta Grande",
-        type: "fisico",
-        price: isCop ? 28000 : 24.0,
-        stock: 40,
-        short_desc: "Papas crujientes, salchicha, pollo desmechado, carne y queso",
-        long_desc: "🍟 Para compartir o comer bien.\nBase grande de papas a la francesa, salchicha picada, pollo desmechado, trozos de carne, maíz tierno y gratinado de queso.",
-        image_url: `${baseUrl}/demo/salchipapa-mixta.jpg`,
-      },
-      {
-        name: "Combo Perro + Papas + Gaseosa",
-        type: "fisico",
-        price: isCop ? 23000 : 19.5,
-        stock: 45,
-        short_desc: "Perro Especial + porción de papas + bebida 400ml fría",
-        long_desc: "🥤 ¡El combo más pedido!\nLleva 1 Perro Especial Julio + papas a la francesa medianas + gaseosa 400ml bien fría.",
-        image_url: `${baseUrl}/demo/combo-perro.jpg`,
-      },
-    ];
-
-    for (const item of fastFoodDemo) {
-      const existing = await query<{ id: string }>(
-        "SELECT id FROM products WHERE business_id = $1 AND name = $2 LIMIT 1",
-        [ctx.business.id, item.name]
-      );
-      if ((existing.rowCount || 0) > 0) {
-        await query(
-          "UPDATE products SET image_url = COALESCE(NULLIF(image_url, ''), $2) WHERE id = $1",
-          [existing.rows[0].id, item.image_url]
-        );
-      } else {
-        await query(
-          `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, delivery_url)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL)`,
-          [
-            ctx.business.id,
-            item.name,
-            item.type,
-            item.price,
-            item.stock,
-            item.short_desc.slice(0, 72),
-            item.long_desc,
-            item.image_url,
-          ]
-        );
-      }
-    }
-    return NextResponse.json({ ok: true, count: fastFoodDemo.length }, { status: 201 });
+    const added = await seedFastFoodDemo(ctx.business.id, baseUrl);
+    return NextResponse.json({ ok: true, count: fastFoodDemoItems.length, added }, { status: 201 });
   }
 
   const name = String(body.name || "").trim();

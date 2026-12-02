@@ -44,9 +44,12 @@ CREATE TABLE IF NOT EXISTS businesses (
   work_days TEXT NOT NULL DEFAULT '1,2,3,4,5,6',
   enable_digital BOOLEAN NOT NULL DEFAULT TRUE,
   enable_physical BOOLEAN NOT NULL DEFAULT TRUE,
+  demo_food_extras_added BOOLEAN NOT NULL DEFAULT FALSE,
   enable_appointments BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS demo_food_extras_added BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS products (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

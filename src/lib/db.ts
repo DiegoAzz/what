@@ -1,11 +1,29 @@
 import { Pool, PoolClient, QueryResultRow } from "pg";
 import bcrypt from "bcryptjs";
 import { demoProductImages } from "./demo-product-images";
+import { fastFoodDemoItems, fastFoodExtraItems, fastFoodMainItems } from "./fast-food-demo";
 
 const globalForPg = globalThis as unknown as {
   pgPool?: Pool;
   schemaReadyPromise?: Promise<void>;
 };
+
+const INSERT_DEMO_FOOD = `
+  INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, created_at)
+  SELECT b.id, item.name, 'fisico',
+         CASE WHEN b.currency = 'COP' THEN item."copPrice" ELSE item."otherPrice" END,
+         item.stock, LEFT(item."shortDescription", 72), item.description, $2 || item."imagePath",
+         NOW() + (entry.position - 1) * INTERVAL '1 microsecond'
+  FROM target_businesses b
+  CROSS JOIN jsonb_array_elements($1::jsonb) WITH ORDINALITY AS entry(details, position)
+  CROSS JOIN LATERAL jsonb_to_record(entry.details) AS item(
+    name text, "copPrice" numeric, "otherPrice" numeric, stock integer,
+    "shortDescription" text, description text, "imagePath" text
+  )
+  WHERE NOT EXISTS (
+    SELECT 1 FROM products p WHERE p.business_id = b.id AND p.type = 'fisico' AND p.name = item.name
+  )
+`;
 
 function getPool(): Pool {
   if (!globalForPg.pgPool) {
@@ -89,6 +107,7 @@ CREATE TABLE IF NOT EXISTS businesses (
 
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS enable_digital BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS enable_physical BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS demo_food_extras_added BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS enable_appointments BOOLEAN NOT NULL DEFAULT FALSE;
 
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'COP';
@@ -288,6 +307,18 @@ export async function ensureSchema(): Promise<void> {
         /\/$/,
         ""
       );
+      await pool.query(
+        `WITH target_businesses AS (
+           UPDATE businesses b SET demo_food_extras_added = TRUE
+           WHERE NOT b.demo_food_extras_added AND b.enable_physical
+             AND (SELECT COUNT(DISTINCT p.name) FROM products p
+                  WHERE p.business_id = b.id AND p.type = 'fisico' AND p.name = ANY($3::text[]))
+                 = cardinality($3::text[])
+           RETURNING b.id, b.currency
+         )
+         ${INSERT_DEMO_FOOD}`,
+        [JSON.stringify(fastFoodExtraItems), baseUrl, fastFoodMainItems.map((item) => item.name)]
+      );
       for (const [prodName, imagePath] of demoProductImages) {
         await pool.query(
           "UPDATE products SET image_url = $2 WHERE name = $1 AND (image_url IS NULL OR image_url = '')",
@@ -352,4 +383,28 @@ export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>)
   } finally {
     client.release();
   }
+}
+
+export async function seedFastFoodDemo(businessId: string, baseUrl: string): Promise<number> {
+  return withTransaction(async (client) => {
+    // Serializa cargas simultáneas del mismo catálogo.
+    await client.query("SELECT id FROM businesses WHERE id = $1 FOR UPDATE", [businessId]);
+    const params = [JSON.stringify(fastFoodDemoItems), baseUrl, businessId];
+    const added = await client.query(
+      `WITH target_businesses AS (
+         UPDATE businesses SET demo_food_extras_added = TRUE
+         WHERE id = $3 AND enable_physical RETURNING id, currency
+       )
+       ${INSERT_DEMO_FOOD}`,
+      params
+    );
+    await client.query(
+      `UPDATE products p SET image_url = $2 || item."imagePath"
+       FROM jsonb_to_recordset($1::jsonb) AS item(name text, "imagePath" text)
+       WHERE p.business_id = $3 AND p.type = 'fisico' AND p.name = item.name
+         AND (p.image_url IS NULL OR p.image_url = '')`,
+      params
+    );
+    return added.rowCount ?? 0;
+  });
 }

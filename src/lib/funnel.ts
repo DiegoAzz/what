@@ -223,13 +223,23 @@ async function loadCartLines(businessId: string, items: CartItem[], client?: Poo
   });
 }
 
-async function changeCart(businessId: string, sessionId: string, productId: string, increase: boolean, waMessageId?: string) {
+async function changeCart(
+  businessId: string,
+  sessionId: string,
+  productId: string,
+  quantityChange: number,
+  waMessageId?: string,
+  fromQuantityPrompt = false
+) {
   return withTransaction(async (client) => {
-    const { rows: [current] } = await client.query<{ cart_items: CartItem[] }>(
-      "SELECT cart_items FROM sessions WHERE id = $1 AND business_id = $2 FOR UPDATE",
+    const { rows: [current] } = await client.query<Pick<SessionRow, "cart_items" | "step" | "selected_product_id">>(
+      "SELECT cart_items, step, selected_product_id FROM sessions WHERE id = $1 AND business_id = $2 FOR UPDATE",
       [sessionId, businessId]
     );
     if (!current) return "No se pudo abrir tu carrito.";
+    if (fromQuantityPrompt && (current.step !== "CARRITO_CANTIDAD" || current.selected_product_id !== productId)) {
+      return "La selección de cantidad ya terminó.";
+    }
     if (waMessageId) {
       const action = await client.query(
         `UPDATE messages SET msg_type = 'cart_action'
@@ -242,13 +252,14 @@ async function changeCart(businessId: string, sessionId: string, productId: stri
     }
     const cart = current.cart_items;
     const previous = cart.find((item) => item.productId === productId);
-    if (increase) {
-      const [line] = await loadCartLines(businessId, [{ productId, quantity: 1 }], client);
-      if (!line.stock || (previous?.quantity ?? 0) >= line.stock) {
-        return "No hay más unidades disponibles de ese producto.";
+    if (quantityChange > 0) {
+      const [line] = await loadCartLines(businessId, [{ productId, quantity: quantityChange }], client);
+      const available = Math.max(0, line.stock - (previous?.quantity ?? 0));
+      if (available < quantityChange) {
+        return available ? `Solo puedes sumar ${available} unidades de ese producto.` : "No hay más unidades disponibles de ese producto.";
       }
-      if (previous) previous.quantity++;
-      else cart.push({ productId, quantity: 1 });
+      if (previous) previous.quantity += quantityChange;
+      else cart.push({ productId, quantity: quantityChange });
     } else if (previous) {
       previous.quantity--;
     }
@@ -256,7 +267,8 @@ async function changeCart(businessId: string, sessionId: string, productId: stri
       "UPDATE sessions SET cart_items = $2, step = 'CARRITO', selected_product_id = NULL WHERE id = $1",
       [sessionId, JSON.stringify(cart.filter((item) => item.quantity > 0))]
     );
-    return increase ? "Producto agregado al carrito." : "Unidad retirada del carrito.";
+    if (quantityChange === 1) return "Producto agregado al carrito.";
+    return quantityChange > 0 ? `${quantityChange} unidades agregadas al carrito.` : "Unidad retirada del carrito.";
   });
 }
 
@@ -385,6 +397,7 @@ export async function processInboundMessage(
   });
 
   const FREE_TEXT_STEPS = new Set([
+    "CARRITO_CANTIDAD",
     "BUSCAR_CEDULA",
     "BUSCAR_CELULAR",
     "CHECKOUT_CEDULA",
@@ -806,16 +819,43 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
-  const cartChange = /^CARRITO_(SUMAR|QUITAR)_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(input.interactiveId ?? "");
+  const cartChange = /^CARRITO_(SUMAR|QUITAR|CANTIDAD)_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(input.interactiveId ?? "");
   const editCartPage = /^CARRITO_EDITAR(?:_(\d{1,6}))?$/.exec(input.interactiveId ?? "");
   if (business.enable_physical !== false) {
     if (cartChange) {
-      const notice = await changeCart(business.id, session.id, cartChange[2], cartChange[1] === "SUMAR", input.waMessageId);
+      const [, action, productId] = cartChange;
+      if (action === "CANTIDAD") {
+        const [product] = await loadCartLines(business.id, [{ productId, quantity: 1 }]);
+        const inCart = session.cart_items.find((item) => item.productId === productId)?.quantity ?? 0;
+        const available = product.stock - inCart;
+        if (available < 1) {
+          await showCart("No hay más unidades disponibles de ese producto.");
+          return { session, replies };
+        }
+        await updateSession(session.id, { step: "CARRITO_CANTIDAD", selectedProductId: productId });
+        await emit(sendWhatsAppText(
+          waConfig, input.fromPhone,
+          `¿Cuántas unidades de *${product.name}* quieres agregar? Escribe un número del 1 al ${available} o escribe *carrito* para volver.`
+        ));
+        return { session, replies };
+      }
+      const notice = await changeCart(business.id, session.id, productId, action === "SUMAR" ? 1 : -1, input.waMessageId);
       await showCart(notice);
       return { session, replies };
     }
-    if (input.interactiveId === "CARRITO_VER" || (!input.interactiveId && lower === "carrito" && !FREE_TEXT_STEPS.has(session.step))) {
+    if (input.interactiveId === "CARRITO_VER" || (!input.interactiveId && lower === "carrito" &&
+      (session.step === "CARRITO_CANTIDAD" || !FREE_TEXT_STEPS.has(session.step)))) {
       await showCart();
+      return { session, replies };
+    }
+    if (session.step === "CARRITO_CANTIDAD" && session.selected_product_id && !input.interactiveId && !isResetKeyword) {
+      const quantity = Number(trimmedText);
+      if (!/^\d+$/.test(trimmedText) || !Number.isSafeInteger(quantity) || quantity < 1) {
+        await emit(sendWhatsAppText(waConfig, input.fromPhone, "Escribe la cantidad en números enteros, por ejemplo *3*."));
+        return { session, replies };
+      }
+      const notice = await changeCart(business.id, session.id, session.selected_product_id, quantity, input.waMessageId, true);
+      await showCart(notice);
       return { session, replies };
     }
     if (editCartPage) {
@@ -1337,10 +1377,8 @@ export async function processInboundMessage(
         pitch,
         p.type === "fisico" ? [
           { id: `CARRITO_SUMAR_${p.id}`, title: "Agregar al carrito" },
+          { id: `CARRITO_CANTIDAD_${p.id}`, title: "Elegir cantidad" },
           { id: "CAT_FISICO", title: "Volver al catálogo" },
-          session.cart_items.length
-            ? { id: "CARRITO_VER", title: "Ver carrito" }
-            : { id: "VER_FAQ", title: "Dudas frecuentes" },
         ] : [
           { id: "COMPRAR_AHORA", title: "Comprar ahora" },
           { id: "VER_FAQ", title: "Dudas frecuentes" },
@@ -1452,7 +1490,7 @@ export async function processInboundMessage(
       await updateSession(session.id, { selectedProductId: selectedProduct.id });
     } else if (selectedProduct.type === "fisico") {
       const notice = session.step === "DETALLE"
-        ? await changeCart(business.id, session.id, selectedProduct.id, true, input.waMessageId)
+        ? await changeCart(business.id, session.id, selectedProduct.id, 1, input.waMessageId)
         : undefined;
       await showCart(notice);
       return { session, replies };
