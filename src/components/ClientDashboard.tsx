@@ -21,6 +21,7 @@ import { isStorefrontPhone, type StorefrontMessageUi } from "@/lib/storefront-ch
 import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
 import PanelPushControl from "@/components/PanelPushControl";
+import RestaurantTables from "@/components/RestaurantTables";
 import {
   Package,
   MessageSquare,
@@ -44,6 +45,8 @@ import {
   Copy,
   ExternalLink,
   Users,
+  Ellipsis,
+  QrCode,
 } from "lucide-react";
 
 interface BusinessData {
@@ -155,6 +158,7 @@ interface ChatMessage {
 
 interface Order {
   id: string;
+  table_name: string | null;
   product_name: string;
   items?: OrderItem[];
   receipt_id: string | null;
@@ -393,14 +397,16 @@ function CartQuantityAction({ title, disabled, onAdd }: {
 export default function ClientDashboard({
   businessId,
   isSuperAdmin,
+  initialTab,
 }: {
   businessId?: string;
   isSuperAdmin: boolean;
+  initialTab: "products" | "orders";
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<
-    "products" | "services" | "funnel" | "inbox" | "orders" | "customers" | "sim"
-  >("products");
+    "products" | "services" | "funnel" | "inbox" | "orders" | "tables" | "customers" | "sim"
+  >(initialTab);
   const [biz, setBiz] = useState<BusinessData | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [services, setServices] = useState<ServiceItem[]>([]);
@@ -426,6 +432,10 @@ export default function ClientDashboard({
   const [walkInPhone, setWalkInPhone] = useState("");
   const [walkInServiceId, setWalkInServiceId] = useState("");
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
+  const [chatMenu, setChatMenu] = useState<{ sessionId: string; x: number; y: number } | null>(null);
+  const chatMenuRef = useRef<HTMLDivElement>(null);
+  const chatMenuTrigger = useRef<HTMLElement | null>(null);
+  const menuSession = sessions.find((session) => session.id === chatMenu?.sessionId);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [mapOrder, setMapOrder] = useState<Order | null>(null);
@@ -455,6 +465,7 @@ export default function ClientDashboard({
   const [pType, setPType] = useState<"digital" | "fisico">("digital");
   const [pPrice, setPPrice] = useState("15000");
   const [pStock, setPStock] = useState("10");
+  const stockAtEdit = useRef<number | null>(null);
   const [pShort, setPShort] = useState("");
   const [pLong, setPLong] = useState("");
   const [pImageUrl, setPImageUrl] = useState("");
@@ -475,10 +486,10 @@ export default function ClientDashboard({
 
   const qSuffix = businessId ? `?businessId=${encodeURIComponent(businessId)}` : "";
 
-  const notify = (msg: string) => {
+  const notify = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(""), 3000);
-  };
+  }, []);
 
   const loadProducts = useCallback(async () => {
     const res = await fetch(`/api/client/products${qSuffix}`);
@@ -596,18 +607,15 @@ export default function ClientDashboard({
   }, [tab, qSuffix, selectedSessionId]);
 
   useEffect(() => {
-    if (tab !== "services" && tab !== "orders") return;
+    if (tab !== "services") return;
     let cancelled = false;
     const refreshLive = () => {
-      const endpoint = tab === "services" ? "/api/client/appointments" : "/api/client/orders";
-      fetch(`${endpoint}${qSuffix}`)
+      fetch(`/api/client/appointments${qSuffix}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (cancelled || !data) return;
-          if (tab === "services") {
-            setAppointments(data.appointments || []);
-            setQueueInfo(data.queueInfo || {});
-          } else setOrders(data.orders || []);
+          setAppointments(data.appointments || []);
+          setQueueInfo(data.queueInfo || {});
         });
     };
     const timer = setInterval(refreshLive, 5000);
@@ -616,6 +624,59 @@ export default function ClientDashboard({
       clearInterval(timer);
     };
   }, [tab, qSuffix]);
+
+  const watchOrders = Boolean(biz?.enable_physical) || tab === "orders";
+  useEffect(() => {
+    if (!watchOrders) return;
+    let cancelled = false;
+    let known: Set<string> | null = null;
+    let reading = false;
+    const refreshOrders = async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const response = await fetch(`/api/client/orders${qSuffix}`, { cache: "no-store" });
+        if (!response.ok || cancelled) return;
+        const data: { orders: Order[] } = await response.json();
+        if (cancelled) return;
+        setOrders(data.orders);
+        const latest = data.orders.filter((order) => order.table_name);
+        const unseen = known && latest.filter((order) => !known?.has(order.id));
+        known = new Set(latest.map((order) => order.id));
+        if (unseen?.length) {
+          notify(unseen.length === 1 ? `Nuevo pedido · ${unseen[0].table_name}` : `${unseen.length} pedidos nuevos en mesa`);
+          void loadProducts();
+        }
+      } catch {
+        // Se vuelve a consultar en el siguiente intervalo.
+      } finally {
+        reading = false;
+      }
+    };
+    void refreshOrders();
+    const timer = window.setInterval(refreshOrders, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [watchOrders, qSuffix, loadProducts, notify]);
+
+  useEffect(() => {
+    if (!chatMenu) return;
+    chatMenuRef.current?.querySelector("button")?.focus();
+    const close = () => setChatMenu(null);
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !chatMenuRef.current?.contains(event.target)) close();
+    };
+    window.addEventListener("pointerdown", closeOutside);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("pointerdown", closeOutside);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [chatMenu]);
 
   async function handleLogout() {
     await fetch("/api/auth/session", { method: "POST" });
@@ -646,6 +707,7 @@ export default function ClientDashboard({
   }
 
   function startEditProduct(p: Product) {
+    stockAtEdit.current = p.stock;
     setEditingProductId(p.id);
     setPName(p.name);
     setPType(p.type);
@@ -671,7 +733,9 @@ export default function ClientDashboard({
         name: pName,
         type: pType,
         price: Number(pPrice),
-        stock: Number(pStock),
+        ...(!isEdit ? { stock: Number(pStock) } : Number(pStock) !== stockAtEdit.current
+          ? { stock: Number(pStock), expectedStock: stockAtEdit.current }
+          : {}),
         short_desc: pShort,
         long_desc: pLong,
         image_url: pImageUrl || null,
@@ -680,6 +744,11 @@ export default function ClientDashboard({
     });
     if (!res.ok) {
       const d = await res.json();
+      if (res.status === 409 && typeof d.stock === "number") {
+        stockAtEdit.current = d.stock;
+        setPStock(String(d.stock));
+        void loadProducts();
+      }
       notify(d.error || "Error guardando producto");
       return;
     }
@@ -998,36 +1067,61 @@ export default function ClientDashboard({
   async function deleteInboxScope(
     payload:
       | { scope: "message"; messageId: string }
-      | { scope: "chat"; sessionId: string }
+      | { scope: "chat" | "hide"; sessionId: string }
       | { scope: "all" }
   ) {
     const confirmMsg =
       payload.scope === "message"
-        ? "¿Borrar este mensaje del historial del panel?"
+        ? "¿Quitar este mensaje de Inbox?"
         : payload.scope === "chat"
-        ? "¿Limpiar todos los mensajes de este chat y reiniciar el bot a INICIO? (Los turnos y pedidos se conservan)."
-        : "¿Limpiar todos los mensajes y eliminar los chats de prueba sin pedidos ni turnos?";
+        ? "¿Vaciar los mensajes de esta conversación en Inbox?"
+        : payload.scope === "hide"
+        ? "¿Eliminar este chat de Inbox? Volverá a aparecer cuando el cliente escriba."
+        : "¿Quitar de Inbox todas las conversaciones actuales?";
     if (!window.confirm(confirmMsg)) return;
 
     const res = await fetch("/api/client/inbox", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ businessId, ...payload }),
-    });
-    if (res.ok) {
+    }).catch(() => null);
+    if (res?.ok) {
       if (payload.scope === "all") {
         setSelectedSessionId("");
         setMessages([]);
         notify("Chats limpiados");
       } else if (payload.scope === "chat") {
-        setMessages([]);
-        notify("Chat limpiado y bot reiniciado");
-      } else {
+        if (selectedSessionId === payload.sessionId) setMessages([]);
+        notify("Chat vaciado en Inbox");
+      } else if (payload.scope === "hide") {
+        setSessions((current) => current.filter((s) => s.id !== payload.sessionId));
+        if (selectedSessionId === payload.sessionId) {
+          setSelectedSessionId("");
+          setMessages([]);
+        }
+        notify("Chat eliminado de Inbox");
+      } else if (payload.scope === "message") {
         setMessages((prev) => prev.filter((m) => m.id !== payload.messageId));
         notify("Mensaje eliminado");
       }
       loadInbox();
+    } else {
+      notify("No se pudo actualizar el chat.");
     }
+  }
+
+  function openChatMenu(sessionId: string, x: number, y: number, trigger: HTMLElement) {
+    chatMenuTrigger.current = trigger;
+    setChatMenu({
+      sessionId,
+      x: Math.max(8, Math.min(x, window.innerWidth - 232)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 178)),
+    });
+  }
+
+  function closeChatMenu() {
+    setChatMenu(null);
+    chatMenuTrigger.current?.focus({ preventScroll: true });
   }
 
   async function sendHumanMessage(e: React.FormEvent) {
@@ -1474,6 +1568,7 @@ export default function ClientDashboard({
             ...(biz.enable_digital || biz.enable_physical
               ? [{ id: "orders", label: `Pedidos (${orders.length})`, icon: ShoppingCart }]
               : []),
+            ...(biz.enable_physical ? [{ id: "tables", label: "Mesas y QR", icon: QrCode }] : []),
             { id: "customers", label: `Clientes (${customers.length})`, icon: Users },
             { id: "sim", label: "Probar mi Bot", icon: Play },
           ].map((item) => {
@@ -1495,6 +1590,8 @@ export default function ClientDashboard({
             );
           })}
         </nav>
+
+        {tab === "tables" && biz.enable_physical && <RestaurantTables key={biz.id} businessId={businessId} />}
 
         {/* TAB 1: PRODUCTS */}
         {tab === "products" && (biz.enable_digital || biz.enable_physical) && (
@@ -2888,7 +2985,7 @@ export default function ClientDashboard({
                     type="button"
                     onClick={() => deleteInboxScope({ scope: "all" })}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 cursor-pointer"
-                    title="Limpiar mensajes y eliminar chats sin pedidos ni turnos"
+                    title="Quitar las conversaciones actuales de Inbox"
                   >
                     <Trash2 className="w-3 h-3" />
                     Limpiar todo
@@ -2896,15 +2993,20 @@ export default function ClientDashboard({
                 )}
               </div>
               {sessions.map((s) => (
-                <button
+                <div
                   key={s.id}
-                  onClick={() => setSelectedSessionId(s.id)}
-                  className={`w-full text-left p-3 rounded-xl text-xs transition cursor-pointer ${
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    const trigger = event.currentTarget.querySelector<HTMLButtonElement>("[aria-haspopup=menu]");
+                    if (trigger) openChatMenu(s.id, event.clientX, event.clientY, trigger);
+                  }}
+                  className={`relative flex rounded-xl text-xs transition ${
                     selectedSessionId === s.id
                       ? "bg-emerald-500/15 border border-emerald-500/40"
                       : "hover:bg-slate-800 border border-transparent"
                   }`}
                 >
+                  <button type="button" onClick={() => setSelectedSessionId(s.id)} className="min-w-0 flex-1 cursor-pointer p-3 text-left">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-white truncate">{s.contact_name || (isStorefrontPhone(s.phone) ? "Cliente web" : s.phone)}</span>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -2918,7 +3020,21 @@ export default function ClientDashboard({
                     </div>
                   </div>
                   <div className="text-slate-400 truncate mt-1">{s.last_message || "..."}</div>
-                </button>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Opciones de ${s.contact_name || (isStorefrontPhone(s.phone) ? "cliente web" : s.phone)}`}
+                    aria-haspopup="menu"
+                    aria-expanded={chatMenu?.sessionId === s.id}
+                    onClick={(event) => {
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      openChatMenu(s.id, rect.left, rect.bottom + 4, event.currentTarget);
+                    }}
+                    className="m-1 self-start rounded-lg p-2 text-slate-300 hover:bg-slate-700"
+                  >
+                    <Ellipsis className="size-4" />
+                  </button>
+                </div>
               ))}
             </div>
 
@@ -2941,10 +3057,10 @@ export default function ClientDashboard({
                         type="button"
                         onClick={() => deleteInboxScope({ scope: "chat", sessionId: activeSession.id })}
                         className="px-2.5 py-1.5 rounded-lg border border-slate-700 hover:border-rose-500/50 hover:text-rose-300 text-slate-300 flex items-center gap-1 cursor-pointer"
-                        title="Borrar mensajes de este chat y reiniciar flujo"
+                        title="Vaciar los mensajes de este chat en Inbox"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        Limpiar chat
+                        Vaciar chat
                       </button>
                       <button
                         onClick={() => toggleBotPause(activeSession)}
@@ -3089,6 +3205,7 @@ export default function ClientDashboard({
                         cls: "bg-slate-800 text-slate-200",
                       };
                       const cashDue = o.payment_method === "cash" && !o.paid_at && o.status !== "cancelled";
+                      const tableDue = Boolean(o.table_name) && !o.paid_at && o.status !== "cancelled";
                       return (
                         <tr key={o.id}>
                           <td className="p-3">
@@ -3098,11 +3215,11 @@ export default function ClientDashboard({
                               )) : o.product_name}
                             </div>
                             <div className="text-slate-400 font-mono">
-                              #{o.id.slice(0, 8).toUpperCase()} · {o.type === "fisico" ? orderFulfillmentLabels[o.fulfillment_mode ?? "delivery"] : o.type}{isStorefrontPhone(o.customer_phone) ? " · Tienda web" : ""}
+                              #{o.id.slice(0, 8).toUpperCase()} · {o.table_name ? "Pedido por QR" : o.type === "fisico" ? orderFulfillmentLabels[o.fulfillment_mode ?? "delivery"] : o.type}{!o.table_name && isStorefrontPhone(o.customer_phone) ? " · Tienda web" : ""}
                             </div>
                           </td>
                           <td className="p-3">
-                            <div>{o.customer_data?.nombre || o.customer_phone}</div>
+                            <div className={o.table_name ? "font-semibold text-teal-300" : undefined}>{o.table_name || o.customer_data?.nombre || o.customer_phone}</div>
                             <div className="text-slate-400">
                               {o.customer_data?.correo ||
                                 `${o.customer_data?.ciudad || ""} ${o.customer_data?.direccion || ""}`}
@@ -3123,7 +3240,8 @@ export default function ClientDashboard({
                             {o.payment_method && (
                               <div className="mt-1 font-normal text-slate-300">{paymentMethodLabel(o.payment_method, o.transfer_provider, o.fulfillment_mode)}</div>
                             )}
-                            {cashDue && <div className="mt-0.5 text-amber-300">Pendiente de cobro</div>}
+                            {(cashDue || tableDue) && <div className="mt-0.5 text-amber-300">Pendiente de cobro</div>}
+                            {o.table_name && o.paid_at && o.status !== "paid" && <div className="mt-0.5 text-emerald-300">Cobrado en el local</div>}
                             {o.payment_method === "cash" && o.paid_at && o.status !== "paid" && (
                               <div className="mt-0.5 text-emerald-300">Efectivo cobrado</div>
                             )}
@@ -3163,16 +3281,16 @@ export default function ClientDashboard({
                                 Ver comprobante
                               </button>
                             )}
-                            {(cashDue || (o.status === "pending" && !o.paid_at)) && (
+                            {(cashDue || tableDue || (o.status === "pending" && !o.paid_at)) && (
                               <button
                                 onClick={() => updateOrderStatus(o.id, "paid")}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                {cashDue ? "Registrar cobro" : "Confirmar Pago"}
+                                {cashDue || tableDue ? "Registrar cobro" : "Confirmar Pago"}
                               </button>
                             )}
-                            {(o.status === "paid" || (o.status === "pending" && (cashDue || (!dineIn && o.payment_method === null)))) &&
+                            {(o.status === "paid" || (o.status === "pending" && (cashDue || tableDue || (!dineIn && o.payment_method === null)))) &&
                               o.type === "fisico" && (
                                 <button
                                   onClick={() => updateOrderStatus(o.id, "preparing")}
@@ -3181,6 +3299,11 @@ export default function ClientDashboard({
                                   🍳 En cocina
                                 </button>
                               )}
+                            {tableDue && o.status === "pending" && (
+                              <button type="button" onClick={() => {
+                                if (window.confirm(`¿Cancelar el pedido de ${o.table_name} y devolver las unidades al menú?`)) void updateOrderStatus(o.id, "cancelled");
+                              }} className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-rose-300">Cancelar</button>
+                            )}
                             {dineIn && o.status === "preparing" && (
                               <button
                                 onClick={() => updateOrderStatus(o.id, "ready")}
@@ -3880,6 +4003,66 @@ export default function ClientDashboard({
           </div>
         )}
       </div>
+
+      {tab === "inbox" && chatMenu && menuSession && (
+        <div
+          ref={chatMenuRef}
+          role="menu"
+          aria-label="Opciones del chat"
+          style={{ left: chatMenu.x, top: chatMenu.y }}
+          className="fixed z-50 w-56 space-y-0.5 rounded-xl border border-slate-700 bg-slate-900 p-1.5 text-sm shadow-xl"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              closeChatMenu();
+              return;
+            }
+            if (event.key === "Tab") {
+              closeChatMenu();
+              return;
+            }
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const items = [...event.currentTarget.querySelectorAll("button")];
+            const index = items.indexOf(document.activeElement as HTMLButtonElement);
+            const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+              : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+            items[next]?.focus();
+          }}
+        >
+          <button type="button" role="menuitem" onClick={() => {
+            closeChatMenu();
+            void toggleBotPause(menuSession);
+          }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-800 focus:bg-slate-800">
+            <Pause className="size-4" /> {menuSession.bot_paused ? "Reactivar bot" : "Pausar bot"}
+          </button>
+          {!isStorefrontPhone(menuSession.phone) && (
+            <button type="button" role="menuitem" onClick={async () => {
+              closeChatMenu();
+              try {
+                await navigator.clipboard.writeText(`+${menuSession.phone}`);
+                notify("Teléfono copiado");
+              } catch {
+                notify("No se pudo copiar el teléfono.");
+              }
+            }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-800 focus:bg-slate-800">
+              <Copy className="size-4" /> Copiar teléfono
+            </button>
+          )}
+          <button type="button" role="menuitem" onClick={() => {
+            closeChatMenu();
+            void deleteInboxScope({ scope: "chat", sessionId: menuSession.id });
+          }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-800 focus:bg-slate-800">
+            <Trash2 className="size-4" /> Vaciar chat
+          </button>
+          <button type="button" role="menuitem" onClick={() => {
+            closeChatMenu();
+            void deleteInboxScope({ scope: "hide", sessionId: menuSession.id });
+          }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-rose-300 hover:bg-slate-800 focus:bg-slate-800">
+            <X className="size-4" /> Eliminar chat de Inbox
+          </button>
+        </div>
+      )}
 
       {tab === "orders" && receiptOrder?.receipt_id && (
         <OrderReceiptDialog

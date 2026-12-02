@@ -13,7 +13,7 @@ export const metadata: Metadata = {
 export default async function DashboardPage({
   searchParams,
 }: {
-  searchParams: Promise<{ businessId?: string }>;
+  searchParams: Promise<{ businessId?: string; tab?: string }>;
 }) {
   const user = await getSessionUser();
   if (!user) redirect("/");
@@ -27,6 +27,7 @@ export default async function DashboardPage({
     <ClientDashboard
       businessId={user.role === "superadmin" ? params.businessId : undefined}
       isSuperAdmin={user.role === "superadmin"}
+      initialTab={params.tab === "orders" ? "orders" : "products"}
     />
   );
 }

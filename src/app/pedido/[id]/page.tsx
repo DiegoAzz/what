@@ -23,6 +23,7 @@ interface TrackOrder {
   total: number;
   status: "pending" | "paid" | "preparing" | "ready" | "on_the_way" | "shipped" | "delivered" | "cancelled";
   fulfillmentMode: OrderFulfillment | null;
+  tableName: string | null;
   driverName: string | null;
   driverPhone: string | null;
   customerFirstName: string;
@@ -132,7 +133,7 @@ export default function PublicOrderTrackerPage() {
               {order.businessName} · Pedido #{order.shortId}
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              Hola {order.customerFirstName}, esta pantalla se actualiza automáticamente cada 5 segundos.
+              {order.tableName ? order.tableName : `Hola ${order.customerFirstName}`} · El estado se actualiza automáticamente.
             </p>
           </div>
           <span className="text-xs text-slate-400 flex items-center gap-1">
@@ -195,7 +196,7 @@ export default function PublicOrderTrackerPage() {
 
           {order.status === "pending" && (
             <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl p-3">
-              {order.paymentMethod === "cash"
+              {order.tableName ? "El negocio recibió tu pedido. Te avisará cuando esté listo." : order.paymentMethod === "cash"
                 ? `⏳ El negocio recibió tu pedido. ${dineIn ? "Paga en efectivo en el local." : "Paga en efectivo al recibirlo."}`
                 : "⏳ Tu pedido fue recibido y está esperando confirmación de pago o aceptación del local."}
             </div>
@@ -249,6 +250,9 @@ export default function PublicOrderTrackerPage() {
                 {order.paymentMethod === "cash" && order.status !== "cancelled" &&
                   (order.paidAt ? " · Pagado" : " · Pendiente de cobro")}
               </div>
+            )}
+            {order.tableName && order.status !== "cancelled" && (
+              <div className="text-slate-300">{order.paidAt ? "Pago registrado" : "Pendiente de cobro en el local"}</div>
             )}
           </div>
 

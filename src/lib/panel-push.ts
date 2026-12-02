@@ -53,6 +53,25 @@ export async function linkOrderReceipt(businessId: string, orderId: string, rece
 export async function notifyOrderReceipt(businessId: string, orderId: string) {
   const url = receiptReviewUrl(orderId, businessId);
   if (!url) return;
+  await sendPanelPush(businessId, {
+    title: "Nuevo pedido con comprobante",
+    body: `Pedido #${orderId.slice(0, 8).toUpperCase()} · Toca para revisar.`,
+    url,
+    tag: `receipt-${orderId}`,
+  });
+}
+
+export async function notifyTableOrder(businessId: string, orderId: string, tableName: string) {
+  const params = new URLSearchParams({ businessId, tab: "orders" });
+  await sendPanelPush(businessId, {
+    title: "Nuevo pedido en mesa",
+    body: `${tableName} · Pedido #${orderId.slice(0, 8).toUpperCase()}`,
+    url: `/dashboard?${params}`,
+    tag: `table-order-${orderId}`,
+  });
+}
+
+async function sendPanelPush(businessId: string, notice: { title: string; body: string; url: string; tag: string }) {
   const { rows } = await query<{ endpoint: string; encryption_key: string; auth_key: string }>(
     `SELECT p.endpoint, p.encryption_key, p.auth_key
      FROM panel_push_subscriptions p JOIN businesses b ON b.id = p.business_id
@@ -62,12 +81,7 @@ export async function notifyOrderReceipt(businessId: string, orderId: string) {
   );
   if (!rows.length) return;
   const keys = await panelPushKeys();
-  const payload = JSON.stringify({
-    title: "Nuevo pedido con comprobante",
-    body: `Pedido #${orderId.slice(0, 8).toUpperCase()} · Toca para revisar.`,
-    url,
-    tag: `receipt-${orderId}`,
-  });
+  const payload = JSON.stringify(notice);
   await Promise.all(rows.map(async (device) => {
     if (!validPushEndpoint(device.endpoint)) return;
     try {
@@ -90,7 +104,7 @@ export async function notifyOrderReceipt(businessId: string, orderId: string) {
       if (statusCode === 404 || statusCode === 410) {
         await query("DELETE FROM panel_push_subscriptions WHERE business_id = $1 AND endpoint = $2", [businessId, device.endpoint]);
       } else {
-        console.error("[Aviso de comprobante] Error de Web Push", statusCode ?? "conexión");
+        console.error("[Aviso del panel] Error de Web Push", statusCode ?? "conexión");
       }
     }
   }));

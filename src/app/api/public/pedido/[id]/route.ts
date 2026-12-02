@@ -19,6 +19,7 @@ export async function GET(
     status: string;
     type: string;
     fulfillment_mode: OrderFulfillment | null;
+    table_name: string | null;
     subtotal: string;
     shipping: string;
     total: string;
@@ -43,7 +44,7 @@ export async function GET(
     wompi_integrity_secret: string | null;
     wompi_events_secret: string | null;
   }>(
-    `SELECT o.id, o.status, o.type, o.fulfillment_mode, o.subtotal, o.shipping, o.total, o.customer_data,
+    `SELECT o.id, o.status, o.type, o.fulfillment_mode, t.name AS table_name, o.subtotal, o.shipping, o.total, o.customer_data,
             o.payment_method, o.transfer_provider, o.payment_ref, o.paid_at,
             o.driver_name, o.driver_phone, o.created_at, o.status_updated_at,
             p.name AS product_name, o.items,
@@ -52,6 +53,7 @@ export async function GET(
      FROM orders o
      JOIN products p ON p.id = o.product_id
      JOIN businesses b ON b.id = o.business_id
+     LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
      WHERE o.id = $1
      LIMIT 1`,
     [id]
@@ -83,6 +85,7 @@ export async function GET(
       total: Number(r.total),
       status: r.status,
       fulfillmentMode: r.type === "fisico" ? r.fulfillment_mode ?? "delivery" : null,
+      tableName: r.table_name,
       paymentMethod: r.payment_method,
       transferProvider: r.transfer_provider,
       paidAt: r.paid_at,

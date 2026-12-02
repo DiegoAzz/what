@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { query, withTransaction } from "@/lib/db";
 import { fulfillOrderPaid } from "@/lib/funnel";
 import type { OrderFulfillment } from "@/lib/order-fulfillment";
+import type { OrderItem } from "@/lib/order-items";
 import { requireClientBusiness } from "@/lib/tenant";
 import { isStorefrontPhone } from "@/lib/storefront-channel";
 import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
@@ -12,9 +13,10 @@ export async function GET(request: Request) {
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
   const res = await query(
-    `SELECT o.*, p.name AS product_name, a.receipt_id, (a.receipt_id IS NOT NULL) AS has_receipt
+    `SELECT o.*, p.name AS product_name, t.name AS table_name, a.receipt_id, (a.receipt_id IS NOT NULL) AS has_receipt
      FROM orders o
      JOIN products p ON p.id = o.product_id
+     LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
      LEFT JOIN order_receipt_alerts a ON a.order_id = o.id
      WHERE o.business_id = $1
      ORDER BY o.created_at DESC
@@ -40,8 +42,9 @@ export async function PATCH(request: Request) {
     customer_phone: string;
     type: "digital" | "fisico";
     fulfillment_mode: OrderFulfillment | null;
+    restaurant_table_id: string | null;
   }>(
-    "SELECT id, session_id, customer_phone, type, fulfillment_mode FROM orders WHERE id = $1 AND business_id = $2",
+    "SELECT id, session_id, customer_phone, type, fulfillment_mode, restaurant_table_id FROM orders WHERE id = $1 AND business_id = $2",
     [orderId, ctx.business.id]
   );
   if (ownRes.rowCount === 0) return NextResponse.json({ error: "Pedido no encontrado" }, { status: 404 });
@@ -57,6 +60,27 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ ...result, simulated, webOrder });
   }
 
+  if (status === "cancelled" && ord.restaurant_table_id) {
+    const cancelled = await withTransaction(async (client) => {
+      const { rows: [order] } = await client.query<{ items: OrderItem[] }>(
+        `UPDATE orders SET status = 'cancelled', status_updated_at = NOW()
+         WHERE id = $1 AND restaurant_table_id IS NOT NULL AND status = 'pending' AND paid_at IS NULL
+         RETURNING items`,
+        [orderId]
+      );
+      if (!order) return false;
+      for (const item of [...order.items].sort((a, b) => a.productId.localeCompare(b.productId))) {
+        await client.query("UPDATE products SET stock = stock + $2 WHERE id = $1 AND business_id = $3", [
+          item.productId, item.quantity, ctx.business.id,
+        ]);
+      }
+      return true;
+    });
+    return cancelled
+      ? NextResponse.json({ ok: true })
+      : NextResponse.json({ error: "Solo puedes cancelar un pedido de mesa pendiente y sin cobrar." }, { status: 409 });
+  }
+
   if (["pending", "preparing", "ready", "on_the_way", "shipped", "delivered", "cancelled"].includes(status)) {
     const driverName = body.driverName !== undefined ? String(body.driverName).trim() || null : null;
     const driverPhone =
@@ -70,7 +94,7 @@ export async function PATCH(request: Request) {
            driver_phone = COALESCE($4, driver_phone)
        WHERE id = $1 AND CASE
          WHEN fulfillment_mode = 'dine_in' THEN CASE $2
-           WHEN 'preparing' THEN status = 'paid' OR (status = 'pending' AND payment_method = 'cash')
+           WHEN 'preparing' THEN status = 'paid' OR (status = 'pending' AND (payment_method = 'cash' OR restaurant_table_id IS NOT NULL))
            WHEN 'ready' THEN status = 'preparing'
            WHEN 'delivered' THEN status = 'ready'
            WHEN 'cancelled' THEN status NOT IN ('delivered', 'cancelled')

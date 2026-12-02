@@ -185,6 +185,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS cart_items JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS inbox_hidden BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS inbox_cleared_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS messages (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -200,6 +202,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS ui_payload JSONB;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS inbox_hidden BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS storefront_receipts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -228,6 +231,14 @@ CREATE TABLE IF NOT EXISTS storefront_account_sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_storefront_account_sessions_account ON storefront_account_sessions(account_id);
+
+CREATE TABLE IF NOT EXISTS restaurant_tables (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 40),
+  active BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurant_table_name ON restaurant_tables (business_id, lower(name));
 
 CREATE TABLE IF NOT EXISTS orders (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -269,6 +280,10 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfillment_mode TEXT CHECK (
 );
 ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_status_check;
 ALTER TABLE orders ADD CONSTRAINT orders_status_check CHECK (status IN ('pending', 'paid', 'preparing', 'ready', 'on_the_way', 'shipped', 'delivered', 'cancelled'));
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS restaurant_table_id UUID REFERENCES restaurant_tables(id);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS table_request_id UUID;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_table_order_request ON orders (restaurant_table_id, table_request_id)
+  WHERE restaurant_table_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS order_receipt_alerts (
   order_id UUID PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,

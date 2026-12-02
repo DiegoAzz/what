@@ -95,7 +95,8 @@ export async function PATCH(request: Request) {
       ? Math.max(0, parseInt(String(body.stock || "0"), 10) || 0)
       : null;
 
-  await query(
+  const expectedStock = Number.isInteger(body.expectedStock) ? body.expectedStock : null;
+  const updated = await query(
     `UPDATE products
      SET name = COALESCE(NULLIF($3, ''), name),
          type = COALESCE($4, type),
@@ -106,7 +107,7 @@ export async function PATCH(request: Request) {
          price = COALESCE($9, price),
          image_url = COALESCE($10, image_url),
          delivery_url = COALESCE($11, delivery_url)
-     WHERE id = $1 AND business_id = $2`,
+     WHERE id = $1 AND business_id = $2 AND ($12::integer IS NULL OR stock = $12)`,
     [
       id,
       ctx.business.id,
@@ -119,8 +120,16 @@ export async function PATCH(request: Request) {
       body.price !== undefined ? Number(body.price) : null,
       body.image_url !== undefined ? body.image_url || null : null,
       body.delivery_url !== undefined ? body.delivery_url || null : null,
+      expectedStock,
     ]
   );
+  if (!updated.rowCount && expectedStock !== null) {
+    const { rows: [current] } = await query<{ stock: number }>(
+      "SELECT stock FROM products WHERE id = $1 AND business_id = $2", [id, ctx.business.id]
+    );
+    if (!current) return NextResponse.json({ error: "Producto no encontrado." }, { status: 404 });
+    return NextResponse.json({ error: "Las existencias cambiaron. Revisa la cantidad actual antes de guardar.", stock: current.stock }, { status: 409 });
+  }
 
   return NextResponse.json({ ok: true });
 }

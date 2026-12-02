@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
-import { query, withTransaction } from "@/lib/db";
+import { query } from "@/lib/db";
 import { requireClientBusiness } from "@/lib/tenant";
 import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
+import { isStorefrontPhone } from "@/lib/storefront-channel";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -11,9 +12,11 @@ export async function GET(request: Request) {
   const sessionId = searchParams.get("sessionId");
   const sessionsRes = await query(
     `SELECT s.*,
-            (SELECT m.content FROM messages m WHERE m.session_id = s.id ORDER BY m.created_at DESC LIMIT 1) AS last_message
+            (SELECT m.content FROM messages m WHERE m.session_id = s.id AND NOT m.inbox_hidden
+               AND (s.inbox_cleared_at IS NULL OR m.created_at > s.inbox_cleared_at)
+             ORDER BY m.created_at DESC LIMIT 1) AS last_message
      FROM sessions s
-     WHERE s.business_id = $1
+     WHERE s.business_id = $1 AND NOT s.inbox_hidden AND s.phone NOT LIKE 'web:table:%'
      ORDER BY s.last_interaction DESC
      LIMIT 50`,
     [ctx.business.id]
@@ -22,7 +25,10 @@ export async function GET(request: Request) {
   let messages: unknown[] = [];
   if (sessionId) {
     const msgsRes = await query(
-      `SELECT * FROM messages WHERE business_id = $1 AND session_id = $2 ORDER BY created_at ASC LIMIT 200`,
+      `SELECT m.* FROM messages m JOIN sessions s ON s.id = m.session_id
+       WHERE m.business_id = $1 AND m.session_id = $2 AND NOT s.inbox_hidden AND NOT m.inbox_hidden
+         AND s.phone NOT LIKE 'web:table:%' AND (s.inbox_cleared_at IS NULL OR m.created_at > s.inbox_cleared_at)
+       ORDER BY m.created_at ASC LIMIT 200`,
       [ctx.business.id, sessionId]
     );
     messages = msgsRes.rows;
@@ -40,7 +46,7 @@ export async function POST(request: Request) {
   if (!sessionId) return NextResponse.json({ error: "Falta sessionId" }, { status: 400 });
 
   const sessionRes = await query<{ id: string; phone: string }>(
-    "SELECT id, phone FROM sessions WHERE id = $1 AND business_id = $2",
+    "SELECT id, phone FROM sessions WHERE id = $1 AND business_id = $2 AND NOT inbox_hidden AND phone NOT LIKE 'web:table:%'",
     [sessionId, ctx.business.id]
   );
   if (sessionRes.rowCount === 0) {
@@ -60,7 +66,7 @@ export async function POST(request: Request) {
   if (!text) return NextResponse.json({ error: "Mensaje vacío" }, { status: 400 });
 
   const sent = await sendWhatsAppText(
-    buildWhatsAppConfig(ctx.business),
+    buildWhatsAppConfig(ctx.business, isStorefrontPhone(session.phone)),
     session.phone,
     text
   );
@@ -90,55 +96,32 @@ export async function DELETE(request: Request) {
   if (scope === "message") {
     const messageId = String(body.messageId || "");
     if (!messageId) return NextResponse.json({ error: "Falta messageId" }, { status: 400 });
-    await query("DELETE FROM messages WHERE id = $1 AND business_id = $2", [
+    await query("UPDATE messages SET inbox_hidden = TRUE WHERE id = $1 AND business_id = $2", [
       messageId,
       ctx.business.id,
     ]);
     return NextResponse.json({ ok: true });
   }
 
-  if (scope === "chat") {
+  if (scope === "chat" || scope === "hide") {
     const sessionId = String(body.sessionId || "");
     if (!sessionId) return NextResponse.json({ error: "Falta sessionId" }, { status: 400 });
-    await withTransaction(async (client) => {
-      await client.query("DELETE FROM messages WHERE session_id = $1 AND business_id = $2", [
-        sessionId,
-        ctx.business.id,
-      ]);
-      await client.query(
-        `UPDATE sessions
-         SET step = 'INICIO',
-             selected_product_id = NULL,
-             captured_data = '{}'::jsonb,
-             bot_paused = FALSE,
-             last_interaction = NOW()
-         WHERE id = $1 AND business_id = $2`,
-        [sessionId, ctx.business.id]
-      );
-    });
-    return NextResponse.json({ ok: true });
+    const updated = await query(
+      `UPDATE sessions SET inbox_cleared_at = NOW(), inbox_hidden = inbox_hidden OR $3
+       WHERE id = $1 AND business_id = $2 AND phone NOT LIKE 'web:table:%'`,
+      [sessionId, ctx.business.id, scope === "hide"]
+    );
+    return updated.rowCount
+      ? NextResponse.json({ ok: true })
+      : NextResponse.json({ error: "Sesión no encontrada" }, { status: 404 });
   }
 
   if (scope === "all") {
-    await withTransaction(async (client) => {
-      await client.query("DELETE FROM messages WHERE business_id = $1", [ctx.business.id]);
-      await client.query(
-        `DELETE FROM sessions s
-         WHERE s.business_id = $1
-           AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.session_id = s.id)
-           AND NOT EXISTS (SELECT 1 FROM appointments a WHERE a.session_id = s.id)`,
-        [ctx.business.id]
-      );
-      await client.query(
-        `UPDATE sessions
-         SET step = 'INICIO',
-             selected_product_id = NULL,
-             captured_data = '{}'::jsonb,
-             bot_paused = FALSE
-         WHERE business_id = $1`,
-        [ctx.business.id]
-      );
-    });
+    await query(
+      `UPDATE sessions SET inbox_cleared_at = NOW(), inbox_hidden = TRUE
+       WHERE business_id = $1 AND phone NOT LIKE 'web:table:%'`,
+      [ctx.business.id]
+    );
     return NextResponse.json({ ok: true });
   }
 

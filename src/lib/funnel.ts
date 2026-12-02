@@ -390,6 +390,7 @@ export async function processInboundMessage(
      ON CONFLICT (business_id, phone)
      DO UPDATE SET
        contact_name = COALESCE(EXCLUDED.contact_name, sessions.contact_name),
+       inbox_hidden = FALSE,
        last_interaction = NOW()
      RETURNING *`,
     [business.id, input.fromPhone, input.contactName || null]
@@ -1573,16 +1574,20 @@ export async function processInboundMessage(
 
   const dineInChoice = input.interactiveId === "CHECKOUT_LOCAL";
   const deliveryChoice = input.interactiveId === "CHECKOUT_DOMICILIO";
-  if ((dineInChoice || deliveryChoice) && session.step === "CHECKOUT_ENTREGA" && selectedProduct?.type === "fisico") {
+  if (dineInChoice && session.step === "CHECKOUT_ENTREGA" && selectedProduct?.type === "fisico") {
+    await emit(sendWhatsAppButtons(
+      waConfig, input.fromPhone, "🍽️ Escanea el QR de tu mesa para abrir el menú y hacer el pedido en el local.",
+      [{ id: "CHECKOUT_DOMICILIO", title: "A domicilio" }, { id: "CARRITO_VER", title: "Volver al carrito" }]
+    ));
+    return { session, replies };
+  }
+  if (deliveryChoice && session.step === "CHECKOUT_ENTREGA" && selectedProduct?.type === "fisico") {
     const moved = await query(
-      `UPDATE sessions SET step = $2, last_interaction = NOW() WHERE id = $1 AND step = 'CHECKOUT_ENTREGA'`,
-      [session.id, dineInChoice ? "CHECKOUT_NOMBRE_LOCAL" : "CHECKOUT_INICIAR_DOMICILIO"]
+      `UPDATE sessions SET step = 'CHECKOUT_INICIAR_DOMICILIO', last_interaction = NOW()
+       WHERE id = $1 AND step = 'CHECKOUT_ENTREGA'`,
+      [session.id]
     );
     if (!moved.rowCount) return { session, replies };
-    if (dineInChoice) {
-      await emit(sendWhatsAppText(waConfig, input.fromPhone, "🍽️ Pedido para comer en el local. ¿A nombre de quién va?"));
-      return { session, replies };
-    }
   }
 
   const promptSavedCustomer = async (cust: CustomerRow) => {
@@ -2641,6 +2646,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
     customer_phone: string;
     type: "digital" | "fisico";
     status: string;
+    restaurant_table_id: string | null;
     payment_method: PaymentMethod | null;
     fulfillment_mode: OrderFulfillment | null;
     paid_at: string | null;
@@ -2651,7 +2657,8 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
 
   if (orderRes.rowCount === 0) throw new Error("Pedido no encontrado");
   const order = orderRes.rows[0];
-  if (order.paid_at || (order.status !== "pending" && (order.payment_method !== "cash" || order.status === "cancelled"))) {
+  const payableAfterPreparation = order.payment_method === "cash" || order.restaurant_table_id !== null;
+  if (order.paid_at || (order.status !== "pending" && (!payableAfterPreparation || order.status === "cancelled"))) {
     return { alreadyPaid: true };
   }
 
@@ -2671,14 +2678,15 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
            status_updated_at = CASE WHEN status = 'pending' THEN NOW() ELSE status_updated_at END,
            paid_at = NOW(), payment_ref = COALESCE($2, payment_ref)
        WHERE id = $1 AND paid_at IS NULL
-         AND (status = 'pending' OR (payment_method = 'cash' AND status IN ('preparing', 'ready', 'on_the_way', 'shipped', 'delivered')))
+         AND (status = 'pending' OR ((payment_method = 'cash' OR restaurant_table_id IS NOT NULL)
+           AND status IN ('preparing', 'ready', 'on_the_way', 'shipped', 'delivered')))
          AND ($2::text IS NULL OR (status = 'pending' AND payment_ref = 'ORD_' || id::text
            AND (payment_method IS NULL OR payment_method = 'wompi')))
        RETURNING payment_method`,
       [order.id, paymentRef || null]
     );
     if (!payment) return null;
-    if (order.type === "fisico") {
+    if (order.type === "fisico" && !order.restaurant_table_id) {
       const stockItems = order.items.length ? [...order.items] : [{ productId: product.id, quantity: 1 }];
       stockItems.sort((a, b) => a.productId.localeCompare(b.productId));
       for (const item of stockItems) {
