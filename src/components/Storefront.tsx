@@ -5,7 +5,7 @@ import { Download, MessageCircle, Paperclip, Send, ShoppingBag, Smile, Volume2, 
 import { useChatSounds } from "@/lib/chat-sounds";
 import { formatMoney } from "@/lib/currency";
 import type { OrderItem } from "@/lib/order-items";
-import { paymentMethodLabels, type PaymentMethod } from "@/lib/payment-methods";
+import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import type { StorefrontMessageUi } from "@/lib/storefront-channel";
 
 type ChatMessage = {
@@ -23,6 +23,7 @@ type ChatOrder = {
   total: string;
   status: string;
   payment_method: PaymentMethod | null;
+  transfer_provider: TransferProvider | null;
   paid_at: string | null;
 };
 type ChatState = {
@@ -440,7 +441,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                   </p>
                   {order.payment_method && (
                     <p className="text-xs text-slate-600">
-                      {paymentMethodLabels[order.payment_method]}
+                      {paymentMethodLabel(order.payment_method, order.transfer_provider)}
                       {order.payment_method === "cash" && order.status !== "cancelled" &&
                         (order.paid_at ? " · Pagado" : " · Pendiente de cobro")}
                     </p>

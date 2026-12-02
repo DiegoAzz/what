@@ -7,7 +7,15 @@ import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
 import { buildModuleDefaults } from "@/lib/templates";
 import { demoProductImages } from "@/lib/demo-product-images";
 import type { OrderItem } from "@/lib/order-items";
-import { paymentMethodLabels, type PaymentMethod } from "@/lib/payment-methods";
+import {
+  maxTransferAccountLength,
+  paymentMethodLabel,
+  transferProviderLabels,
+  transferProviders,
+  type PaymentMethod,
+  type TransferAccounts,
+  type TransferProvider,
+} from "@/lib/payment-methods";
 import { isStorefrontPhone, type StorefrontMessageUi } from "@/lib/storefront-channel";
 import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
@@ -61,6 +69,7 @@ interface BusinessData {
   price_per_km: number;
   min_shipping_cost: number;
   payment_instructions: string;
+  transfer_accounts: TransferAccounts;
   cash_on_delivery_enabled: boolean;
   work_start_hour: number;
   work_end_hour: number;
@@ -153,6 +162,7 @@ interface Order {
   total: string;
   status: string;
   payment_method: PaymentMethod | null;
+  transfer_provider: TransferProvider | null;
   paid_at: string | null;
   driver_name?: string | null;
   driver_phone?: string | null;
@@ -202,6 +212,9 @@ function OrderReceiptDialog({ order, imageUrl, currency, onClose, onConfirm }: {
           <p className="mt-1 text-sm text-slate-300">
             Pedido #{order.id.slice(0, 8).toUpperCase()} · {formatMoney(order.total, currency)}
           </p>
+          {order.payment_method && (
+            <p className="mt-1 text-xs text-slate-300">{paymentMethodLabel(order.payment_method, order.transfer_provider)}</p>
+          )}
         </div>
         <button type="button" aria-label="Cerrar comprobante" onClick={() => dialogRef.current?.close()} className="rounded-lg p-2 hover:bg-slate-800">
           <X className="h-5 w-5" />
@@ -731,6 +744,7 @@ export default function ClientDashboard({
         currency: biz.currency,
         alert_phone: biz.alert_phone,
         payment_instructions: biz.payment_instructions,
+        transfer_accounts: biz.transfer_accounts,
         cash_on_delivery_enabled: biz.cash_on_delivery_enabled,
         work_start_hour: biz.work_start_hour,
         work_end_hour: biz.work_end_hour,
@@ -2617,16 +2631,6 @@ export default function ClientDashboard({
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
                 />
               </div>
-              <div>
-                <label htmlFor="transfer-instructions" className="block text-slate-400 mb-1">Instrucciones para transferencia</label>
-                <input
-                  id="transfer-instructions"
-                  value={biz.payment_instructions}
-                  onChange={(e) => setBiz({ ...biz, payment_instructions: e.target.value })}
-                  placeholder="Banco, número de cuenta o Nequi y titular"
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                />
-              </div>
             </div>
 
             {biz.enable_physical && (
@@ -2685,6 +2689,37 @@ export default function ClientDashboard({
                     <span>Aceptar efectivo contra entrega</span>
                   </label>
                 )}
+                <fieldset className="space-y-2">
+                  <legend className="font-medium text-slate-200">Cuentas para transferencias</legend>
+                  <p className="text-xs text-slate-400">Escribe el número y el titular de las cuentas que quieres ofrecer. Deja en blanco las que no usas.</p>
+                  <div className="grid gap-3 md:grid-cols-3">
+                    {transferProviders.map((provider) => (
+                      <label key={provider} className="grid gap-1 text-slate-300">
+                        {transferProviderLabels[provider]}
+                        <textarea
+                          rows={2}
+                          maxLength={maxTransferAccountLength}
+                          value={biz.transfer_accounts?.[provider] ?? ""}
+                          onChange={(e) => setBiz({ ...biz, transfer_accounts: {
+                            ...biz.transfer_accounts,
+                            [provider]: e.target.value,
+                          } })}
+                          placeholder={provider === "nequi" ? "Celular y titular" : "Tipo de cuenta, número y titular"}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <label className="grid gap-1 text-slate-300">
+                    Instrucciones generales de transferencia
+                    <input
+                      value={biz.payment_instructions}
+                      onChange={(e) => setBiz({ ...biz, payment_instructions: e.target.value })}
+                      placeholder="Datos para transferir si no configuras ninguna cuenta arriba"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2"
+                    />
+                  </label>
+                </fieldset>
                 <label className="flex items-center gap-2 cursor-pointer text-slate-200">
                   <input
                     type="checkbox"
@@ -3080,7 +3115,7 @@ export default function ClientDashboard({
                           <td className="p-3 font-semibold text-emerald-400">
                             {formatMoney(o.total, biz.currency)}
                             {o.payment_method && (
-                              <div className="mt-1 font-normal text-slate-300">{paymentMethodLabels[o.payment_method]}</div>
+                              <div className="mt-1 font-normal text-slate-300">{paymentMethodLabel(o.payment_method, o.transfer_provider)}</div>
                             )}
                             {cashDue && <div className="mt-0.5 text-amber-300">Pendiente de cobro</div>}
                             {o.payment_method === "cash" && o.paid_at && o.status !== "paid" && (

@@ -5,3 +5,20 @@ export const paymentMethodLabels = {
 } as const;
 
 export type PaymentMethod = keyof typeof paymentMethodLabels;
+
+export const transferProviderLabels = {
+  nequi: "Nequi",
+  bancolombia: "Bancolombia",
+  davivienda: "Davivienda",
+} as const;
+
+export type TransferProvider = keyof typeof transferProviderLabels;
+export type TransferAccounts = Partial<Record<TransferProvider, string>>;
+export const transferProviders = Object.keys(transferProviderLabels) as TransferProvider[];
+export const maxTransferAccountLength = 500;
+
+export function paymentMethodLabel(method: PaymentMethod, provider?: TransferProvider | null) {
+  return method === "transfer" && provider
+    ? `${paymentMethodLabels.transfer} · ${transferProviderLabels[provider]}`
+    : paymentMethodLabels[method];
+}

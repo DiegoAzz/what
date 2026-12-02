@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS businesses (
   price_per_km NUMERIC(12,2) NOT NULL DEFAULT 2000,
   min_shipping_cost NUMERIC(12,2) NOT NULL DEFAULT 4000,
   payment_instructions TEXT NOT NULL DEFAULT 'Realiza tu pago por transferencia o link y espera la confirmación automática.',
+  transfer_accounts JSONB NOT NULL DEFAULT '{}'::jsonb,
   cash_on_delivery_enabled BOOLEAN NOT NULL DEFAULT TRUE,
   work_start_hour INTEGER NOT NULL DEFAULT 9,
   work_end_hour INTEGER NOT NULL DEFAULT 18,
@@ -139,6 +140,7 @@ ALTER TABLE businesses ADD COLUMN IF NOT EXISTS same_day_only BOOLEAN NOT NULL D
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS barbers_count INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS wompi_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS cash_on_delivery_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS transfer_accounts JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS wompi_public_key TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS wompi_integrity_secret TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS wompi_events_secret TEXT;
@@ -242,6 +244,9 @@ CREATE TABLE IF NOT EXISTS orders (
   items JSONB NOT NULL DEFAULT '[]'::jsonb,
   payment_ref TEXT,
   payment_method TEXT CHECK (payment_method IN ('cash', 'transfer', 'wompi')),
+  transfer_provider TEXT CHECK (
+    transfer_provider IS NULL OR (transfer_provider IN ('nequi', 'bancolombia', 'davivienda') AND payment_method IS NOT DISTINCT FROM 'transfer')
+  ),
   paid_at TIMESTAMPTZ,
   driver_name TEXT,
   driver_phone TEXT,
@@ -252,6 +257,9 @@ CREATE TABLE IF NOT EXISTS orders (
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_name TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS items JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_method TEXT CHECK (payment_method IN ('cash', 'transfer', 'wompi'));
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS transfer_provider TEXT CHECK (
+  transfer_provider IS NULL OR (transfer_provider IN ('nequi', 'bancolombia', 'davivienda') AND payment_method IS NOT DISTINCT FROM 'transfer')
+);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_phone TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();

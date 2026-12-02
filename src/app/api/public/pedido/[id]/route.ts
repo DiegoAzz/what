@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import type { OrderItem } from "@/lib/order-items";
 import { orderWompiCheckoutUrl } from "@/lib/wompi";
-import type { PaymentMethod } from "@/lib/payment-methods";
+import type { PaymentMethod, TransferProvider } from "@/lib/payment-methods";
 
 export async function GET(
   _request: Request,
@@ -21,6 +21,7 @@ export async function GET(
     shipping: string;
     total: string;
     payment_method: PaymentMethod | null;
+    transfer_provider: TransferProvider | null;
     payment_ref: string | null;
     paid_at: string | null;
     customer_data: Record<string, string>;
@@ -40,7 +41,8 @@ export async function GET(
     wompi_integrity_secret: string | null;
     wompi_events_secret: string | null;
   }>(
-    `SELECT o.id, o.status, o.type, o.subtotal, o.shipping, o.total, o.customer_data, o.payment_method, o.payment_ref, o.paid_at,
+    `SELECT o.id, o.status, o.type, o.subtotal, o.shipping, o.total, o.customer_data,
+            o.payment_method, o.transfer_provider, o.payment_ref, o.paid_at,
             o.driver_name, o.driver_phone, o.created_at, o.status_updated_at,
             p.name AS product_name, o.items,
             b.name AS business_name, b.currency, b.store_lat, b.store_lng, b.store_address,
@@ -79,6 +81,7 @@ export async function GET(
       total: Number(r.total),
       status: r.status,
       paymentMethod: r.payment_method,
+      transferProvider: r.transfer_provider,
       paidAt: r.paid_at,
       driverName: r.driver_name,
       driverPhone: r.driver_phone,

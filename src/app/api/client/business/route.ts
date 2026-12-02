@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { isValidCurrency } from "@/lib/currency";
+import { maxTransferAccountLength, transferProviders, type TransferAccounts } from "@/lib/payment-methods";
 import { requireClientBusiness } from "@/lib/tenant";
 
 export async function GET(request: Request) {
@@ -40,6 +41,7 @@ export async function GET(request: Request) {
       price_per_km: Number(business.price_per_km ?? 2000),
       min_shipping_cost: Number(business.min_shipping_cost ?? 4000),
       payment_instructions: business.payment_instructions,
+      transfer_accounts: business.transfer_accounts ?? {},
       cash_on_delivery_enabled: business.cash_on_delivery_enabled ?? true,
       work_start_hour: business.work_start_hour ?? 9,
       work_end_hour: business.work_end_hour ?? 18,
@@ -70,6 +72,23 @@ export async function PATCH(request: Request) {
   const body = await request.json();
   const ctx = await requireClientBusiness(body.businessId);
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
+
+  let transferAccounts: TransferAccounts | null = null;
+  if (body.transfer_accounts !== undefined) {
+    const accounts = body.transfer_accounts;
+    if (!accounts || typeof accounts !== "object" || Array.isArray(accounts)) {
+      return NextResponse.json({ error: "Datos de transferencia inválidos." }, { status: 400 });
+    }
+    transferAccounts = {};
+    for (const provider of transferProviders) {
+      const details: unknown = accounts[provider];
+      if (details === undefined) continue;
+      if (typeof details !== "string" || details.trim().length > maxTransferAccountLength) {
+        return NextResponse.json({ error: "Revisa los datos de transferencia." }, { status: 400 });
+      }
+      if (details.trim()) transferAccounts[provider] = details.trim();
+    }
+  }
 
   const nextCurrency =
     body.currency && isValidCurrency(String(body.currency)) ? String(body.currency) : null;
@@ -121,7 +140,8 @@ export async function PATCH(request: Request) {
          wompi_events_secret = COALESCE($31, wompi_events_secret),
          delivery_tracking_enabled = COALESCE($32, delivery_tracking_enabled),
          barbers_count = COALESCE($33, barbers_count),
-         cash_on_delivery_enabled = COALESCE($34, cash_on_delivery_enabled)
+         cash_on_delivery_enabled = COALESCE($34, cash_on_delivery_enabled),
+         transfer_accounts = COALESCE($35::jsonb, transfer_accounts)
      WHERE id = $1`,
     [
       ctx.business.id,
@@ -160,6 +180,7 @@ export async function PATCH(request: Request) {
         ? Math.min(20, Math.max(1, parseInt(String(body.barbers_count || "1"), 10)))
         : null,
       typeof body.cash_on_delivery_enabled === "boolean" ? body.cash_on_delivery_enabled : null,
+      transferAccounts ? JSON.stringify(transferAccounts) : null,
     ]
   );
 

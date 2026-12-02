@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { formatMoney } from "@/lib/currency";
 import { itemSubtotal, type OrderItem } from "@/lib/order-items";
-import { paymentMethodLabels, type PaymentMethod } from "@/lib/payment-methods";
+import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import { CheckCircle2, Clock, CreditCard, MapPin, Package, Phone, Truck, UtensilsCrossed } from "lucide-react";
 
 const OsmDeliveryMap = dynamic(() => import("@/components/OsmDeliveryMap"), { ssr: false });
@@ -37,6 +37,7 @@ interface TrackOrder {
   statusUpdatedAt: string;
   wompiCheckoutUrl: string | null;
   paymentMethod: PaymentMethod | null;
+  transferProvider: TransferProvider | null;
   paidAt: string | null;
 }
 
@@ -232,7 +233,7 @@ export default function PublicOrderTrackerPage() {
             </div>
             {order.paymentMethod && (
               <div className="text-slate-300">
-                {paymentMethodLabels[order.paymentMethod]}
+                {paymentMethodLabel(order.paymentMethod, order.transferProvider)}
                 {order.paymentMethod === "cash" && order.status !== "cancelled" &&
                   (order.paidAt ? " · Pagado" : " · Pendiente de cobro")}
               </div>
