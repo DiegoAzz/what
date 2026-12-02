@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
 import { buildModuleDefaults } from "@/lib/templates";
+import { demoProductImages } from "@/lib/demo-product-images";
 import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
 import {
@@ -174,6 +175,7 @@ interface SimMsg {
   text: string;
   createdAt?: string;
   imageUrl?: string;
+  imageFallback?: string;
   documentUrl?: string;
   documentFilename?: string;
   buttons?: SimReply["buttons"];
@@ -212,6 +214,21 @@ const DEMO_CUSTOMERS = [
   { phone: "573002222222", name: "Cliente 2 (Carlos)", shortName: "Carlos" },
   { phone: "573003333333", name: "Cliente 3 (Luisa)", shortName: "Luisa" },
 ];
+
+function ProductImage({ src, fallback, alt, className }: {
+  src?: string | null;
+  fallback?: string;
+  alt: string;
+  className: string;
+}) {
+  const [failedSources, setFailedSources] = useState<string[]>([]);
+  const source = src && fallback && src.split(/[?#]/, 1)[0].endsWith(fallback) ? fallback : src;
+  const imageUrl = [source, fallback].find((url) => url && !failedSources.includes(url));
+  if (!imageUrl) return null;
+
+  /* eslint-disable-next-line @next/next/no-img-element */
+  return <img src={imageUrl} alt={alt} className={className} onError={() => setFailedSources((prev) => [...prev, imageUrl])} />;
+}
 
 export default function ClientDashboard({
   businessId,
@@ -991,12 +1008,73 @@ export default function ClientDashboard({
     if (viewport) viewport.scrollTop = viewport.scrollHeight;
   }, [tab, simPhone, simMessages, simTyping, simStep, activeSimReceipt]);
 
-  function updateSimThread(phone: string, updater: (prev: SimThreadState) => SimThreadState) {
+  const updateSimThread = useCallback((phone: string, updater: (prev: SimThreadState) => SimThreadState) => {
     setSimThreads((prev) => {
-      const current = prev[phone] || { messages: [], step: "INICIO", pendingOrderId: null };
-      return { ...prev, [phone]: updater(current) };
+      const current = prev[phone] ?? EMPTY_SIM_THREAD;
+      const next = updater(current);
+      return next === current ? prev : { ...prev, [phone]: next };
     });
-  }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "sim" || simTyping) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ fromPhone: simPhone });
+    if (businessId) params.set("businessId", businessId);
+    let syncing = false;
+    const syncPaymentConfirmations = async () => {
+      if (syncing || simSendingRef.current) return;
+      syncing = true;
+      try {
+        const response = await fetch(`/api/client/simulate?${params}`, { signal: controller.signal });
+        if (!response.ok) return;
+        const data: {
+          currentStep: string;
+          pendingOrderId: string | null;
+          confirmations: Array<{ text: string; createdAt: string; documentUrl: string | null }>;
+        } = await response.json();
+        if (controller.signal.aborted || simSendingRef.current) return;
+        if (data.currentStep !== "ESPERANDO_COMPROBANTE") {
+          setSimReceipt((receipt) => receipt?.phone === simPhone ? null : receipt);
+        }
+        updateSimThread(simPhone, (thread) => {
+          const visible = new Set(thread.messages.filter((message) => message.from === "bot").map((message) => message.text));
+          const newMessages: SimMsg[] = [];
+          for (const confirmation of data.confirmations) {
+            if (visible.has(confirmation.text)) continue;
+            visible.add(confirmation.text);
+            const documentUrl = confirmation.documentUrl;
+            newMessages.push({
+              from: "bot",
+              text: confirmation.text,
+              createdAt: confirmation.createdAt,
+              documentUrl: documentUrl && /^https?:\/\//i.test(documentUrl) ? documentUrl : undefined,
+            });
+          }
+          if (newMessages.length === 0 && thread.step === data.currentStep && thread.pendingOrderId === data.pendingOrderId) {
+            return thread;
+          }
+          return {
+            messages: newMessages.length
+              ? [...thread.messages, ...newMessages].sort((a, b) => Date.parse(a.createdAt ?? "") - Date.parse(b.createdAt ?? ""))
+              : thread.messages,
+            step: data.currentStep,
+            pendingOrderId: data.pendingOrderId,
+          };
+        });
+      } catch {
+        // Se vuelve a intentar en la siguiente consulta del simulador.
+      } finally {
+        syncing = false;
+      }
+    };
+    void syncPaymentConfirmations();
+    const timer = setInterval(syncPaymentConfirmations, 4000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [tab, businessId, simPhone, simTyping, updateSimThread]);
 
   async function sendSim(payload: {
     textBody?: string;
@@ -1056,6 +1134,8 @@ export default function ClientDashboard({
         setSimReceipt((receipt) => receipt?.phone === targetPhone ? null : receipt);
       }
       const replies: SimReply[] = data.replies || [];
+      const selectedProduct = products.find((product) => payload.interactiveId === `PROD_${product.id}`);
+      const imageFallback = selectedProduct && demoProductImages.get(selectedProduct.name);
       const fallbackNotice: SimMsg[] =
         replies.length === 0 && data.ignoredReason
           ? [
@@ -1071,6 +1151,7 @@ export default function ClientDashboard({
           from: "bot" as const,
           text: r.text,
           imageUrl: r.imageUrl,
+          imageFallback: r.buttons?.some(({ id }) => id === "COMPRAR_AHORA") ? imageFallback : undefined,
           documentUrl: r.documentUrl,
           documentFilename: r.documentFilename,
           buttons: r.buttons,
@@ -1435,14 +1516,12 @@ export default function ClientDashboard({
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-3 min-w-0">
-                      {p.image_url && (
-                        /* eslint-disable-next-line @next/next/no-img-element */
-                        <img
-                          src={p.image_url}
-                          alt={p.name}
-                          className="w-14 h-14 rounded-lg object-cover border border-slate-700 shrink-0"
-                        />
-                      )}
+                      <ProductImage
+                        src={p.image_url}
+                        fallback={demoProductImages.get(p.name)}
+                        alt={p.name}
+                        className="w-14 h-14 rounded-lg object-cover border border-slate-700 shrink-0"
+                      />
                       <div className="min-w-0">
                         <span
                           className={`px-2 py-0.5 rounded font-medium mr-2 ${
@@ -3274,16 +3353,14 @@ export default function ClientDashboard({
                           : "bg-slate-800 text-slate-100 border border-slate-700"
                       }`}
                     >
-                      {m.imageUrl && (
-                        /* eslint-disable-next-line @next/next/no-img-element */
-                        <img
-                          src={m.imageUrl}
-                          alt={m.from === "user" ? "Comprobante de pago simulado" : "Producto"}
-                          className={m.from === "user"
-                            ? "w-48 h-36 mb-1 rounded-lg bg-emerald-700 object-contain"
-                            : "w-full max-h-44 object-cover border-b border-slate-700"}
-                        />
-                      )}
+                      <ProductImage
+                        src={m.imageUrl}
+                        fallback={m.imageFallback}
+                        alt={m.from === "user" ? "Comprobante de pago simulado" : "Producto"}
+                        className={m.from === "user"
+                          ? "w-48 h-36 mb-1 rounded-lg bg-emerald-700 object-contain"
+                          : "w-full max-h-44 object-cover border-b border-slate-700"}
+                      />
                       {m.documentUrl && (
                         <a
                           href={m.documentUrl}
@@ -3494,7 +3571,7 @@ export default function ClientDashboard({
                       </button>
                     </div>
                     {simDrawer.rows.map(({ id, title, description }) => {
-                      const imageUrl = products.find((product) => id === `PROD_${product.id}`)?.image_url;
+                      const product = products.find((product) => id === `PROD_${product.id}`);
                       return (
                         <button
                           key={id}
@@ -3508,12 +3585,11 @@ export default function ClientDashboard({
                             <div className="font-semibold text-white">{title}</div>
                             <div className="text-slate-400">{description}</div>
                           </div>
-                          {imageUrl && (
-                            /* eslint-disable-next-line @next/next/no-img-element */
-                            <img
-                              src={imageUrl}
+                          {product && (
+                            <ProductImage
+                              src={product.image_url}
+                              fallback={demoProductImages.get(product.name)}
                               alt=""
-                              loading="lazy"
                               className="w-20 h-12 shrink-0 rounded-md border border-slate-700 object-cover"
                             />
                           )}

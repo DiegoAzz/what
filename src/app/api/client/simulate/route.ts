@@ -3,6 +3,48 @@ import { query } from "@/lib/db";
 import { processInboundMessage } from "@/lib/funnel";
 import { requireClientBusiness } from "@/lib/tenant";
 
+export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url);
+  const ctx = await requireClientBusiness(searchParams.get("businessId"));
+  if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
+
+  const phone = searchParams.get("fromPhone");
+  if (!phone) return NextResponse.json({ error: "Falta el teléfono simulado" }, { status: 400 });
+
+  const res = await query<{
+    step: string;
+    pending_order_id: string | null;
+    confirmations: Array<{ text: string; createdAt: string; documentUrl?: string }>;
+  }>(
+    `SELECT s.step,
+       (SELECT o.id FROM orders o
+        WHERE o.session_id = s.id AND o.business_id = s.business_id AND o.status = 'pending'
+        ORDER BY o.created_at DESC LIMIT 1) AS pending_order_id,
+       COALESCE(
+         (SELECT json_agg(json_build_object(
+            'text', m.content,
+            'createdAt', m.created_at,
+            'documentUrl', CASE WHEN m.msg_type = 'document' THEN split_part(m.content, E'\\n', -1) END
+          ) ORDER BY m.created_at, m.id)
+          FROM (
+            SELECT id, content, created_at, msg_type FROM messages
+            WHERE business_id = s.business_id AND session_id = s.id
+              AND direction = 'outbound' AND sender = 'bot' AND content LIKE $3
+            ORDER BY created_at DESC, id DESC LIMIT 30
+          ) m),
+         '[]'::json
+       ) AS confirmations
+     FROM sessions s WHERE s.business_id = $1 AND s.phone = $2`,
+    [ctx.business.id, phone, "✅ *¡Pago confirmado (#%"]
+  );
+  const thread = res.rows[0];
+  return NextResponse.json({
+    currentStep: thread?.step || "INICIO",
+    pendingOrderId: thread?.pending_order_id ?? null,
+    confirmations: thread?.confirmations ?? [],
+  });
+}
+
 export async function POST(request: Request) {
   const body = await request.json();
   const ctx = await requireClientBusiness(body.businessId);

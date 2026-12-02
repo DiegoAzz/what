@@ -1,5 +1,6 @@
 import { Pool, PoolClient, QueryResultRow } from "pg";
 import bcrypt from "bcryptjs";
+import { demoProductImages } from "./demo-product-images";
 
 const globalForPg = globalThis as unknown as {
   pgPool?: Pool;
@@ -282,19 +283,10 @@ export async function ensureSchema(): Promise<void> {
         /\/$/,
         ""
       );
-      const demoImages: Array<[string, string]> = [
-        ["Perro Especial Julio", `${baseUrl}/demo/perro-especial.jpg`],
-        ["Perro Sencillo Clásico", `${baseUrl}/demo/perro-sencillo.jpg`],
-        ["Hamburguesa Doble Carne", `${baseUrl}/demo/hamburguesa-doble.jpg`],
-        ["Salchipapa Mixta Grande", `${baseUrl}/demo/salchipapa-mixta.jpg`],
-        ["Combo Perro + Papas + Gaseosa", `${baseUrl}/demo/combo-perro.jpg`],
-        ["Guía Digital de Bienvenida", `${baseUrl}/demo/guia-digital.jpg`],
-        ["Producto Físico Demo", `${baseUrl}/demo/combo-perro.jpg`],
-      ];
-      for (const [prodName, imgUrl] of demoImages) {
+      for (const [prodName, imagePath] of demoProductImages) {
         await pool.query(
           "UPDATE products SET image_url = $2 WHERE name = $1 AND (image_url IS NULL OR image_url = '')",
-          [prodName, imgUrl]
+          [prodName, `${baseUrl}${imagePath}`]
         );
       }
       await pool.query(
