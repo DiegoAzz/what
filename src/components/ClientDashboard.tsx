@@ -11,7 +11,6 @@ import { isStorefrontPhone, type StorefrontMessageUi } from "@/lib/storefront-ch
 import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
 import PanelPushControl from "@/components/PanelPushControl";
-import { receiptReviewUrl } from "@/lib/payment-review-link";
 import {
   Package,
   MessageSquare,
@@ -27,6 +26,7 @@ import {
   CheckCircle2,
   Upload,
   FileText,
+  Image as ImageIcon,
   Paperclip,
   X,
   Calendar,
@@ -145,7 +145,7 @@ interface Order {
   id: string;
   product_name: string;
   items?: OrderItem[];
-  has_receipt?: boolean;
+  receipt_id: string | null;
   customer_phone: string;
   type: "digital" | "fisico";
   total: string;
@@ -154,6 +154,78 @@ interface Order {
   driver_phone?: string | null;
   customer_data: Record<string, string>;
   created_at: string;
+}
+
+function OrderReceiptDialog({ order, imageUrl, currency, onClose, onConfirm }: {
+  order: Order;
+  imageUrl: string;
+  currency: string;
+  onClose: () => void;
+  onConfirm: () => Promise<boolean>;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    dialogRef.current?.showModal();
+  }, []);
+
+  async function confirmPayment() {
+    setConfirming(true);
+    setError("");
+    try {
+      if (!await onConfirm()) throw new Error("Pago sin confirmar");
+      dialogRef.current?.close();
+    } catch {
+      setError("No se pudo confirmar el pago. Inténtalo de nuevo.");
+    } finally {
+      setConfirming(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      onClose={onClose}
+      aria-labelledby="order-receipt-title"
+      className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-xl space-y-4 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 text-white shadow-xl backdrop:bg-black/70 sm:p-5"
+    >
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h2 id="order-receipt-title" className="font-semibold">Comprobante de pago</h2>
+          <p className="mt-1 text-sm text-slate-300">
+            Pedido #{order.id.slice(0, 8).toUpperCase()} · {formatMoney(order.total, currency)}
+          </p>
+        </div>
+        <button type="button" aria-label="Cerrar comprobante" onClick={() => dialogRef.current?.close()} className="rounded-lg p-2 hover:bg-slate-800">
+          <X className="h-5 w-5" />
+        </button>
+      </div>
+      {imageFailed ? (
+        <p role="alert" className="text-sm text-rose-300">No se pudo cargar la imagen del comprobante.</p>
+      ) : (
+        <a href={imageUrl} target="_blank" rel="noreferrer" aria-label="Abrir comprobante a tamaño completo" className="block rounded-lg bg-slate-950">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={imageUrl} alt="Comprobante de pago enviado por el cliente" onError={() => setImageFailed(true)} className="mx-auto max-h-[60dvh] max-w-full rounded-lg object-contain" />
+        </a>
+      )}
+      {order.status === "pending" && (
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={confirmPayment}
+            disabled={confirming || imageFailed}
+            className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50"
+          >
+            {confirming ? "Confirmando…" : "Confirmar pago"}
+          </button>
+          {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
+        </div>
+      )}
+    </dialog>
+  );
 }
 
 interface CustomerItem {
@@ -336,6 +408,8 @@ export default function ClientDashboard({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [mapOrder, setMapOrder] = useState<Order | null>(null);
+  const [receiptOrderId, setReceiptOrderId] = useState<string | null>(null);
+  const receiptOrder = orders.find((order) => order.id === receiptOrderId);
   const [toast, setToast] = useState("");
   const [humanReply, setHumanReply] = useState("");
   const [wompiIntegrityInput, setWompiIntegrityInput] = useState("");
@@ -1016,7 +1090,7 @@ export default function ClientDashboard({
     });
     if (!res.ok) {
       notify("No se pudo actualizar el pedido.");
-      return;
+      return false;
     }
 
     if (status === "paid") {
@@ -1061,6 +1135,7 @@ export default function ClientDashboard({
     }
     loadOrders();
     loadProducts();
+    return true;
   }
 
   const activeSimThread = simThreads[simPhone] ?? EMPTY_SIM_THREAD;
@@ -2946,7 +3021,6 @@ export default function ClientDashboard({
                         label: o.status,
                         cls: "bg-slate-800 text-slate-200",
                       };
-                      const reviewUrl = o.has_receipt ? receiptReviewUrl(o.id, biz.id) : undefined;
                       return (
                         <tr key={o.id}>
                           <td className="p-3">
@@ -2958,7 +3032,6 @@ export default function ClientDashboard({
                             <div className="text-slate-400 font-mono">
                               #{o.id.slice(0, 8).toUpperCase()} · {o.type}{isStorefrontPhone(o.customer_phone) ? " · Tienda web" : ""}
                             </div>
-                            {reviewUrl && <Link className="mt-1 inline-block text-sky-300 underline" href={reviewUrl}>Revisar comprobante</Link>}
                           </td>
                           <td className="p-3">
                             <div>{o.customer_data?.nombre || o.customer_phone}</div>
@@ -3003,6 +3076,16 @@ export default function ClientDashboard({
                               >
                                 <MapPin className="w-3.5 h-3.5" />
                                 Mapa
+                              </button>
+                            )}
+                            {o.receipt_id && (
+                              <button
+                                type="button"
+                                onClick={() => setReceiptOrderId(o.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-500/40 text-sky-300 hover:bg-sky-500/10 cursor-pointer"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5" />
+                                Ver comprobante
                               </button>
                             )}
                             {o.status === "pending" && (
@@ -3476,7 +3559,7 @@ export default function ClientDashboard({
                       </div>
                       {m.buttons && m.buttons.length > 0 && (
                         <div className="border-t border-slate-700 divide-y divide-slate-700">
-                          {m.buttons.map((b) => b.id.startsWith("CARRITO_SUMAR_") ? (
+                          {m.buttons.filter(({ id }) => !id.startsWith("CARRITO_CANTIDAD_")).map((b) => b.id.startsWith("CARRITO_SUMAR_") ? (
                             <CartQuantityAction
                               key={`${simPhone}:${b.id}`}
                               title={b.title}
@@ -3710,6 +3793,16 @@ export default function ClientDashboard({
         )}
       </div>
 
+      {tab === "orders" && receiptOrder?.receipt_id && (
+        <OrderReceiptDialog
+          key={receiptOrder.receipt_id}
+          order={receiptOrder}
+          imageUrl={`/api/tienda/${encodeURIComponent(biz.slug)}/comprobante/${receiptOrder.receipt_id}`}
+          currency={biz.currency}
+          onClose={() => setReceiptOrderId(null)}
+          onConfirm={() => updateOrderStatus(receiptOrder.id, "paid")}
+        />
+      )}
       {mapOrder && mapOrder.customer_data?.customer_lat && mapOrder.customer_data?.customer_lng && (
         <OsmRouteModal
           storeLat={biz.store_lat}

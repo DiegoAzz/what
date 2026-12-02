@@ -11,11 +11,10 @@ export async function GET(request: Request) {
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
   const res = await query(
-    `SELECT o.*, p.name AS product_name, EXISTS (
-       SELECT 1 FROM order_receipt_alerts a WHERE a.order_id = o.id
-     ) AS has_receipt
+    `SELECT o.*, p.name AS product_name, a.receipt_id, (a.receipt_id IS NOT NULL) AS has_receipt
      FROM orders o
      JOIN products p ON p.id = o.product_id
+     LEFT JOIN order_receipt_alerts a ON a.order_id = o.id
      WHERE o.business_id = $1
      ORDER BY o.created_at DESC
      LIMIT 100`,

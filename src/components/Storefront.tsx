@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Download, MessageCircle, Paperclip, Send, ShoppingBag, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Download, MessageCircle, Paperclip, Send, ShoppingBag, Smile, Volume2, VolumeX, X } from "lucide-react";
+import { useChatSounds } from "@/lib/chat-sounds";
 import { formatMoney } from "@/lib/currency";
 import type { OrderItem } from "@/lib/order-items";
 import type { StorefrontMessageUi } from "@/lib/storefront-channel";
@@ -29,6 +30,12 @@ const orderLabels: Record<string, string> = {
   pending: "Pendiente de pago", paid: "Pagado", preparing: "En preparación", on_the_way: "En camino",
   shipped: "Enviado", delivered: "Entregado", cancelled: "Cancelado",
 };
+const emojis = [
+  ["😀", "Sonrisa"], ["😂", "Risa"], ["😊", "Sonrisa amable"], ["😍", "Carita enamorada"],
+  ["👍", "Pulgar arriba"], ["🙌", "Celebración"], ["🙏", "Gracias"], ["❤️", "Corazón"],
+  ["👋", "Saludo"], ["🤔", "Pensando"], ["😋", "Delicioso"], ["✅", "Confirmado"],
+  ["🌭", "Perro caliente"], ["🍔", "Hamburguesa"], ["🍟", "Papas fritas"], ["🥤", "Bebida"],
+] as const;
 
 function MessageText({ text }: { text: string }) {
   return text.split(/(https?:\/\/[^\s*]+|\*[^*\n]+\*)/g).map((part, index) => {
@@ -42,6 +49,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
   const api = `/api/tienda/${encodeURIComponent(slug)}`;
   const [chat, setChat] = useState<ChatState | null>(null);
   const [draft, setDraft] = useState("");
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [receipt, setReceipt] = useState<File | null>(null);
   const [quantity, setQuantity] = useState("1");
   const [busy, setBusy] = useState(false);
@@ -56,6 +64,20 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
   const sendRevision = useRef(0);
   const scroll = useRef<HTMLDivElement>(null);
   const receiptInput = useRef<HTMLInputElement>(null);
+  const messageInput = useRef<HTMLInputElement>(null);
+  const previousMessages = useRef<Set<string> | null>(null);
+  const { enabled: soundsEnabled, toggle: toggleSounds, unlock: unlockSounds, play: playSound } = useChatSounds();
+
+  const showChat = useCallback((next: ChatState, source: "poll" | "send" | "history") => {
+    const previous = previousMessages.current;
+    previousMessages.current = new Set(next.messages.map(({ id }) => id));
+    setChat(next);
+    if (source === "history") return;
+    if (source === "send") playSound("sent");
+    if (previous && next.messages.some(({ id, sender }) => sender !== "customer" && !previous.has(id))) {
+      playSound("received", source === "send" ? 0.18 : 0);
+    }
+  }, [playSound]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -68,7 +90,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
         const response = await fetch(api, { signal: controller.signal, cache: "no-store" });
         const data = await response.json();
         if (controller.signal.aborted || sending.current || revision !== sendRevision.current) return;
-        if (response.ok) setChat(data);
+        if (response.ok) showChat(data, "poll");
         else setError(data.error || "La tienda no está disponible.");
       } catch {
         if (!controller.signal.aborted && !sending.current) setError("No se pudo actualizar el chat. Revisa tu conexión.");
@@ -82,7 +104,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
       clearInterval(timer);
       controller.abort();
     };
-  }, [api]);
+  }, [api, showChat]);
 
   useEffect(() => {
     if ("serviceWorker" in navigator) {
@@ -114,6 +136,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
 
   async function send(message: { text?: string; action?: string; quantity?: number } | FormData) {
     if (sending.current) return false;
+    unlockSounds();
     sending.current = true;
     sendRevision.current++;
     setBusy(true);
@@ -130,7 +153,8 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
         setError(data.error || "No se pudo enviar el mensaje.");
         return false;
       }
-      setChat(data);
+      showChat(data, "send");
+      setEmojiOpen(false);
       setQuantity("1");
       return true;
     } catch {
@@ -140,6 +164,19 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
       sending.current = false;
       setBusy(false);
     }
+  }
+
+  function insertEmoji(emoji: string) {
+    const input = messageInput.current;
+    if (!input) return;
+    const start = input.selectionStart ?? draft.length;
+    const end = input.selectionEnd ?? start;
+    const next = draft.slice(0, start) + emoji + draft.slice(end);
+    if (next.length > 2000) return;
+    setDraft(next);
+    setEmojiOpen(false);
+    input.focus();
+    requestAnimationFrame(() => input.setSelectionRange(start + emoji.length, start + emoji.length));
   }
 
   async function submitMessage(event: FormEvent<HTMLFormElement>) {
@@ -172,13 +209,15 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
       }
       // Descarta el contenido del visitante mientras llega el de la nueva sesión.
       setChat(null);
+      previousMessages.current = null;
       setDraft("");
+      setEmojiOpen(false);
       setReceipt(null);
       setQuantity("1");
       setError("");
       setAccountMode(null);
       const fresh = await fetch(api, { cache: "no-store" });
-      if (fresh.ok) setChat(await fresh.json());
+      if (fresh.ok) showChat(await fresh.json(), "history");
       else setError("No se pudo actualizar el chat. Se reintentará automáticamente.");
     } catch {
       setAccountError("No se pudo conectar con la tienda. Inténtalo de nuevo.");
@@ -288,6 +327,9 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
             <div className="flex items-center gap-3 border-b border-stone-200 px-4 py-3">
               <MessageCircle className="size-5 text-sky-800" />
               <div><h2 id="store-chat" className="font-bold">Chat con la tienda</h2><p className="text-xs text-slate-600">{chat?.paused ? "Atención por un asesor" : "Asistente de pedidos"}</p></div>
+              <button type="button" aria-label={soundsEnabled ? "Silenciar mensajes" : "Activar sonido de mensajes"} onClick={toggleSounds} className="ml-auto rounded-lg p-2 text-slate-600 hover:bg-stone-100">
+                {soundsEnabled ? <Volume2 className="size-5" /> : <VolumeX className="size-5" />}
+              </button>
             </div>
             <div ref={scroll} aria-live="polite" className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#faf9f7] p-3 sm:p-5">
               {chat && !chat.messages.length && (
@@ -315,7 +357,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                     {ui?.ctaUrl && /^https?:\/\//.test(ui.ctaUrl.url) && <a href={ui.ctaUrl.url} className="mt-2 inline-block text-sm font-semibold text-sky-800 underline">{ui.ctaUrl.label}</a>}
                     {message.id === activeMessage?.id && (
                       <div className="mt-3 grid gap-2">
-                        {ui?.buttons?.filter(({ id }) => activeActionIds.has(id)).map(({ id, title }) => id.startsWith("CARRITO_SUMAR_") ? (
+                        {ui?.buttons?.filter(({ id }) => activeActionIds.has(id) && !id.startsWith("CARRITO_CANTIDAD_")).map(({ id, title }) => id.startsWith("CARRITO_SUMAR_") ? (
                           <form key={id} className="flex flex-wrap gap-2" onSubmit={(event) => {
                             event.preventDefault();
                             const count = Number(quantity);
@@ -338,10 +380,27 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                 );
               })}
             </div>
-            <form onSubmit={submitMessage} className="space-y-2 border-t border-stone-200 p-3">
+            <form onSubmit={submitMessage} onKeyDown={(event) => {
+              if (event.key === "Escape" && emojiOpen) setEmojiOpen(false);
+            }} className="relative space-y-2 border-t border-stone-200 p-3">
               {error && <p role="alert" className="text-sm text-rose-800">{error}</p>}
               {receipt && chat?.step === "ESPERANDO_COMPROBANTE" && <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 p-2 text-sm"><span className="truncate">{receipt.name}</span><button type="button" aria-label="Quitar comprobante" onClick={() => setReceipt(null)}><X className="size-4" /></button></div>}
               <div className="flex gap-2">
+                <button type="button" aria-label="Abrir emojis" aria-expanded={emojiOpen} aria-controls="store-emoji-picker" disabled={busy} onClick={() => {
+                  unlockSounds();
+                  setEmojiOpen((open) => !open);
+                }} className="shrink-0 rounded-lg border border-stone-300 px-2.5 text-slate-600 hover:bg-amber-50">
+                  <Smile className="size-5" />
+                </button>
+                {emojiOpen && (
+                  <div id="store-emoji-picker" role="group" aria-label="Emojis" className="absolute bottom-full left-2 z-10 mb-2 grid grid-cols-8 gap-0.5 rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg sm:left-3">
+                    {emojis.map(([emoji, label]) => (
+                      <button type="button" key={label} aria-label={label} onClick={() => insertEmoji(emoji)} className="size-8 rounded-md text-lg hover:bg-amber-50 sm:size-9">
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {chat?.step === "ESPERANDO_COMPROBANTE" && <>
                   <input type="file" ref={receiptInput} aria-label="Imagen del comprobante" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(event) => {
                     const selected = event.target.files?.[0];
@@ -351,7 +410,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                   }} />
                   <button type="button" disabled={busy} onClick={() => receiptInput.current?.click()} aria-label="Adjuntar comprobante" className="rounded-lg border border-stone-300 px-2.5"><Paperclip className="size-4" /></button>
                 </>}
-                <input aria-label="Mensaje" value={draft} maxLength={2000} onChange={(event) => setDraft(event.target.value)} placeholder={chat?.step === "CARRITO_CANTIDAD" ? "Escribe la cantidad" : "Escribe un mensaje"} className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base" />
+                <input ref={messageInput} aria-label="Mensaje" value={draft} maxLength={2000} onClick={unlockSounds} onChange={(event) => setDraft(event.target.value)} placeholder={chat?.step === "CARRITO_CANTIDAD" ? "Escribe la cantidad" : "Escribe un mensaje"} className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base" />
                 <button type="submit" aria-label="Enviar" disabled={busy || (!draft.trim() && !(receipt && chat?.step === "ESPERANDO_COMPROBANTE"))} className="rounded-lg bg-[#172c3a] px-3 text-white disabled:opacity-50"><Send className="size-4" /></button>
               </div>
             </form>
