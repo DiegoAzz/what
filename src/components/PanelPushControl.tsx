@@ -75,7 +75,7 @@ export default function PanelPushControl({ businessId }: { businessId: string })
       });
       const status = await saveDevice(businessId, "enable", subscription);
       setActive(status.active);
-      setMessage("Recibirás avisos de pedidos y solicitudes de asesor.");
+      setMessage("Recibirás avisos de pedidos, solicitudes, mensajes y llamadas del Inbox.");
     } catch {
       setMessage("No se pudieron activar o desactivar los avisos. Inténtalo de nuevo.");
     } finally {

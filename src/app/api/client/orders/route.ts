@@ -3,6 +3,7 @@ import { query, withTransaction } from "@/lib/db";
 import { fulfillOrderPaid } from "@/lib/funnel";
 import { isLocalFulfillment, orderCompletedLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { readOrderListFilters } from "@/lib/order-list-filters";
+import { orderAttentionGroups, type OrderAttentionGroup } from "@/lib/order-attention";
 import type { OrderItem } from "@/lib/order-items";
 import { requireClientBusiness } from "@/lib/tenant";
 import { isStorefrontPhone } from "@/lib/storefront-channel";
@@ -20,12 +21,103 @@ const orderSort = "ORDER BY o.created_at DESC, o.id DESC";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+function recentTableOrders(businessId: string) {
+  return query<{ id: string; table_name: string }>(
+    `SELECT o.id, t.name AS table_name FROM orders o JOIN restaurant_tables t ON t.id = o.restaurant_table_id
+     WHERE o.business_id = $1 ORDER BY o.created_at DESC, o.id DESC LIMIT 100`,
+    [businessId],
+  );
+}
+
+async function readAttentionOrders(businessId: string, page: number, group: OrderAttentionGroup) {
+  const [result, recentTables] = await Promise.all([
+    query<{
+      page: number; pages: number; total_count: number; overall_count: number; id: string | null;
+      attention_count: number; payments_count: number; kitchen_count: number; service_count: number;
+      as_of: Date;
+    }>(
+      `WITH next_actions AS (
+         SELECT o.id, COALESCE(o.status_updated_at, o.created_at) AS attention_since,
+           CASE
+             WHEN o.status = 'pending' AND o.paid_at IS NULL AND o.payment_method IS DISTINCT FROM 'wompi'
+               AND (o.payment_method = 'transfer' OR a.receipt_id IS NOT NULL) THEN 'verify_payment'
+             WHEN o.type <> 'fisico' THEN NULL
+             WHEN o.status = 'paid' OR (o.status = 'pending' AND o.payment_method IS DISTINCT FROM 'wompi'
+               AND (o.payment_method = 'cash' OR o.restaurant_table_id IS NOT NULL)) THEN 'prepare'
+             WHEN o.status = 'preparing' THEN CASE WHEN o.fulfillment_mode IN ('dine_in', 'pickup') THEN 'ready' ELSE 'dispatch' END
+             WHEN o.status = 'delivered' AND o.paid_at IS NULL
+               AND (o.payment_method = 'cash' OR o.restaurant_table_id IS NOT NULL) THEN 'collect'
+             WHEN o.status = 'ready' AND o.fulfillment_mode = 'pickup' AND o.payment_method = 'cash' AND o.paid_at IS NULL THEN 'collect'
+             WHEN (o.status = 'ready' AND o.fulfillment_mode IN ('dine_in', 'pickup'))
+               OR (o.status IN ('on_the_way', 'shipped') AND COALESCE(o.fulfillment_mode, 'delivery') = 'delivery') THEN 'complete'
+           END AS next_action
+         FROM orders o LEFT JOIN order_receipt_alerts a ON a.order_id = o.id
+         WHERE o.business_id = $1 AND o.status <> 'cancelled'
+       ), actionable AS MATERIALIZED (
+         SELECT *, CASE
+           WHEN next_action IN ('verify_payment', 'collect') THEN 'payments'
+           WHEN next_action IN ('prepare', 'ready') THEN 'kitchen'
+           ELSE 'service'
+         END AS attention_group FROM next_actions WHERE next_action IS NOT NULL
+       ), counts AS (
+         SELECT COUNT(*)::int AS attention_count,
+           COUNT(*) FILTER (WHERE attention_group = 'payments')::int AS payments_count,
+           COUNT(*) FILTER (WHERE attention_group = 'kitchen')::int AS kitchen_count,
+           COUNT(*) FILTER (WHERE attention_group = 'service')::int AS service_count,
+           COUNT(*) FILTER (WHERE $4 = 'all' OR attention_group = $4)::int AS total_count,
+           (SELECT COUNT(*)::int FROM orders WHERE business_id = $1) AS overall_count
+         FROM actionable
+       ), pages AS (
+         SELECT counts.*, GREATEST(1, CEIL(total_count::numeric / $3::int)::int) AS pages FROM counts
+       ), paging AS (
+         SELECT pages.*, LEAST($2::int, pages) AS page, NOW() AS as_of FROM pages
+       )
+       SELECT paging.*, entry.*
+       FROM paging LEFT JOIN LATERAL (
+         SELECT details.*, selected.next_action, selected.attention_since
+         FROM (
+           SELECT id, next_action, attention_since FROM actionable WHERE $4 = 'all' OR attention_group = $4
+           ORDER BY attention_since ASC, id ASC LIMIT $3 OFFSET ((paging.page - 1) * $3)
+         ) selected JOIN (${orderFields}) details ON details.id = selected.id
+       ) AS entry ON TRUE
+       ORDER BY entry.attention_since ASC, entry.id ASC`,
+      [businessId, page, ordersPerPage, group],
+    ),
+    recentTableOrders(businessId),
+  ]);
+
+  const first = result.rows[0];
+  const metadata = new Set(["page", "pages", "total_count", "overall_count", "attention_count", "payments_count", "kitchen_count", "service_count", "as_of"]);
+  const orders = result.rows.filter(({ id }) => id).map((row) =>
+    Object.fromEntries(Object.entries(row).filter(([key]) => !metadata.has(key))),
+  );
+  return NextResponse.json({
+    orders,
+    pagination: { page: first.page, pages: first.pages, total: first.total_count, perPage: ordersPerPage },
+    overallTotal: first.overall_count,
+    attention: {
+      counts: { all: first.attention_count, payments: first.payments_count, kitchen: first.kitchen_count, service: first.service_count },
+      asOf: first.as_of,
+    },
+    recentTables: recentTables.rows,
+  });
+}
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const ctx = await requireClientBusiness(searchParams.get("businessId"));
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
   const requested = searchParams.get("page");
+  const selected = Number(requested);
+  const page = Number.isSafeInteger(selected) && selected > 0 ? Math.min(selected, 2147483647) : 1;
+  if (searchParams.get("view") === "attention") {
+    const group = searchParams.get("group") ?? "all";
+    const selectedGroup = orderAttentionGroups.find(([value]) => value === group)?.[0];
+    if (!selectedGroup) return NextResponse.json({ error: "Grupo de pedidos inválido." }, { status: 400 });
+    return readAttentionOrders(ctx.business.id, page, selectedGroup);
+  }
+
   const filters = readOrderListFilters(searchParams);
   if (!filters) return NextResponse.json({ error: "Revisa el texto, las fechas y los filtros de pedidos." }, { status: 400 });
   const filtered = Object.values(filters).some(Boolean);
@@ -34,8 +126,6 @@ export async function GET(request: Request) {
     return NextResponse.json({ orders: res.rows });
   }
 
-  const selected = Number(requested);
-  const page = Number.isSafeInteger(selected) && selected > 0 ? Math.min(selected, 2147483647) : 1;
   const [result, recentTables] = await Promise.all([
     query<{ page: number; pages: number; total_count: number; overall_count: number; id: string | null }>(
       `WITH matching AS MATERIALIZED (
@@ -70,11 +160,7 @@ export async function GET(request: Request) {
       [ctx.business.id, page, ordersPerPage, filters.search, filters.from || null, filters.to || null,
         filters.status, filters.payment, filters.mode, filtered],
     ),
-    query<{ id: string; table_name: string }>(
-      `SELECT o.id, t.name AS table_name FROM orders o JOIN restaurant_tables t ON t.id = o.restaurant_table_id
-       WHERE o.business_id = $1 ORDER BY o.created_at DESC, o.id DESC LIMIT 100`,
-      [ctx.business.id],
-    ),
+    recentTableOrders(ctx.business.id),
   ]);
   const first = result.rows[0];
   const orders = result.rows.flatMap(({ page: rowPage, pages, total_count, overall_count, ...order }) => {
@@ -100,7 +186,8 @@ export async function PATCH(request: Request) {
 
   const orderId = String(body.orderId || "");
   const status = String(body.status || "");
-  if (!uuid.test(orderId) || !status) return NextResponse.json({ error: "Datos del pedido inválidos." }, { status: 400 });
+  const expectedStatus: unknown = body.expectedStatus ?? null;
+  if (!uuid.test(orderId) || !status || (expectedStatus !== null && typeof expectedStatus !== "string")) return NextResponse.json({ error: "Datos del pedido inválidos." }, { status: 400 });
 
   const ownRes = await query<{
     id: string;
@@ -116,6 +203,9 @@ export async function PATCH(request: Request) {
   );
   if (ownRes.rowCount === 0) return NextResponse.json({ error: "Pedido no encontrado" }, { status: 404 });
   const ord = ownRes.rows[0];
+  if (expectedStatus !== null && ord.status !== expectedStatus) {
+    return NextResponse.json({ error: "El pedido ya cambió. Revisa el paso actualizado." }, { status: 409 });
+  }
   const local = isLocalFulfillment(ord.fulfillment_mode);
   const pickup = ord.fulfillment_mode === "pickup";
   const driverId: unknown = body.driverId ?? null;
@@ -170,6 +260,7 @@ export async function PATCH(request: Request) {
            driver_name = COALESCE((SELECT name FROM selected_driver), $3, driver_name),
            driver_phone = COALESCE((SELECT phone FROM selected_driver), $4, driver_phone)
        WHERE id = $1 AND business_id = $6
+         AND ($7::text IS NULL OR status = $7)
          AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM selected_driver))
          AND ($2 <> 'on_the_way' OR status IN ('pending', 'paid', 'preparing') OR (
            $5::uuid IS NOT NULL AND status IN ('on_the_way', 'shipped') AND delivery_driver_id IS DISTINCT FROM $5
@@ -187,10 +278,11 @@ export async function PATCH(request: Request) {
            OR payment_method IS NULL OR payment_method = 'cash'
          )
        END RETURNING driver_name, driver_phone`,
-      [orderId, status, local ? null : driverName, local ? null : driverPhone, driverId, ctx.business.id]
+      [orderId, status, local ? null : driverName, local ? null : driverPhone, driverId, ctx.business.id, expectedStatus]
     );
     if (!updated) {
-      const error = local || status === "ready"
+      const error = expectedStatus !== null ? "El pedido cambió o el domiciliario ya no está disponible. Revisa el paso actualizado."
+        : local || status === "ready"
         ? "Este cambio no está disponible para el estado o la modalidad del pedido."
         : status === "on_the_way" ? "Revisa el estado del pedido y que el domiciliario elegido siga activo."
           : "Confirma el pago antes de avanzar el pedido.";

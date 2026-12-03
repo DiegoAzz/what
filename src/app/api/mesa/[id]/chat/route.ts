@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { after, NextResponse, type NextRequest } from "next/server";
 import { query, withTransaction } from "@/lib/db";
+import { inboxReplyMessage } from "@/lib/inbox-replies";
 import { notifyTableQuestion } from "@/lib/panel-push";
 import { activeTableQuery, tableIdPattern, type ActiveTable } from "@/lib/restaurant-table";
 import type { TableChatMessage } from "@/lib/storefront-channel";
@@ -81,8 +82,9 @@ export async function POST(request: NextRequest, { params }: Context) {
     if (existing) return { table, session, message: existing, notify: false };
 
     const { rows: [last] } = await client.query<{ sender: string }>(
-      `SELECT sender FROM messages WHERE session_id = $1 AND ($2::timestamptz IS NULL OR created_at > $2)
-       ORDER BY created_at DESC, id DESC LIMIT 1`,
+      `SELECT m.sender FROM messages m WHERE m.session_id = $1 AND ${inboxReplyMessage}
+       AND ($2::timestamptz IS NULL OR m.created_at > $2)
+       ORDER BY m.created_at DESC, m.id DESC LIMIT 1`,
       [session.id, session.inbox_cleared_at]
     );
     const { rows: [message] } = await client.query<TableChatMessage>(

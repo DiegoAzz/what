@@ -6,22 +6,22 @@ import Link from "next/link";
 import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
 import { buildModuleDefaults } from "@/lib/templates";
 import { demoProductImages } from "@/lib/demo-product-images";
-import type { OrderItem } from "@/lib/order-items";
 import { getMenuCategory, maxMenuCategoryLength, menuCategories, menuCategoryKey } from "@/lib/menu-categories";
-import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
+import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel } from "@/lib/order-fulfillment";
 import {
   maxTransferAccountLength,
   paymentMethodLabel,
   transferProviderLabels,
   transferProviders,
-  type PaymentMethod,
   type TransferAccounts,
-  type TransferProvider,
 } from "@/lib/payment-methods";
 import { isStorefrontPhone, isTableChatPhone, type StorefrontMessageUi } from "@/lib/storefront-channel";
+import { useChatSounds } from "@/lib/chat-sounds";
 import { changeChatHandoff, type ChatHandoffAction } from "@/lib/chat-media-types";
 import ChatCallControl from "@/components/ChatCallControl";
 import { ChatVoiceNote, VoiceNoteComposer } from "@/components/ChatVoiceNote";
+import OrderAttentionList from "@/components/OrderAttentionList";
+import type { DashboardOrder as Order, OrderAttentionCounts, OrderAttentionGroup, OrderPagination } from "@/lib/order-attention";
 import OrderListFilterForm from "@/components/OrderListFilterForm";
 import { defaultOrderListFilters, type OrderListFilters } from "@/lib/order-list-filters";
 import OsmLocationPicker from "@/components/OsmLocationPicker";
@@ -59,6 +59,8 @@ import {
   QrCode,
   Search,
   Phone,
+  Volume2,
+  VolumeX,
   Maximize,
   Minimize,
 } from "lucide-react";
@@ -162,6 +164,7 @@ interface ChatSession {
   advisor_requested_at?: string | null;
   advisor_media_started_at?: string | null;
   incoming_call?: boolean;
+  awaiting_reply?: boolean;
   last_interaction: string;
   last_message: string | null;
 }
@@ -180,6 +183,12 @@ function inboxContactName(session: ChatSession) {
   return session.contact_name || (isStorefrontPhone(session.phone) ? "Cliente web" : `+${session.phone.replace(/^\+/, "")}`);
 }
 
+function inboxAttentionLabel(session: ChatSession) {
+  if (session.incoming_call) return "Llamada entrante";
+  if (session.advisor_requested_at) return "Solicitud de asesor";
+  return session.awaiting_reply ? "Por responder" : "";
+}
+
 function InboxAvatar({ session }: { session: ChatSession }) {
   const initials = inboxContactName(session).split(/\s+/).slice(0, 2).map((part) => part[0]).join("");
   return (
@@ -191,26 +200,11 @@ function InboxAvatar({ session }: { session: ChatSession }) {
   );
 }
 
-interface Order {
-  id: string;
-  table_name: string | null;
-  product_name: string;
-  items?: OrderItem[];
-  receipt_id: string | null;
-  customer_phone: string;
-  type: "digital" | "fisico";
-  total: string;
-  status: string;
-  payment_method: PaymentMethod | null;
-  fulfillment_mode: OrderFulfillment | null;
-  transfer_provider: TransferProvider | null;
-  paid_at: string | null;
-  driver_name?: string | null;
-  driver_phone?: string | null;
-  delivery_driver_id?: string | null;
-  customer_data: Record<string, string>;
-  created_at: string;
-}
+type OrdersView = "attention" | "history";
+type OrdersQuery = { page: number; filters: OrderListFilters; view: OrdersView; group: OrderAttentionGroup };
+const firstOrderPage: OrderPagination = { page: 1, pages: 1, total: 0, perPage: 10 };
+const firstOrdersQuery: OrdersQuery = { page: 1, filters: defaultOrderListFilters, view: "attention", group: "all" };
+
 
 function OrderReceiptDialog({ order, imageUrl, currency, onClose, onConfirm }: {
   order: Order;
@@ -472,7 +466,10 @@ export default function ClientDashboard({
   const [selectedSessionId, setSelectedSessionId] = useState(initialInboxSession);
   const currentInboxSession = useRef(initialInboxSession);
   const [inboxSearch, setInboxSearch] = useState("");
-  const [inboxFilter, setInboxFilter] = useState<"all" | "human" | "web" | "table">("all");
+  const [inboxFilter, setInboxFilter] = useState<"all" | "pending" | "human" | "web" | "table">("all");
+  const [inboxPending, setInboxPending] = useState(0);
+  const inboxRequest = useRef(0);
+  const { enabled: inboxSounds, toggle: toggleInboxSounds, unlock: unlockInboxSounds, play: playInboxSound } = useChatSounds("inbox");
   const [inboxExpanded, setInboxExpanded] = useState(false);
   const inboxWorkspace = useRef<HTMLElement>(null);
   const nativeInboxFullscreen = useRef(false);
@@ -484,13 +481,17 @@ export default function ClientDashboard({
   const menuSession = sessions.find((session) => session.id === chatMenu?.sessionId);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
-  const [orderPagination, setOrderPagination] = useState({ page: 1, pages: 1, total: 0, perPage: 10 });
+  const [orderPagination, setOrderPagination] = useState(firstOrderPage);
   const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersView, setOrdersView] = useState<OrdersView>("attention");
+  const [attentionGroup, setAttentionGroup] = useState<OrderAttentionGroup>("all");
+  const [attention, setAttention] = useState<{ counts: OrderAttentionCounts; asOf: string } | null>(null);
   const [ordersError, setOrdersError] = useState("");
   const [orderFilterDraft, setOrderFilterDraft] = useState(defaultOrderListFilters);
   const [ordersFiltered, setOrdersFiltered] = useState(false);
   const [totalOrders, setTotalOrders] = useState(0);
-  const orderPage = useRef({ businessId, page: 1, filters: defaultOrderListFilters });
+  const orderPage = useRef({ businessId, ...firstOrdersQuery });
+  const historyPage = useRef({ businessId, page: 1, filters: defaultOrderListFilters });
   const orderRequest = useRef(0);
   const tableOrdersSeen = useRef<{ businessId: string | undefined; ids: Set<string> } | null>(null);
   const [mapOrder, setMapOrder] = useState<Order | null>(null);
@@ -558,30 +559,43 @@ export default function ClientDashboard({
     }
   }, [qSuffix]);
 
-  const loadInbox = useCallback(async () => {
-    const sessionId = currentInboxSession.current;
-    const sep = qSuffix ? "&" : "?";
-    const url = sessionId
-      ? `/api/client/inbox${qSuffix}${sep}sessionId=${encodeURIComponent(sessionId)}`
-      : `/api/client/inbox${qSuffix}`;
-    const res = await fetch(url);
-    if (res.ok) {
-      const data = await res.json();
-      setSessions(data.sessions || []);
-      if (sessionId && sessionId === currentInboxSession.current) setMessages(data.messages || []);
+  const loadInbox = useCallback(async (summary = false) => {
+    const sessionId = summary ? "" : currentInboxSession.current;
+    const params = new URLSearchParams();
+    if (businessId) params.set("businessId", businessId);
+    if (summary) params.set("summary", "1");
+    if (sessionId) params.set("sessionId", sessionId);
+    const requestId = ++inboxRequest.current;
+    try {
+      const response = await fetch(`/api/client/inbox?${params}`, { cache: "no-store" });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (requestId !== inboxRequest.current) return;
+      setInboxPending(data.pendingCount ?? 0);
+      if (!summary) {
+        setSessions(data.sessions || []);
+        if (sessionId && sessionId === currentInboxSession.current) setMessages(data.messages || []);
+      }
+    } catch {
+      // El siguiente intervalo vuelve a consultar los avisos.
     }
-  }, [qSuffix]);
+  }, [businessId]);
 
-  const loadOrders = useCallback(async (targetPage?: number, targetFilters?: OrderListFilters) => {
-    const saved = orderPage.current.businessId === businessId ? orderPage.current : { page: 1, filters: defaultOrderListFilters };
-    const page = targetPage ?? saved.page;
-    const filters = targetFilters ?? saved.filters;
-    orderPage.current = { businessId, page, filters };
+  const loadOrders = useCallback(async (target?: Partial<OrdersQuery>) => {
+    const current = orderPage.current;
+    const saved = current.businessId === businessId ? current : { ...firstOrdersQuery, view: current.view, group: current.group };
+    const { page, filters, view, group } = { ...saved, ...target };
+    orderPage.current = { businessId, page, filters, view, group };
     const requestId = ++orderRequest.current;
     const params = new URLSearchParams({ page: String(page) });
-    for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
+    if (view === "attention") {
+      params.set("view", "attention");
+      params.set("group", group);
+    } else {
+      for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
+    }
     if (businessId) params.set("businessId", businessId);
-    if (targetPage !== undefined) {
+    if (target) {
       setOrdersLoading(true);
       setOrdersError("");
     }
@@ -593,13 +607,18 @@ export default function ClientDashboard({
       }
       const data: {
         orders: Order[];
-        pagination: { page: number; pages: number; total: number; perPage: number };
+        pagination: OrderPagination;
+        attention?: { counts: OrderAttentionCounts; asOf: string };
         overallTotal: number;
         recentTables: { id: string; table_name: string }[];
       } = await response.json();
       if (requestId !== orderRequest.current) return;
-      orderPage.current = { businessId, page: data.pagination.page, filters };
-      setOrdersFiltered(Object.values(filters).some((value) => value.trim()));
+      orderPage.current = { businessId, page: data.pagination.page, filters, view, group };
+      if (view === "history") {
+        historyPage.current = { businessId, page: data.pagination.page, filters };
+        setOrdersFiltered(Object.values(filters).some((value) => value.trim()));
+      }
+      if (data.attention) setAttention(data.attention);
       setOrders(data.orders);
       setOrderPagination(data.pagination);
       setTotalOrders(data.overallTotal);
@@ -623,6 +642,23 @@ export default function ClientDashboard({
       if (requestId === orderRequest.current) setOrdersLoading(false);
     }
   }, [businessId, loadProducts, notify]);
+
+  function selectOrdersView(view: OrdersView) {
+    if (view === ordersView) return;
+    setOrdersView(view);
+    setOrders([]);
+    setOrderPagination(firstOrderPage);
+    const history = historyPage.current.businessId === businessId ? historyPage.current : firstOrdersQuery;
+    void loadOrders(view === "attention" ? { page: 1, view, group: attentionGroup } : { page: history.page, filters: history.filters, view });
+  }
+
+  function selectAttentionGroup(group: OrderAttentionGroup) {
+    if (group === attentionGroup) return;
+    setAttentionGroup(group);
+    setOrders([]);
+    setOrderPagination(firstOrderPage);
+    void loadOrders({ page: 1, group });
+  }
 
   const loadServices = useCallback(async () => {
     const res = await fetch(`/api/client/services${qSuffix}`);
@@ -684,29 +720,41 @@ export default function ClientDashboard({
     };
   }, [qSuffix]);
 
+  const inboxOpen = tab === "inbox";
+  const hasBusiness = Boolean(biz);
   useEffect(() => {
-    if (tab !== "inbox") return;
-    let cancelled = false;
-    const fetchInbox = () => {
-      const sep = qSuffix ? "&" : "?";
-      const url = selectedSessionId
-        ? `/api/client/inbox${qSuffix}${sep}sessionId=${encodeURIComponent(selectedSessionId)}`
-        : `/api/client/inbox${qSuffix}`;
-      fetch(url)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (cancelled || !data) return;
-          setSessions(data.sessions || []);
-          if (selectedSessionId) setMessages(data.messages || []);
-        });
-    };
-    fetchInbox();
-    const timer = setInterval(fetchInbox, 3500);
+    if (!hasBusiness) return;
+    const requests = inboxRequest;
+    const refresh = () => { if (!document.hidden) void loadInbox(!inboxOpen); };
+    const initial = window.setTimeout(refresh, 0);
+    const timer = window.setInterval(refresh, inboxOpen ? 3500 : 6000);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
-      cancelled = true;
-      clearInterval(timer);
+      ++requests.current;
+      window.clearTimeout(initial);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
     };
-  }, [tab, qSuffix, selectedSessionId]);
+  }, [hasBusiness, inboxOpen, selectedSessionId, loadInbox]);
+
+  useEffect(() => {
+    if (!hasBusiness || !inboxSounds) return;
+    document.addEventListener("pointerdown", unlockInboxSounds);
+    document.addEventListener("keydown", unlockInboxSounds);
+    return () => {
+      document.removeEventListener("pointerdown", unlockInboxSounds);
+      document.removeEventListener("keydown", unlockInboxSounds);
+    };
+  }, [hasBusiness, inboxSounds, unlockInboxSounds]);
+
+  const inboxHasPending = inboxPending > 0;
+  useEffect(() => {
+    if (!inboxHasPending || !inboxSounds) return;
+    const remind = () => playInboxSound("received");
+    remind();
+    const timer = window.setInterval(remind, 30000);
+    return () => window.clearInterval(timer);
+  }, [inboxHasPending, inboxSounds, playInboxSound]);
 
   useEffect(() => {
     if (tab !== "services") return;
@@ -1352,6 +1400,7 @@ export default function ClientDashboard({
     orderId: string,
     status: string,
     driverId?: string,
+    expectedStatus?: string,
   ) {
     const res = await fetch("/api/client/orders", {
       method: "PATCH",
@@ -1361,11 +1410,13 @@ export default function ClientDashboard({
         orderId,
         status,
         driverId,
+        expectedStatus,
       }),
     }).catch(() => null);
     if (!res?.ok) {
       const data = await res?.json().catch(() => null);
       notify(data?.error || "No se pudo actualizar el pedido.");
+      if (res?.status === 409) void loadOrders();
       return false;
     }
 
@@ -1415,8 +1466,8 @@ export default function ClientDashboard({
           : "Pedido actualizado"
       );
     }
-    loadOrders();
-    loadProducts();
+    void loadProducts();
+    await loadOrders();
     return true;
   }
 
@@ -1667,12 +1718,14 @@ export default function ClientDashboard({
 
   const incomingSession = sessions.find((session) => session.incoming_call && session.id !== activeSession?.id);
   const waitingSession = sessions.find((session) => isStorefrontPhone(session.phone) && session.advisor_requested_at && session.id !== activeSession?.id);
-  const attentionSession = incomingSession ?? waitingSession;
+  const attentionSession = incomingSession ?? waitingSession
+    ?? sessions.find((session) => session.awaiting_reply && session.id !== activeSession?.id);
   const callHref = dialNumber && /^\d{7,15}$/.test(dialNumber) ? `tel:+${dialNumber}` : null;
   const search = inboxSearch.trim().toLocaleLowerCase("es");
   const activeDrivers = drivers.filter(({ active }) => active);
   const visibleSessions = sessions.filter((session) => {
     const tableChat = isTableChatPhone(session.phone);
+    if (inboxFilter === "pending" && !inboxAttentionLabel(session)) return false;
     if (inboxFilter === "human" && !session.bot_paused && !session.advisor_requested_at) return false;
     if (inboxFilter === "web" && (tableChat || !isStorefrontPhone(session.phone))) return false;
     if (inboxFilter === "table" && !tableChat) return false;
@@ -1808,6 +1861,11 @@ export default function ClientDashboard({
               >
                 <Icon className="w-4 h-4" />
                 {item.label}
+                {item.id === "inbox" && inboxHasPending && (
+                  <span className="flex items-center gap-1 rounded-full bg-amber-300 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-slate-950" aria-label={`${inboxPending} por atender`}>
+                    <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-amber-800 motion-reduce:animate-none" />{inboxPending}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -3238,6 +3296,15 @@ export default function ClientDashboard({
               {inboxExpanded && <h2 className="mr-auto px-2 text-sm font-semibold">Inbox en Vivo</h2>}
               <button
                 type="button"
+                aria-pressed={inboxSounds}
+                onClick={toggleInboxSounds}
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs font-medium text-slate-200 hover:border-emerald-500/60 hover:bg-slate-800"
+              >
+                {inboxSounds ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}
+                Sonido de avisos
+              </button>
+              <button
+                type="button"
                 onClick={toggleInboxFullscreen}
                 className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs font-medium text-slate-200 hover:border-emerald-500/60 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-emerald-400"
               >
@@ -3248,7 +3315,8 @@ export default function ClientDashboard({
             {attentionSession && (
               <div role="status" className="flex shrink-0 justify-center p-2">
                 <button type="button" onClick={() => selectInboxChat(attentionSession.id)} className="flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-800 px-4 py-2 text-sm font-semibold text-white shadow-lg">
-                  <MessageSquare className="size-4 shrink-0" /> {incomingSession ? "Llamada entrante" : "Solicitud de asesor"} · {inboxContactName(attentionSession)}
+                  <span aria-hidden="true" className="size-2 shrink-0 animate-pulse rounded-full bg-amber-300 motion-reduce:animate-none" />
+                  {inboxAttentionLabel(attentionSession)} · {inboxContactName(attentionSession)}
                 </button>
               </div>
             )}
@@ -3285,7 +3353,7 @@ export default function ClientDashboard({
                     />
                   </label>
                   <div className="flex flex-wrap gap-1.5" aria-label="Filtrar conversaciones">
-                    {([["all", "Todos"], ["human", "Con asesor"], ["web", "Tienda web"], ["table", "Mesas QR"]] as const).map(([value, label]) => (
+                    {([["all", "Todos"], ["pending", "Por atender"], ["human", "Con asesor"], ["web", "Tienda web"], ["table", "Mesas QR"]] as const).map(([value, label]) => (
                       <button
                         key={value}
                         type="button"
@@ -3320,7 +3388,12 @@ export default function ClientDashboard({
                             <span className="shrink-0 text-[10px] tabular-nums text-slate-400">{formatBogotaTime(session.last_interaction)}</span>
                           </div>
                           <p className="mt-0.5 truncate text-xs text-slate-400">
-                            {session.advisor_requested_at && <span className="mr-1.5 font-semibold text-amber-300">Pide asesor</span>}
+                            {inboxAttentionLabel(session) && (
+                              <span className="mr-1.5 inline-flex items-center gap-1 font-semibold text-amber-300">
+                                <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-amber-300 motion-reduce:animate-none" />
+                                {inboxAttentionLabel(session)}
+                              </span>
+                            )}
                             {isTableChatPhone(session.phone) && <span className="mr-1.5 font-semibold text-sky-300">QR</span>}
                             {session.last_message || "Sin mensajes"}
                           </p>
@@ -3406,6 +3479,12 @@ export default function ClientDashboard({
                       </div>
                     )}
 
+                    {activeSession.awaiting_reply && (
+                      <p role="status" className="flex shrink-0 items-center gap-2 border-b border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-200">
+                        <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-amber-300 motion-reduce:animate-none" />
+                        Mensaje pendiente de respuesta
+                      </p>
+                    )}
                     <div
                       ref={inboxScroll}
                       onScroll={(event) => {
@@ -3537,10 +3616,22 @@ export default function ClientDashboard({
         {/* TAB 4: ORDERS */}
         {tab === "orders" && (biz.enable_digital || biz.enable_physical) && (
           <div className="space-y-3">
+            <nav aria-label="Vistas de pedidos" className="flex flex-wrap gap-2">
+              <button type="button" aria-pressed={ordersView === "attention"} onClick={() => selectOrdersView("attention")}
+                className="min-h-11 rounded-xl border border-slate-800 bg-slate-900 px-4 text-sm font-semibold text-slate-200 hover:bg-slate-800 aria-pressed:border-emerald-600 aria-pressed:bg-emerald-950 aria-pressed:text-emerald-200">
+                Por atender{attention ? ` (${attention.counts.all})` : ""}
+              </button>
+              <button type="button" aria-pressed={ordersView === "history"} onClick={() => selectOrdersView("history")}
+                className="min-h-11 rounded-xl border border-slate-800 bg-slate-900 px-4 text-sm font-semibold text-slate-200 hover:bg-slate-800 aria-pressed:border-emerald-600 aria-pressed:bg-emerald-950 aria-pressed:text-emerald-200">
+                Todos los pedidos
+              </button>
+            </nav>
             {biz.enable_physical && <DeliveryDrivers key={biz.id} businessId={biz.id} drivers={drivers} onChange={setDrivers} />}
 
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden" aria-busy={ordersLoading}>
-              <OrderListFilterForm value={orderFilterDraft} onChange={setOrderFilterDraft} onSearch={(filters) => { void loadOrders(1, filters); }} loading={ordersLoading} />
+              {ordersView === "history" && (
+                <OrderListFilterForm value={orderFilterDraft} onChange={setOrderFilterDraft} onSearch={(filters) => { void loadOrders({ page: 1, filters }); }} loading={ordersLoading} />
+              )}
               {orderPagination.total > 0 && (
                 <nav aria-label="Paginación de pedidos" className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2.5 text-xs">
                   <p aria-live="polite" className="text-slate-300">
@@ -3548,14 +3639,21 @@ export default function ClientDashboard({
                   </p>
                   {orderPagination.pages > 1 && (
                     <div className="flex items-center gap-2">
-                      <button type="button" disabled={ordersLoading || orderPagination.page <= 1} onClick={() => void loadOrders(orderPagination.page - 1)} className="min-h-10 rounded-lg border border-slate-700 px-3 font-semibold hover:bg-slate-800 disabled:opacity-40">Anterior</button>
+                      <button type="button" disabled={ordersLoading || orderPagination.page <= 1} onClick={() => void loadOrders({ page: orderPagination.page - 1 })} className="min-h-10 rounded-lg border border-slate-700 px-3 font-semibold hover:bg-slate-800 disabled:opacity-40">Anterior</button>
                       <span className="tabular-nums text-slate-300">Página {orderPagination.page} de {orderPagination.pages}</span>
-                      <button type="button" disabled={ordersLoading || orderPagination.page >= orderPagination.pages} onClick={() => void loadOrders(orderPagination.page + 1)} className="min-h-10 rounded-lg border border-slate-700 px-3 font-semibold hover:bg-slate-800 disabled:opacity-40">Siguiente</button>
+                      <button type="button" disabled={ordersLoading || orderPagination.page >= orderPagination.pages} onClick={() => void loadOrders({ page: orderPagination.page + 1 })} className="min-h-10 rounded-lg border border-slate-700 px-3 font-semibold hover:bg-slate-800 disabled:opacity-40">Siguiente</button>
                     </div>
                   )}
                 </nav>
               )}
               {ordersError && <p role="alert" className="px-3 py-2 text-xs text-rose-300">{ordersError}</p>}
+              {ordersView === "attention" ? (
+                <OrderAttentionList orders={orders} group={attentionGroup} counts={attention?.counts ?? null}
+                  asOf={attention?.asOf ?? ""} loading={ordersLoading || (!attention && !ordersError)} hasError={Boolean(ordersError)}
+                  currency={biz.currency} drivers={activeDrivers} onGroupChange={selectAttentionGroup} onReceipt={setReceiptOrderId}
+                  onAdvance={(order, status, driverId) => updateOrderStatus(order.id, status, driverId, status === "paid" ? undefined : order.status)}
+                />
+              ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
@@ -3730,6 +3828,7 @@ export default function ClientDashboard({
                   </tbody>
                 </table>
               </div>
+              )}
             </div>
           </div>
         )}
@@ -4399,7 +4498,11 @@ export default function ClientDashboard({
           imageUrl={`/api/tienda/${encodeURIComponent(biz.slug)}/comprobante/${receiptOrder.receipt_id}`}
           currency={biz.currency}
           onClose={() => setReceiptOrderId(null)}
-          onConfirm={() => updateOrderStatus(receiptOrder.id, "paid")}
+          onConfirm={async () => {
+            const confirmed = await updateOrderStatus(receiptOrder.id, "paid");
+            if (confirmed) setReceiptOrderId(null);
+            return confirmed;
+          }}
         />
       )}
       {mapOrder && mapOrder.customer_data?.customer_lat && mapOrder.customer_data?.customer_lng && (

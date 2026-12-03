@@ -2,32 +2,34 @@
 
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
-const preferenceKey = "whatsaas.chat.sounds";
-let tabPreference = true;
+const tabPreferences = new Map<string, boolean>();
 
-function readPreference() {
+function readPreference(key: string) {
   try {
-    const stored = localStorage.getItem(preferenceKey);
-    return stored === null ? tabPreference : stored !== "off";
+    const stored = localStorage.getItem(key);
+    return stored === null ? (tabPreferences.get(key) ?? true) : stored !== "off";
   } catch {
-    return tabPreference;
+    return tabPreferences.get(key) ?? true;
   }
 }
 
-function subscribe(listener: () => void) {
+function subscribe(key: string, listener: () => void) {
   window.addEventListener("storage", listener);
-  window.addEventListener(preferenceKey, listener);
+  window.addEventListener(key, listener);
   return () => {
     window.removeEventListener("storage", listener);
-    window.removeEventListener(preferenceKey, listener);
+    window.removeEventListener(key, listener);
   };
 }
 
-export function useChatSounds() {
-  const enabled = useSyncExternalStore(subscribe, readPreference, () => true);
+export function useChatSounds(scope: "chat" | "inbox" = "chat") {
+  const key = `whatsaas.${scope}.sounds`;
+  const watchPreference = useCallback((listener: () => void) => subscribe(key, listener), [key]);
+  const getPreference = useCallback(() => readPreference(key), [key]);
+  const enabled = useSyncExternalStore(watchPreference, getPreference, () => true);
   const audio = useRef<{ context: AudioContext; volume: GainNode } | null>(null);
   const unlock = useCallback(() => {
-    if (!readPreference()) return;
+    if (!getPreference()) return;
     try {
       if (!audio.current) {
         const Audio = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -43,7 +45,7 @@ export function useChatSounds() {
     } catch {
       // El navegador puede bloquear audio y el chat sigue disponible.
     }
-  }, []);
+  }, [getPreference]);
 
   useEffect(() => {
     if (audio.current) audio.current.volume.gain.value = enabled ? 0.12 : 0;
@@ -57,7 +59,7 @@ export function useChatSounds() {
 
   const play = useCallback((kind: "sent" | "received", delay = 0) => {
     const current = audio.current;
-    if (!readPreference() || !current || current.context.state !== "running" || document.hidden) return;
+    if (!getPreference() || !current || current.context.state !== "running" || document.hidden) return;
     const { context, volume } = current;
     const frequencies = kind === "sent" ? [440, 554] : [659, 784];
     const start = context.currentTime + delay;
@@ -75,17 +77,17 @@ export function useChatSounds() {
       oscillator.start(at);
       oscillator.stop(at + 0.09);
     });
-  }, []);
+  }, [getPreference]);
 
   function toggle() {
-    const next = !readPreference();
-    tabPreference = next;
+    const next = !getPreference();
+    tabPreferences.set(key, next);
     try {
-      localStorage.setItem(preferenceKey, next ? "on" : "off");
+      localStorage.setItem(key, next ? "on" : "off");
     } catch {
       // Conserva la preferencia en esta pestaña si no hay almacenamiento.
     }
-    window.dispatchEvent(new Event(preferenceKey));
+    window.dispatchEvent(new Event(key));
     if (next) unlock();
   }
 

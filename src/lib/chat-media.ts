@@ -2,7 +2,8 @@ import { createHmac } from "node:crypto";
 import { after } from "next/server";
 import type { PoolClient } from "pg";
 import { query, withTransaction } from "./db";
-import { advisorInboxPath, notifyAdvisorWaiting, notifyTableQuestion, sendPanelPush } from "./panel-push";
+import { inboxReplyMessage } from "./inbox-replies";
+import { advisorInboxPath, notifyAdvisorWaiting, notifyAdvisorMessage, notifyTableQuestion, sendPanelPush } from "./panel-push";
 import { tableIdPattern as uuid } from "./restaurant-table";
 import { voiceNoteLimit, type ChatCall, type ChatHandoffAction, type ChatParticipant } from "./chat-media-types";
 
@@ -106,9 +107,10 @@ async function lockChat(client: PoolClient, access: ChatAccess) {
   const { rows: [session] } = await client.query<{
     inbox_hidden: boolean;
     advisor_requested_at: string | null;
+    inbox_cleared_at: Date | null;
     advisor_media_started_at: Date | null;
   }>(
-    "SELECT inbox_hidden, advisor_requested_at, advisor_media_started_at FROM sessions WHERE id = $1 AND business_id = $2 FOR UPDATE",
+    "SELECT inbox_hidden, advisor_requested_at, inbox_cleared_at, advisor_media_started_at FROM sessions WHERE id = $1 AND business_id = $2 FOR UPDATE",
     [access.sessionId, access.businessId],
   );
   return session && (access.participant === "customer" || !session.inbox_hidden) ? session : null;
@@ -144,7 +146,7 @@ async function saveVoice(request: Request, mime: string, resolve: ResolveChat) {
     const { rows: [duplicate] } = await client.query<{ id: string }>(
       "SELECT id FROM messages WHERE session_id = $1 AND wa_message_id = $2", [sessionId, messageKey],
     );
-    if (duplicate) return { id: duplicate.id };
+    if (duplicate) return { id: duplicate.id, notify: false };
 
     const { rows: [recent] } = await client.query<{ count: number }>(
       `SELECT COUNT(*)::int AS count FROM messages
@@ -153,6 +155,13 @@ async function saveVoice(request: Request, mime: string, resolve: ResolveChat) {
     );
     if (recent.count >= 6) return "limited" as const;
 
+    const last = incoming && (await client.query<{ sender: string }>(
+      `SELECT m.sender FROM messages m WHERE m.session_id = $1 AND ${inboxReplyMessage}
+       AND ($2::timestamptz IS NULL OR m.created_at >= $2)
+       AND ($3::timestamptz IS NULL OR m.created_at > $3)
+       ORDER BY m.created_at DESC, m.id DESC LIMIT 1`,
+      [sessionId, access.tableName ? null : session.advisor_media_started_at, session.inbox_cleared_at],
+    )).rows[0];
     const { rows: [message] } = await client.query<{ id: string }>(
       `INSERT INTO messages (business_id, session_id, direction, sender, msg_type, content, wa_message_id)
        VALUES ($1, $2, $3, $4, 'audio', 'Nota de voz', $5) RETURNING id`,
@@ -160,11 +169,17 @@ async function saveVoice(request: Request, mime: string, resolve: ResolveChat) {
     );
     await client.query("INSERT INTO chat_voice_notes (message_id, media_type, bytes) VALUES ($1, $2, $3)", [message.id, mediaType, bytes]);
     await client.query("UPDATE sessions SET last_interaction = NOW(), inbox_hidden = FALSE WHERE id = $1", [sessionId]);
-    return { id: message.id };
+    return { id: message.id, notify: incoming && (!last || last.sender !== "customer") };
   });
   if (!result) return unavailable();
   if (result === "handoff") return json({ error: "La nota de voz se habilita cuando el asesor acepta tu solicitud." }, 409);
   if (result === "limited") return json({ error: "Espera un momento antes de enviar otra nota." }, 429);
+  if (result.notify) after(async () => {
+    const notice = access.tableName
+      ? notifyTableQuestion(access.businessId, sessionId, access.tableName)
+      : notifyAdvisorMessage(access.businessId, sessionId);
+    await notice.catch(() => console.error("[Aviso del panel] No se pudo avisar de la nota de voz"));
+  });
   return json({ id: result.id });
 }
 
@@ -250,8 +265,8 @@ async function updateHandoff(action: ChatHandoffAction, resolve: ResolveChat) {
     }
 
     await client.query(
-      `INSERT INTO messages (business_id, session_id, direction, sender, content)
-       VALUES ($1, $2, $3, $4, $5)`,
+      `INSERT INTO messages (business_id, session_id, direction, sender, msg_type, content)
+       VALUES ($1, $2, $3, $4, 'handoff', $5)`,
       [access.businessId, sessionId, incoming ? "inbound" : "outbound", access.participant, message],
     );
     return { notify: action === "handoff-request" };

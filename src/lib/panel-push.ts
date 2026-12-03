@@ -94,6 +94,15 @@ export async function notifyAdvisorWaiting(businessId: string, sessionId: string
   });
 }
 
+export async function notifyAdvisorMessage(businessId: string, sessionId: string) {
+  await sendPanelPush(businessId, {
+    title: "Mensaje pendiente de respuesta",
+    body: "Un cliente escribió al asesor. Toca para responder en Inbox en Vivo.",
+    url: advisorInboxPath(businessId, sessionId),
+    tag: `advisor-message-${sessionId}`,
+  });
+}
+
 export async function sendPanelPush(businessId: string, notice: { title: string; body: string; url: string; tag: string }, ttl = 86400) {
   const { rows } = await query<{ endpoint: string; encryption_key: string; auth_key: string }>(
     `SELECT p.endpoint, p.encryption_key, p.auth_key

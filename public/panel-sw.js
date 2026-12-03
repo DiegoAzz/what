@@ -5,9 +5,11 @@ self.addEventListener("push", (event) => {
   } catch {
     // Un aviso sin datos válidos abre el panel.
   }
+  const attention = /^(advisor-|table-chat-|chat-call-)/.test(data?.tag || "");
   event.waitUntil(self.registration.showNotification(data?.title || "Aviso de WhatSaaS", {
     body: data?.body || "Abre el panel para revisar tus pedidos.",
     tag: data?.tag,
+    ...(attention && { renotify: true, vibrate: [90, 70, 90] }),
     icon: "/tienda-icon-192.png",
     data: { url: data?.url || "/dashboard" },
   }));

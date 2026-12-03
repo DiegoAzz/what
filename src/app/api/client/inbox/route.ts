@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
+import { inboxReplyMessage } from "@/lib/inbox-replies";
 import { requireClientBusiness } from "@/lib/tenant";
 import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
 import { isStorefrontPhone } from "@/lib/storefront-channel";
@@ -9,16 +10,38 @@ export async function GET(request: Request) {
   const ctx = await requireClientBusiness(searchParams.get("businessId"));
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
+  const signals = `WITH signals AS (
+    SELECT s.id, s.last_interaction, s.advisor_requested_at,
+      COALESCE(c.caller = 'customer' AND c.answer_sdp IS NULL AND c.expires_at > NOW()
+        AND c.started_at >= s.advisor_media_started_at, FALSE) AS incoming_call,
+      CASE WHEN s.phone LIKE 'web:mesa-chat:%' OR s.advisor_media_started_at IS NOT NULL THEN
+        COALESCE((SELECT m.sender = 'customer' FROM messages m WHERE m.session_id = s.id
+          AND ${inboxReplyMessage}
+          AND (s.inbox_cleared_at IS NULL OR m.created_at > s.inbox_cleared_at)
+          AND (s.phone LIKE 'web:mesa-chat:%' OR m.created_at >= s.advisor_media_started_at)
+          ORDER BY m.created_at DESC, m.id DESC LIMIT 1), FALSE)
+      ELSE FALSE END AS awaiting_reply
+    FROM sessions s LEFT JOIN chat_calls c ON c.session_id = s.id
+    WHERE s.business_id = $1 AND NOT s.inbox_hidden AND s.phone NOT LIKE 'web:table:%'
+  ), marked AS (
+    SELECT *, (incoming_call OR advisor_requested_at IS NOT NULL OR awaiting_reply) AS needs_attention FROM signals
+  )`;
+  if (searchParams.get("summary") === "1") {
+    const { rows: [summary] } = await query<{ pending_count: number }>(
+      `${signals} SELECT COUNT(*)::int AS pending_count FROM marked WHERE needs_attention`, [ctx.business.id],
+    );
+    return NextResponse.json({ pendingCount: summary.pending_count });
+  }
+
   const sessionId = searchParams.get("sessionId");
-  const sessionsRes = await query(
-    `SELECT s.*,
-            COALESCE(c.caller = 'customer' AND c.answer_sdp IS NULL AND c.expires_at > NOW() AND c.started_at >= s.advisor_media_started_at, FALSE) AS incoming_call,
-            (SELECT m.content FROM messages m WHERE m.session_id = s.id AND NOT m.inbox_hidden
-               AND (s.inbox_cleared_at IS NULL OR m.created_at > s.inbox_cleared_at)
-             ORDER BY m.created_at DESC LIMIT 1) AS last_message
-     FROM sessions s LEFT JOIN chat_calls c ON c.session_id = s.id
-     WHERE s.business_id = $1 AND NOT s.inbox_hidden AND s.phone NOT LIKE 'web:table:%'
-     ORDER BY incoming_call DESC NULLS LAST, (s.advisor_requested_at IS NOT NULL) DESC, s.last_interaction DESC
+  const sessionsRes = await query<{ pending_count: number }>(
+    `${signals}
+     SELECT s.*, mark.incoming_call, mark.awaiting_reply, COUNT(*) FILTER (WHERE mark.needs_attention) OVER ()::int AS pending_count,
+       (SELECT m.content FROM messages m WHERE m.session_id = s.id AND NOT m.inbox_hidden
+          AND (s.inbox_cleared_at IS NULL OR m.created_at > s.inbox_cleared_at)
+        ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_message
+     FROM marked mark JOIN sessions s ON s.id = mark.id
+     ORDER BY mark.incoming_call DESC, (mark.advisor_requested_at IS NOT NULL) DESC, mark.awaiting_reply DESC, mark.last_interaction DESC, s.id
      LIMIT 50`,
     [ctx.business.id]
   );
@@ -37,7 +60,7 @@ export async function GET(request: Request) {
     messages = msgsRes.rows;
   }
 
-  return NextResponse.json({ sessions: sessionsRes.rows, messages });
+  return NextResponse.json({ sessions: sessionsRes.rows, messages, pendingCount: sessionsRes.rows[0]?.pending_count ?? 0 });
 }
 
 export async function POST(request: Request) {

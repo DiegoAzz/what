@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import { query, withTransaction } from "./db";
 import { formatMoney } from "./currency";
 import { itemSubtotal, orderProductNames, type OrderItem } from "./order-items";
+import { inboxReplyMessage } from "./inbox-replies";
 import type { InvoiceDetails } from "./invoice-details";
 import { orderReviewStep, readCheckoutReview, reviewAction, type CheckoutReview } from "./order-review";
 import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "./order-fulfillment";
@@ -31,7 +32,7 @@ import {
 } from "./appointments";
 import { orderWompiCheckoutUrl } from "./wompi";
 import { publishOrderReceipt } from "./share-order-receipt";
-import { advisorInboxPath, notifyAdvisorWaiting } from "./panel-push";
+import { advisorInboxPath, notifyAdvisorMessage, notifyAdvisorWaiting } from "./panel-push";
 import {
   OutboundUiMessage,
   WhatsAppSendConfig,
@@ -202,6 +203,7 @@ interface SessionRow {
   bot_paused: boolean;
   advisor_requested_at?: string | null;
   advisor_media_started_at?: string | null;
+  inbox_cleared_at?: string | null;
 }
 
 interface ProductRow {
@@ -421,6 +423,15 @@ export async function processInboundMessage(
     ? `📍 Ubicación (${input.location.lat.toFixed(5)}, ${input.location.lng.toFixed(5)}) ${input.location.address || ""}`
     : (input.textBody || "").trim();
 
+  const newestHumanMessage = input.storefront && session.advisor_media_started_at && !input.receiptId
+    ? (await query<{ sender: string }>(
+      `SELECT m.sender FROM messages m WHERE m.session_id = $1 AND ${inboxReplyMessage}
+       AND m.created_at >= $2 AND ($3::timestamptz IS NULL OR m.created_at > $3)
+       ORDER BY m.created_at DESC, m.id DESC LIMIT 1`,
+      [session.id, session.advisor_media_started_at, session.inbox_cleared_at ?? null],
+    )).rows[0]
+    : undefined;
+
   await saveMessage({
     businessId: business.id,
     sessionId: session.id,
@@ -580,6 +591,11 @@ export async function processInboundMessage(
   // Si está en modo humano y no pidió menú/reinicio, no responde el bot
   const explicitMenu = ["menu", "menú", "inicio", "reiniciar"].includes(lower);
   if (session.bot_paused && (!isResetKeyword || ((session.advisor_requested_at || session.advisor_media_started_at) && !explicitMenu))) {
+    if (input.storefront && session.advisor_media_started_at && !input.receiptId && newestHumanMessage?.sender !== "customer") {
+      after(async () => {
+        await notifyAdvisorMessage(business.id, session.id).catch(() => console.error("[Aviso del panel] No se pudo avisar del mensaje"));
+      });
+    }
     return { session, replies: [], ignoredReason: "Bot pausado (atención humana)" };
   }
 
