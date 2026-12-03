@@ -150,7 +150,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
     const page = storefront.current;
     if (!viewport || !page) return;
     const fit = () => {
-      if (viewport.scale === 1) page.style.setProperty("--store-height", `${viewport.height}px`);
+      if (viewport.scale === 1 && viewport.height > 0) page.style.setProperty("--store-height", `${viewport.height}px`);
       else page.style.removeProperty("--store-height");
     };
     fit();
@@ -434,7 +434,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   const reservationHref = reservationsEnabled ? `/tienda/${encodeURIComponent(slug)}/reservar` : null;
 
   return (
-    <main ref={storefront} className="flex h-[min(var(--store-height,100dvh),100dvh)] flex-col overflow-hidden bg-[#f4f2ee] font-sans text-[#172c3a]">
+    <main ref={storefront} className="fixed inset-0 flex max-h-[var(--store-height,100%)] flex-col overflow-hidden bg-[#f4f2ee] font-sans text-[#172c3a]">
       <header className="shrink-0 bg-[#172c3a] pt-[env(safe-area-inset-top)] text-white">
         <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-3 sm:px-6">
           <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-300 text-[#172c3a]">
