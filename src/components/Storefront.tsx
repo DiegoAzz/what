@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEve
 import Link from "next/link";
 import { CalendarDays, ChevronLeft, ChevronRight, Download, Eye, Headset, LogIn, LogOut, MessageCircle, Paperclip, ReceiptText, RotateCcw, Send, Settings, ShoppingBag, Smile, UserPlus, UserRound, Volume2, VolumeX, X } from "lucide-react";
 import { useChatSounds } from "@/lib/chat-sounds";
+import { digitalAccessLabel, digitalAccessPath, type DigitalAccess } from "@/lib/digital-delivery";
 import { formatMoney } from "@/lib/currency";
 import { orderProductNames, type OrderItem } from "@/lib/order-items";
 import type { ProductOption } from "@/lib/product-options";
@@ -38,6 +39,8 @@ type ChatOrder = {
   fulfillment_mode: OrderFulfillment | null;
   transfer_provider: TransferProvider | null;
   paid_at: string | null;
+  digital_access: DigitalAccess | null;
+  can_cancel: boolean;
 };
 type ChatState = {
   account: { name: string; email: string } | null;
@@ -752,6 +755,18 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                     </p>
                   )}
                   <div className="mt-2 flex flex-wrap gap-2">
+                    {order.can_cancel && (
+                      <a href={`/pedido/${order.id}#corregir-pedido`}
+                        className="inline-flex min-h-11 items-center rounded-lg border border-stone-300 px-2.5 text-xs font-semibold text-sky-900 hover:bg-stone-100">
+                        Corregir pedido
+                      </a>
+                    )}
+                    {order.digital_access && (
+                      <a href={digitalAccessPath(order.digital_access)} target="_blank" rel="noreferrer"
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-xs font-semibold text-slate-900 hover:bg-amber-100">
+                        <Download className="size-4" aria-hidden="true" /> {digitalAccessLabel(order.digital_access.kind)}
+                      </a>
+                    )}
                     {demo && order.status === "pending" && !order.paid_at && (
                       <button type="button" disabled={busy || loadingOrders} onClick={() => {
                         setPanel("chat");

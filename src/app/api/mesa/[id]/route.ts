@@ -1,6 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
 import { cartItemKey, itemSubtotal, resolveOrderItem, type CartItem, type OrderItem } from "@/lib/order-items";
+import { tableOrderCancellationCookie, tableOrderCancellationCookieOptions } from "@/lib/order-customer-cancellation";
 import { invalidOrderObservations, parseOrderObservations } from "@/lib/order-observations";
 import { notifyOrderCreated } from "@/lib/panel-push";
 import { maxOptionNameLength, maxOrderCents, readOptionIds, type ProductOption } from "@/lib/product-options";
@@ -129,5 +130,7 @@ export async function POST(request: Request, { params }: Context) {
         .catch(() => console.error("[Aviso de pedido en mesa] No se pudo enviar el aviso"));
     });
   }
-  return NextResponse.json({ orderId: result.orderId }, { status: result.kind === "created" ? 201 : 200 });
+  const response = NextResponse.json({ orderId: result.orderId }, { status: result.kind === "created" ? 201 : 200 });
+  response.cookies.set(tableOrderCancellationCookie(result.orderId), requestId.toLowerCase(), tableOrderCancellationCookieOptions(result.orderId));
+  return response;
 }

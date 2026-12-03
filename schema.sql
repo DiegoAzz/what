@@ -54,6 +54,14 @@ CREATE TABLE IF NOT EXISTS businesses (
 
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS demo_food_extras_added BOOLEAN NOT NULL DEFAULT FALSE;
 
+CREATE TABLE IF NOT EXISTS digital_assets (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,
+  media_type TEXT NOT NULL,
+  bytes BYTEA NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS products (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
@@ -70,6 +78,9 @@ CREATE TABLE IF NOT EXISTS products (
 );
 
 ALTER TABLE products ADD COLUMN IF NOT EXISTS order_options JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS delivery_kind TEXT CHECK (delivery_kind IN ('pdf', 'link', 'video', 'file', 'license'));
+ALTER TABLE products ADD COLUMN IF NOT EXISTS delivery_asset_id UUID REFERENCES digital_assets(id);
+ALTER TABLE products ADD COLUMN IF NOT EXISTS delivery_license TEXT;
 
 CREATE TABLE IF NOT EXISTS sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -185,6 +196,19 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS items JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+CREATE TABLE IF NOT EXISTS digital_order_deliveries (
+  order_id UUID PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  token UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  kind TEXT NOT NULL CHECK (kind IN ('pdf', 'link', 'video', 'file', 'license')),
+  url TEXT,
+  asset_id UUID REFERENCES digital_assets(id),
+  license TEXT,
+  CHECK (num_nonnulls(url, asset_id, license) = 1)
+);
+
+CREATE INDEX IF NOT EXISTS idx_digital_delivery_product_asset ON products (delivery_asset_id) WHERE delivery_asset_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_digital_delivery_order_asset ON digital_order_deliveries (asset_id) WHERE asset_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS order_receipt_alerts (
   order_id UUID PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,

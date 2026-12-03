@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
+import { customerCancellationAllowed, customerCancellationDeadline, customerOwnsTrackedOrder } from "@/lib/order-customer-cancellation";
 import type { OrderItem } from "@/lib/order-items";
 import type { OrderFulfillment } from "@/lib/order-fulfillment";
 import { orderTrackingIdPattern } from "@/lib/order-ready";
@@ -17,6 +18,12 @@ export async function GET(
 
   const res = await query<{
     id: string;
+    business_id: string;
+    business_slug: string;
+    customer_phone: string;
+    table_request_id: string | null;
+    restaurant_table_id: string | null;
+    customer_cancel_until: string | null;
     status: string;
     type: string;
     fulfillment_mode: OrderFulfillment | null;
@@ -46,6 +53,8 @@ export async function GET(
     wompi_events_secret: string | null;
   }>(
     `SELECT o.id, o.status, o.type, o.fulfillment_mode, t.name AS table_name, o.subtotal, o.shipping, o.total, o.customer_data,
+            o.business_id, b.slug AS business_slug, o.customer_phone, o.table_request_id, o.restaurant_table_id,
+            CASE WHEN ${customerCancellationAllowed} THEN ${customerCancellationDeadline} END AS customer_cancel_until,
             o.payment_method, o.transfer_provider, o.payment_ref, o.paid_at,
             o.driver_name, o.driver_phone, o.created_at, o.status_updated_at,
             p.name AS product_name, o.items,
@@ -65,6 +74,7 @@ export async function GET(
   }
 
   const r = res.rows[0];
+  const ownedPhysicalOrder = r.type === "fisico" && await customerOwnsTrackedOrder(r);
   const fullName = (r.customer_data?.nombre || "Cliente").trim();
   const firstName = fullName.split(/\s+/)[0] || "Cliente";
 
@@ -105,6 +115,10 @@ export async function GET(
       createdAt: r.created_at,
       statusUpdatedAt: r.status_updated_at,
       wompiCheckoutUrl,
+      correction: ownedPhysicalOrder ? {
+        until: r.customer_cancel_until,
+        reorderHref: r.restaurant_table_id ? `/mesa/${r.restaurant_table_id}` : `/tienda/${encodeURIComponent(r.business_slug)}`,
+      } : null,
     },
-  });
+  }, { headers: { "Cache-Control": "private, no-store" } });
 }

@@ -8,7 +8,8 @@ import { requireSuperAdmin } from "@/lib/tenant";
 import { tableIdPattern } from "@/lib/restaurant-table";
 
 const demoFields = `id, name, slug, demo_profile AS profile, expires_at AS "expiresAt",
-  (subscription_status <> 'suspended' AND expires_at > NOW()) AS active`;
+  (subscription_status <> 'suspended' AND expires_at > NOW()) AS active,
+  (subscription_status = 'suspended') AS suspended`;
 const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 
 function readDays(value: unknown) {
@@ -98,13 +99,26 @@ export async function PATCH(request: Request) {
   if (!await requireSuperAdmin()) return NextResponse.json({ error: "No autorizado." }, { status: 403 });
   const body = await request.json().catch(() => null);
   const days = readDays(body?.days);
-  if (typeof body?.id !== "string" || !tableIdPattern.test(body.id) || days === null) {
+  const status = body?.action === "suspend" ? "suspended" : body?.action === "resume" ? "trial" : null;
+  if (typeof body?.id !== "string" || !tableIdPattern.test(body.id) || (body.action === undefined ? days === null : !status || body.days !== undefined)) {
     return NextResponse.json({ error: "Revisa la demo y la duración solicitada." }, { status: 400 });
   }
   const { rows: [demo] } = await query<SalesDemo>(
-    `UPDATE businesses SET expires_at = NOW() + $2::int * INTERVAL '24 hours', subscription_status = 'trial'
+    `UPDATE businesses
+     SET expires_at = COALESCE(NOW() + $2::int * INTERVAL '24 hours', expires_at),
+         subscription_status = COALESCE($3, subscription_status)
      WHERE id = $1 AND demo_profile IS NOT NULL RETURNING ${demoFields}`,
-    [body.id, days],
+    [body.id, days, status],
   );
   return demo ? NextResponse.json({ demo }, privateResponse) : NextResponse.json({ error: "Demo no encontrada." }, { status: 404 });
+}
+
+export async function DELETE(request: Request) {
+  if (!await requireSuperAdmin()) return NextResponse.json({ error: "No autorizado." }, { status: 403 });
+  const body = await request.json().catch(() => null);
+  if (typeof body?.id !== "string" || !tableIdPattern.test(body.id)) {
+    return NextResponse.json({ error: "Selecciona una demo válida." }, { status: 400 });
+  }
+  const { rowCount } = await query("DELETE FROM businesses WHERE id = $1 AND demo_profile IS NOT NULL", [body.id]);
+  return rowCount ? NextResponse.json({ ok: true }, privateResponse) : NextResponse.json({ error: "Demo no encontrada." }, { status: 404 });
 }

@@ -2,6 +2,7 @@ import { after, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { demoProductImages } from "@/lib/demo-product-images";
 import { fulfillOrderPaid, processInboundMessage } from "@/lib/funnel";
+import { customerCancellationAllowed } from "@/lib/order-customer-cancellation";
 import { invalidOrderObservations, parseOrderObservations } from "@/lib/order-observations";
 import type { CartItem } from "@/lib/order-items";
 import { readCheckoutReview, reviewAction } from "@/lib/order-review";
@@ -59,8 +60,11 @@ async function readOrderHistory(businessId: string, sessionId: string, requested
   const page = Number.isSafeInteger(requested) && requested > 0 ? Math.min(requested, pages) : 1;
   const orders = await query(
     `SELECT o.id, o.items, p.name AS product_name, o.total, o.status, o.fulfillment_mode,
-            o.payment_method, o.transfer_provider, o.paid_at, o.created_at
+            o.payment_method, o.transfer_provider, o.paid_at, o.created_at,
+            (${customerCancellationAllowed}) AS can_cancel,
+            CASE WHEN d.token IS NOT NULL THEN jsonb_build_object('token', d.token, 'kind', d.kind) END AS digital_access
      FROM orders o JOIN products p ON p.id = o.product_id
+     LEFT JOIN digital_order_deliveries d ON d.order_id = o.id AND o.paid_at IS NOT NULL AND o.status <> 'cancelled'
      WHERE o.business_id = $1 AND o.session_id = $2
      ORDER BY o.created_at DESC, o.id DESC LIMIT $3 OFFSET $4`,
     [businessId, sessionId, limit, (page - 1) * limit]

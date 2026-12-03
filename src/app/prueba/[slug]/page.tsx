@@ -11,10 +11,11 @@ export const metadata: Metadata = { title: "Demo de WhatSaaS", robots: { index: 
 export default async function SalesDemoPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   const { rows: [demo] } = await query<{
-    name: string; expires_at: string; active: boolean; table_id: string | null; enable_appointments: boolean;
+    name: string; expires_at: string; active: boolean; suspended: boolean; table_id: string | null; enable_appointments: boolean;
   }>(
     `SELECT b.name, b.expires_at, b.enable_appointments,
          (b.subscription_status <> 'suspended' AND b.expires_at > NOW()) AS active,
+         (b.subscription_status = 'suspended') AS suspended,
          (SELECT t.id FROM restaurant_tables t WHERE t.business_id = b.id AND t.active ORDER BY t.name LIMIT 1) AS table_id
      FROM businesses b WHERE b.slug = $1 AND b.demo_profile IS NOT NULL`,
     [slug],
@@ -45,7 +46,10 @@ export default async function SalesDemoPage({ params }: { params: Promise<{ slug
               ))}
             </div>
           </>
-        ) : <p className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-100">Esta demo ya venció. Pide una nueva vigencia a quien te compartió el enlace.</p>}
+        ) : <p className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-100">
+          {demo.suspended ? "Esta demo está suspendida. Contacta a quien te compartió el enlace para solicitar acceso."
+            : "Esta demo ya venció. Pide una nueva vigencia a quien te compartió el enlace."}
+        </p>}
       </div>
     </main>
   );

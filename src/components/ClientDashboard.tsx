@@ -6,6 +6,7 @@ import Link from "next/link";
 import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
 import { buildModuleDefaults } from "@/lib/templates";
 import { demoProductImages } from "@/lib/demo-product-images";
+import { digitalDeliveryKinds, legacyDigitalDeliveryKind, maxDigitalFileBytes, maxDigitalFileMB, type DigitalDeliveryKind } from "@/lib/digital-delivery";
 import { getMenuCategory, maxMenuCategoryLength, menuCategories, menuCategoryKey } from "@/lib/menu-categories";
 import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel } from "@/lib/order-fulfillment";
 import { orderItemKey, orderItemOptions } from "@/lib/order-items";
@@ -38,6 +39,7 @@ import RestaurantTables from "@/components/RestaurantTables";
 import ReservationDashboard from "@/components/ReservationDashboard";
 import InvoiceDetailsSettings from "@/components/InvoiceDetailsSettings";
 import DeliveryDrivers, { DeliveryDispatch } from "@/components/DeliveryDrivers";
+import DigitalProductFields, { emptyDigitalProduct } from "@/components/DigitalProductFields";
 import type { DeliveryDriver } from "@/lib/delivery-drivers";
 import type { InvoiceDetails } from "@/lib/invoice-details";
 import {
@@ -159,6 +161,9 @@ interface Product {
   long_desc: string;
   image_url: string | null;
   delivery_url: string | null;
+  delivery_kind: DigitalDeliveryKind | null;
+  delivery_filename?: string | null;
+  delivery_license: string | null;
   active: boolean;
   menu_category?: string | null;
   order_options?: ProductOption[];
@@ -552,7 +557,8 @@ export default function ClientDashboard({
   const [pOptions, setPOptions] = useState<{ id: string; name: string; extra: string }[]>([]);
   const [pLong, setPLong] = useState("");
   const [pImageUrl, setPImageUrl] = useState("");
-  const [pDelivery, setPDelivery] = useState("");
+  const [pDelivery, setPDelivery] = useState(emptyDigitalProduct);
+  const [savingProduct, setSavingProduct] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
 
   // Simulator state (multi-customer threads keyed by phone)
@@ -990,57 +996,84 @@ export default function ClientDashboard({
     setPOptions((p.order_options ?? []).map(({ id, name, extraCents }) => ({ id, name, extra: String(extraCents / 100) })));
     setPLong(p.long_desc);
     setPImageUrl(p.image_url || "");
-    setPDelivery(p.delivery_url || "");
+    setPDelivery({
+      kind: p.delivery_kind ?? legacyDigitalDeliveryKind(p.delivery_url),
+      source: p.delivery_filename ? "file" : "link",
+      url: p.delivery_url ?? "", filename: p.delivery_filename ?? "", file: null, license: p.delivery_license ?? "",
+    });
     setShowAddProd(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   async function addProduct(e: React.FormEvent) {
     e.preventDefault();
+    if (savingProduct) return;
     const isEdit = Boolean(editingProductId);
-    const res = await fetch("/api/client/products", {
-      method: isEdit ? "PATCH" : "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        businessId,
-        ...(isEdit ? { id: editingProductId } : {}),
-        name: pName,
-        type: pType,
-        price: Number(pPrice),
-        ...(!isEdit ? { stock: Number(pStock) } : Number(pStock) !== stockAtEdit.current
-          ? { stock: Number(pStock), expectedStock: stockAtEdit.current }
-          : {}),
-        short_desc: pShort,
-        ...(pType === "fisico" ? {
-          menu_category: pCategory,
-          order_options: pOptions.map(({ id, name, extra }) => ({ id, name, extraCents: Math.round(Number(extra) * 100) })),
-        } : {}),
-        long_desc: pLong,
-        image_url: pImageUrl || null,
-        delivery_url: pDelivery,
-      }),
-    });
-    if (!res.ok) {
-      const d = await res.json();
-      if (res.status === 409 && typeof d.stock === "number") {
-        stockAtEdit.current = d.stock;
-        setPStock(String(d.stock));
-        void loadProducts();
-      }
-      notify(d.error || "Error guardando producto");
+    const file = pType === "digital" && pDelivery.source === "file" ? pDelivery.file : null;
+    if (file && file.size > maxDigitalFileBytes) {
+      notify(`El archivo de entrega puede pesar hasta ${maxDigitalFileMB} MB`);
       return;
     }
-    setShowAddProd(false);
-    setEditingProductId(null);
-    setPName("");
-    setPShort("");
-    setPCategory("");
-    setPOptions([]);
-    setPLong("");
-    setPImageUrl("");
-    setPDelivery("");
-    notify(isEdit ? "Producto actualizado" : "Producto guardado en catálogo");
-    loadProducts();
+    const product = {
+      businessId,
+      ...(isEdit ? { id: editingProductId } : {}),
+      name: pName,
+      type: pType,
+      price: Number(pPrice),
+      ...(!isEdit ? { stock: Number(pStock) } : Number(pStock) !== stockAtEdit.current
+        ? { stock: Number(pStock), expectedStock: stockAtEdit.current }
+        : {}),
+      short_desc: pShort,
+      ...(pType === "fisico" ? {
+        menu_category: pCategory,
+        order_options: pOptions.map(({ id, name, extra }) => ({ id, name, extraCents: Math.round(Number(extra) * 100) })),
+      } : {}),
+      long_desc: pLong,
+      image_url: pImageUrl || null,
+      ...(pType === "digital" ? {
+        delivery_kind: pDelivery.kind,
+        delivery_url: pDelivery.source === "link" ? pDelivery.url : null,
+        delivery_license: pDelivery.license,
+        keep_delivery_asset: pDelivery.source === "file" && Boolean(pDelivery.filename),
+      } : {}),
+    };
+    const form = file ? new FormData() : null;
+    if (form && file) {
+      form.set("product", JSON.stringify(product));
+      form.set("deliveryFile", file);
+    }
+    setSavingProduct(true);
+    try {
+      const res = await fetch("/api/client/products", {
+        method: isEdit ? "PATCH" : "POST",
+        ...(form ? { body: form } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(product) }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => null);
+        if (res.status === 409 && typeof d?.stock === "number") {
+          stockAtEdit.current = d.stock;
+          setPStock(String(d.stock));
+          void loadProducts();
+        }
+        notify(d?.error || "Error guardando producto");
+        return;
+      }
+      setShowAddProd(false);
+      setEditingProductId(null);
+      setPName("");
+      setPShort("");
+      setPCategory("");
+      setPOptions([]);
+      setPLong("");
+      setPImageUrl("");
+      setPDelivery(emptyDigitalProduct);
+      notify(isEdit ? "Producto actualizado" : "Producto guardado en catálogo");
+      void loadProducts();
+    } catch {
+      notify("No se pudo guardar el producto. Revisa la conexión e inténtalo de nuevo.");
+    } finally {
+      setSavingProduct(false);
+    }
   }
 
   async function loadFastFoodDemo() {
@@ -2036,13 +2069,14 @@ export default function ClientDashboard({
                       setPCategory("");
                       setPLong("");
                       setPImageUrl("");
-                      setPDelivery("");
+                      setPDelivery(emptyDigitalProduct);
                     } else {
                       setEditingProductId(null);
                       setShowAddProd((v) => !v);
                     }
                   }}
-                  className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                  disabled={savingProduct}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <Plus className="w-4 h-4" />
                   Agregar Producto
@@ -2060,8 +2094,9 @@ export default function ClientDashboard({
                 </div>
                 <div className="grid md:grid-cols-4 gap-3">
                   <div>
-                    <label className="block text-slate-400 mb-1">Nombre *</label>
+                    <label htmlFor="product-name" className="block text-slate-400 mb-1">Nombre *</label>
                     <input
+                      id="product-name"
                       required
                       value={pName}
                       onChange={(e) => setPName(e.target.value)}
@@ -2069,8 +2104,9 @@ export default function ClientDashboard({
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-400 mb-1">Tipo *</label>
+                    <label htmlFor="product-type" className="block text-slate-400 mb-1">Tipo *</label>
                     <select
+                      id="product-type"
                       value={pType}
                       onChange={(e) => setPType(e.target.value as "digital" | "fisico")}
                       className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
@@ -2090,7 +2126,7 @@ export default function ClientDashboard({
                       className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
                     />
                   </div>
-                  {pType === "fisico" ? (
+                  {pType === "fisico" && (
                     <div>
                       <label className="block text-slate-400 mb-1">Stock</label>
                       <input
@@ -2100,35 +2136,9 @@ export default function ClientDashboard({
                         className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
                       />
                     </div>
-                  ) : (
-                    <div>
-                      <label className="block text-slate-400 mb-1">Link o PDF de entrega</label>
-                      <div className="flex gap-1.5">
-                        <input
-                          value={pDelivery}
-                          onChange={(e) => setPDelivery(e.target.value)}
-                          placeholder="URL o sube PDF →"
-                          className="flex-1 min-w-0 px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700"
-                        />
-                        <label className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 cursor-pointer flex items-center gap-1 shrink-0">
-                          <FileText className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>PDF</span>
-                          <input
-                            type="file"
-                            accept="application/pdf,.pdf"
-                            className="hidden"
-                            onChange={async (e) => {
-                              const f = e.target.files?.[0];
-                              if (!f) return;
-                              const url = await uploadMediaFile(f);
-                              if (url) setPDelivery(url);
-                            }}
-                          />
-                        </label>
-                      </div>
-                    </div>
                   )}
                 </div>
+                {pType === "digital" && <DigitalProductFields value={pDelivery} onChange={setPDelivery} />}
                 {pType === "fisico" && (
                   <div className="space-y-1">
                     <label htmlFor="product-menu-category" className="block text-slate-400">Categoría del menú QR</label>
@@ -2208,10 +2218,11 @@ export default function ClientDashboard({
                   </div>
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">
+                  <label htmlFor="product-short-description" className="block text-slate-400 mb-1">
                     Descripción corta para menú WhatsApp (máx 72 caracteres) *
                   </label>
                   <input
+                    id="product-short-description"
                     required
                     maxLength={72}
                     value={pShort}
@@ -2220,8 +2231,9 @@ export default function ClientDashboard({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-400 mb-1">Descripción completa (Pitch) *</label>
+                  <label htmlFor="product-description" className="block text-slate-400 mb-1">Descripción completa (Pitch) *</label>
                   <textarea
+                    id="product-description"
                     required
                     rows={2}
                     value={pLong}
@@ -2232,9 +2244,11 @@ export default function ClientDashboard({
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
+                    disabled={savingProduct}
                     onClick={() => {
                       setShowAddProd(false);
                       setEditingProductId(null);
+                      setPDelivery(emptyDigitalProduct);
                     }}
                     className="px-3 py-1.5 rounded-lg border border-slate-700 cursor-pointer"
                   >
@@ -2242,9 +2256,10 @@ export default function ClientDashboard({
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
+                    disabled={savingProduct}
+                    className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    {editingProductId ? "Actualizar Producto" : "Guardar"}
+                    {savingProduct ? "Guardando…" : editingProductId ? "Actualizar Producto" : "Guardar"}
                   </button>
                 </div>
               </form>
@@ -2287,12 +2302,13 @@ export default function ClientDashboard({
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
                     <span className="text-slate-400 truncate max-w-[230px]">
                       {p.type === "digital"
-                        ? `Entrega: ${p.delivery_url || "Sin URL"}`
+                        ? `Entrega: ${p.delivery_kind || p.delivery_url ? digitalDeliveryKinds[p.delivery_kind ?? legacyDigitalDeliveryKind(p.delivery_url)] : "Sin configurar"}`
                         : `Stock: ${p.stock} · ${getMenuCategory(p)}`}
                     </span>
                     <div className="flex items-center gap-3">
                       <button
                         type="button"
+                        disabled={savingProduct}
                         onClick={() => startEditProduct(p)}
                         className="text-slate-200 hover:text-white hover:underline cursor-pointer font-medium"
                       >
@@ -2318,28 +2334,6 @@ export default function ClientDashboard({
                           }}
                         />
                       </label>
-                      {p.type === "digital" && (
-                        <label className="text-amber-300 hover:underline cursor-pointer">
-                          + PDF
-                          <input
-                            type="file"
-                            accept="application/pdf,.pdf"
-                            className="hidden"
-                            onChange={async (e) => {
-                              const f = e.target.files?.[0];
-                              if (!f) return;
-                              const url = await uploadMediaFile(f);
-                              if (!url) return;
-                              await fetch("/api/client/products", {
-                                method: "PATCH",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ businessId, id: p.id, delivery_url: url }),
-                              });
-                              loadProducts();
-                            }}
-                          />
-                        </label>
-                      )}
                       <button
                         onClick={() => toggleProduct(p)}
                         className="text-emerald-400 hover:underline cursor-pointer"

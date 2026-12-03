@@ -1,6 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
 import { fulfillOrderPaid } from "@/lib/funnel";
+import { restoreReservedTableStock } from "@/lib/order-customer-cancellation";
 import { isLocalFulfillment, orderCompletedLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { readOrderListFilters } from "@/lib/order-list-filters";
 import { orderAttentionGroups, type OrderAttentionGroup, type OrderPanelAlert } from "@/lib/order-attention";
@@ -266,11 +267,7 @@ export async function PATCH(request: Request) {
       );
       if (!order) return false;
       await client.query("DELETE FROM order_ready_push_subscriptions WHERE order_id = $1", [orderId]);
-      for (const item of [...order.items].sort((a, b) => a.productId.localeCompare(b.productId))) {
-        await client.query("UPDATE products SET stock = stock + $2 WHERE id = $1 AND business_id = $3", [
-          item.productId, item.quantity, ctx.business.id,
-        ]);
-      }
+      await restoreReservedTableStock(client, ctx.business.id, order.items);
       return true;
     });
     return cancelled
@@ -295,6 +292,7 @@ export async function PATCH(request: Request) {
            driver_name = COALESCE((SELECT name FROM selected_driver), $3, driver_name),
            driver_phone = COALESCE((SELECT phone FROM selected_driver), $4, driver_phone)
        WHERE id = $1 AND business_id = $6
+         AND status <> 'cancelled'
          AND ($7::text IS NULL OR status = $7)
          AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM selected_driver))
          AND ($2 <> 'on_the_way' OR status IN ('pending', 'paid', 'preparing', 'ready') OR (

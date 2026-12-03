@@ -9,7 +9,7 @@ export const salesDemoProfiles = [
 ] as const;
 
 export type SalesDemoProfile = (typeof salesDemoProfiles)[number]["id"];
-export type SalesDemo = { id: string; name: string; slug: string; profile: SalesDemoProfile; expiresAt: string; active: boolean };
+export type SalesDemo = { id: string; name: string; slug: string; profile: SalesDemoProfile; expiresAt: string; active: boolean; suspended: boolean };
 export const maxSalesDemoDays = 365;
 
 export function salesDemoPath(slug: string) {

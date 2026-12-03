@@ -9,6 +9,7 @@ import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderR
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import { CheckCircle2, Clock, CreditCard, MapPin, Package, Phone, Truck, Utensils, UtensilsCrossed } from "lucide-react";
 import OrderReadyAlert from "@/components/OrderReadyAlert";
+import CustomerOrderCorrection, { type OrderCorrection } from "@/components/CustomerOrderCorrection";
 
 const OsmDeliveryMap = dynamic(() => import("@/components/OsmDeliveryMap"), { ssr: false });
 
@@ -43,6 +44,7 @@ interface TrackOrder {
   paymentMethod: PaymentMethod | null;
   transferProvider: TransferProvider | null;
   paidAt: string | null;
+  correction: OrderCorrection | null;
 }
 
 const STEPS = [
@@ -245,6 +247,11 @@ export default function PublicOrderTrackerPage() {
                 ? `⏳ El negocio recibió tu pedido. ${pickup ? "Paga en efectivo al recogerlo." : local ? "Paga en efectivo en el local." : "Paga en efectivo al recibirlo."}`
                 : "⏳ Tu pedido fue recibido y está esperando confirmación de pago o aceptación del local."}
             </div>
+          )}
+
+          {order.correction && (
+            <CustomerOrderCorrection key={`correction-${order.id}`} orderId={order.id} correction={order.correction} status={order.status}
+              onCancelled={() => refresh.current?.()} />
           )}
 
           {order.fulfillmentMode && (

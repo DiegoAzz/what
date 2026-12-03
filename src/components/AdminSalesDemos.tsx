@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { Copy, ExternalLink, MessageCircle, Plus } from "lucide-react";
+import { Copy, ExternalLink, MessageCircle, PauseCircle, PlayCircle, Plus, Trash2 } from "lucide-react";
 import { maxSalesDemoDays, salesDemoExpiration, salesDemoPath, salesDemoProfiles, type SalesDemo, type SalesDemoProfile } from "@/lib/sales-demos";
 
 const inputStyle = "min-h-10 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm focus:border-emerald-400 focus:outline-none";
@@ -14,6 +14,7 @@ export default function AdminSalesDemos() {
   const [days, setDays] = useState("2");
   const [pending, setPending] = useState(false);
   const [editing, setEditing] = useState<{ id: string; days: string } | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [manualCopy, setManualCopy] = useState("");
@@ -50,9 +51,35 @@ export default function AdminSalesDemos() {
       setDemos((current) => [demo, ...(current ?? []).filter(({ id }) => id !== demo.id)]);
       setEditing(null);
       if (!change) setName("");
-      setStatus(change ? "Vigencia actualizada. El enlace sigue funcionando." : "Demo creada. Ya puedes compartir el enlace.");
+      setStatus(change ? "Vigencia actualizada." : "Demo creada. Ya puedes compartir el enlace.");
     } catch (cause) {
       setError(cause instanceof Error && cause.name === "Error" ? cause.message : "No se pudo guardar la demo.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function manageDemo(demo: SalesDemo, action: "suspend" | "resume" | "delete") {
+    if (pending) return;
+    setPending(true);
+    setError("");
+    setStatus("");
+    try {
+      const response = await fetch("/api/admin/demos", {
+        method: action === "delete" ? "DELETE" : "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(action === "delete" ? { id: demo.id } : { id: demo.id, action }),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.error || "No se pudo actualizar la demo.");
+      setDemos((current) => (current ?? []).flatMap((item) => item.id !== demo.id ? [item] : data.demo ? [data.demo] : []));
+      setDeleting(null);
+      setEditing(null);
+      setManualCopy("");
+      setStatus(action === "delete" ? "Demo eliminada." : action === "suspend" ? "Demo suspendida. El enlace quedó deshabilitado."
+        : data.demo.active ? "Demo reactivada. Puedes usar el mismo enlace." : "Demo reactivada. Actualiza la vigencia para recuperar el acceso.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudo actualizar la demo.");
     } finally {
       setPending(false);
     }
@@ -106,14 +133,14 @@ export default function AdminSalesDemos() {
       {Boolean(demos?.length) && (
         <ul className="max-h-[32rem] divide-y divide-slate-800 overflow-y-auto border-t border-slate-800">
           {demos?.map((demo) => (
-            <li key={demo.id} className="grid gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+            <li key={demo.id} className="grid gap-2 py-3 lg:grid-cols-[minmax(10rem,1fr)_minmax(0,auto)] lg:items-center">
               <div className="min-w-0">
                 <h3 className="break-words text-sm font-semibold">{demo.name}</h3>
                 <p className="mt-1 text-xs text-slate-400">
-                  {salesDemoProfiles.find(({ id }) => id === demo.profile)?.label} · {demo.active ? "Vence" : "Venció"} {salesDemoExpiration(demo.expiresAt)} (Colombia)
+                  {salesDemoProfiles.find(({ id }) => id === demo.profile)?.label} · {demo.suspended ? "Suspendida · Vigencia hasta" : demo.active ? "Vence" : "Venció"} {salesDemoExpiration(demo.expiresAt)} (Colombia)
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
+              <div className="flex flex-wrap items-center gap-1.5 lg:justify-end">
                 {demo.active && <>
                   <a href={salesDemoPath(demo.slug)} target="_blank" rel="noreferrer" className={buttonStyle}>
                     <ExternalLink className="size-3.5" /> Abrir demo
@@ -125,10 +152,23 @@ export default function AdminSalesDemos() {
                     <MessageCircle className="size-3.5" /> Compartir por WhatsApp
                   </button>
                 </>}
-                <button type="button" className={buttonStyle} disabled={pending} onClick={() => setEditing({ id: demo.id, days: "2" })}>Cambiar vigencia</button>
+                <button type="button" className={buttonStyle} disabled={pending} onClick={() => {
+                  setDeleting(null);
+                  setEditing({ id: demo.id, days: "2" });
+                }}>Cambiar vigencia</button>
+                <button type="button" className={buttonStyle} disabled={pending} onClick={() => void manageDemo(demo, demo.suspended ? "resume" : "suspend")}>
+                  {demo.suspended ? <PlayCircle className="size-4" aria-hidden="true" /> : <PauseCircle className="size-4" aria-hidden="true" />}
+                  {demo.suspended ? "Reactivar" : "Suspender"}
+                </button>
+                <button type="button" className={`${buttonStyle} text-rose-300`} disabled={pending} aria-expanded={deleting === demo.id} onClick={() => {
+                  setEditing(null);
+                  setDeleting(demo.id);
+                }}>
+                  <Trash2 className="size-4" aria-hidden="true" /> Eliminar
+                </button>
               </div>
               {editing?.id === demo.id && (
-                <form onSubmit={(event) => void saveDemo(event, editing)} className="flex flex-wrap items-end gap-2 rounded-lg bg-slate-950 p-2 sm:col-span-2">
+                <form onSubmit={(event) => void saveDemo(event, editing)} className="flex flex-wrap items-end gap-2 rounded-lg bg-slate-950 p-2 lg:col-span-2">
                   <label className="grid gap-1 text-xs text-slate-300">
                     Días desde hoy
                     <input type="number" required min={1} max={maxSalesDemoDays} value={editing.days}
@@ -137,6 +177,16 @@ export default function AdminSalesDemos() {
                   <button type="submit" disabled={pending} className={buttonStyle}>Guardar vigencia</button>
                   <button type="button" disabled={pending} className={buttonStyle} onClick={() => setEditing(null)}>Cancelar</button>
                 </form>
+              )}
+              {deleting === demo.id && (
+                <div role="group" aria-label="Confirmar eliminación" className="flex flex-wrap items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3 lg:col-span-2">
+                  <p className="min-w-48 flex-1 text-xs text-rose-100">Se eliminarán de forma permanente «{demo.name}» y sus datos de prueba.</p>
+                  <button type="button" disabled={pending} className={buttonStyle} onClick={() => setDeleting(null)}>Cancelar</button>
+                  <button type="button" disabled={pending} onClick={() => void manageDemo(demo, "delete")}
+                    className="min-h-10 rounded-lg bg-rose-700 px-3 text-xs font-semibold text-white hover:bg-rose-600 disabled:opacity-55">
+                    Eliminar definitivamente
+                  </button>
+                </div>
               )}
             </li>
           ))}

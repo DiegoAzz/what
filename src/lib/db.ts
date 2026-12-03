@@ -164,6 +164,14 @@ WHERE enable_digital = FALSE
   AND enable_appointments = TRUE
   AND welcome_message ILIKE '%tipo de producto te interesa%';
 
+CREATE TABLE IF NOT EXISTS digital_assets (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,
+  media_type TEXT NOT NULL,
+  bytes BYTEA NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS products (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
@@ -182,6 +190,9 @@ CREATE TABLE IF NOT EXISTS products (
 ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url TEXT;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS menu_category TEXT;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS order_options JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS delivery_kind TEXT CHECK (delivery_kind IN ('pdf', 'link', 'video', 'file', 'license'));
+ALTER TABLE products ADD COLUMN IF NOT EXISTS delivery_asset_id UUID REFERENCES digital_assets(id);
+ALTER TABLE products ADD COLUMN IF NOT EXISTS delivery_license TEXT;
 
 CREATE TABLE IF NOT EXISTS sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -379,6 +390,19 @@ CREATE INDEX IF NOT EXISTS idx_orders_open_panel_alerts ON orders (business_id, 
   WHERE panel_alert_at IS NOT NULL AND panel_reviewed_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_table_order_request ON orders (restaurant_table_id, table_request_id)
   WHERE restaurant_table_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS digital_order_deliveries (
+  order_id UUID PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  token UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  kind TEXT NOT NULL CHECK (kind IN ('pdf', 'link', 'video', 'file', 'license')),
+  url TEXT,
+  asset_id UUID REFERENCES digital_assets(id),
+  license TEXT,
+  CHECK (num_nonnulls(url, asset_id, license) = 1)
+);
+
+CREATE INDEX IF NOT EXISTS idx_digital_delivery_product_asset ON products (delivery_asset_id) WHERE delivery_asset_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_digital_delivery_order_asset ON digital_order_deliveries (asset_id) WHERE asset_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS order_receipt_alerts (
   order_id UUID PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,

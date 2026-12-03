@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { after } from "next/server";
 import type { PoolClient } from "pg";
 import { query, withTransaction } from "./db";
+import { digitalAccessLabel, digitalAccessPath, digitalDeliveryKinds, type DigitalAccess } from "./digital-delivery";
+import { productDigitalDelivery, snapshotDigitalDelivery, type DigitalDeliveryFields } from "./digital-delivery-server";
 import { formatMoney } from "./currency";
 import { cartItemKey, itemSubtotal, orderItemLabel, orderItemOptions, orderProductNames, resolveOrderItem, type CartItem, type OrderItem } from "./order-items";
 import { invalidOrderObservations, parseOrderObservations } from "./order-observations";
@@ -209,7 +211,7 @@ interface SessionRow {
   inbox_cleared_at?: string | null;
 }
 
-interface ProductRow {
+interface ProductRow extends DigitalDeliveryFields {
   id: string;
   name: string;
   type: "digital" | "fisico";
@@ -218,7 +220,6 @@ interface ProductRow {
   short_desc: string;
   long_desc: string;
   image_url: string | null;
-  delivery_url: string | null;
   active: boolean;
   order_options?: ProductOption[];
 }
@@ -917,7 +918,7 @@ export async function processInboundMessage(
 
   if (
     (input.interactiveId === "VER_MI_PEDIDO" || (!input.interactiveId && isOrderStatusKeyword)) &&
-    business.enable_physical !== false
+    (business.enable_physical !== false || business.enable_digital !== false)
   ) {
     const ordRes = await query<{
       id: string;
@@ -930,11 +931,15 @@ export async function processInboundMessage(
       driver_name: string | null;
       product_name: string;
       items: OrderItem[];
+      type: "digital" | "fisico";
+      digital_access: DigitalAccess | null;
     }>(
       `SELECT o.id, o.status, o.total, o.payment_method, o.transfer_provider, o.fulfillment_mode,
-              o.paid_at, o.driver_name, o.items, p.name AS product_name
+              o.paid_at, o.driver_name, o.items, p.name AS product_name, o.type,
+              CASE WHEN d.token IS NOT NULL THEN jsonb_build_object('token', d.token, 'kind', d.kind) END AS digital_access
        FROM orders o
        JOIN products p ON p.id = o.product_id
+       LEFT JOIN digital_order_deliveries d ON d.order_id = o.id AND o.paid_at IS NOT NULL
        WHERE o.business_id = $1 AND o.customer_phone = $2 AND o.status <> 'cancelled'
        ORDER BY o.created_at DESC
        LIMIT 1`,
@@ -957,11 +962,12 @@ export async function processInboundMessage(
       ready: `✅ ${orderReadyLabel(ord.fulfillment_mode)}`,
       on_the_way: "🛵 Domiciliario en camino",
       shipped: "🛵 Enviado / En camino",
-      delivered: `✅ ${orderCompletedLabel(ord.fulfillment_mode)}`,
+      delivered: ord.type === "digital" ? "✅ Entrega digital disponible" : `✅ ${orderCompletedLabel(ord.fulfillment_mode)}`,
     };
     const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
-    const trackLine =
-      local || business.delivery_tracking_enabled !== false
+    const trackLine = ord.type === "digital"
+      ? ord.digital_access ? `\n${digitalAccessLabel(ord.digital_access.kind)}:\n${appBase}${digitalAccessPath(ord.digital_access)}` : ""
+      : local || business.delivery_tracking_enabled !== false
         ? `\n📍 Seguimiento en vivo:\n${appBase}/pedido/${ord.id}`
         : "";
     const driverLine = ord.driver_name ? `\n🛵 Domiciliario: *${ord.driver_name}*` : "";
@@ -1604,7 +1610,8 @@ export async function processInboundMessage(
     const prodRes = await query<ProductRow>(
       `SELECT * FROM products
        WHERE business_id = $1 AND active = TRUE AND type = $2
-         AND (type = 'digital' OR stock > 0)
+         AND (type = 'fisico' AND stock > 0 OR type = 'digital' AND
+           (delivery_asset_id IS NOT NULL OR NULLIF(BTRIM(delivery_url), '') IS NOT NULL OR NULLIF(BTRIM(delivery_license), '') IS NOT NULL))
        ORDER BY created_at, id
        LIMIT $3 OFFSET $4`,
       [business.id, typeFilter, physicalCatalog ? pageSize + 1 : pageSize, page * pageSize]
@@ -1662,11 +1669,18 @@ export async function processInboundMessage(
     }
 
     const p = prodRes.rows[0];
+    const delivery = p.type === "digital" ? productDigitalDelivery(p) : null;
+    if (p.type === "digital" && !delivery) {
+      await emit(sendWhatsAppButtons(waConfig, input.fromPhone, "Este producto todavía no tiene una entrega configurada.", [
+        { id: "CAT_DIGITAL", title: "Ver catálogo" },
+      ]));
+      return { session, replies };
+    }
     await updateSession(session.id, { step: "DETALLE", selectedProductId: p.id });
 
     const extra =
-      p.type === "digital"
-        ? "⚡ Entrega digital automática tras confirmar pago"
+      delivery
+        ? `⚡ Entrega tras confirmar el pago · ${digitalDeliveryKinds[delivery.kind]}`
         : business.shipping_mode === "fixed"
         ? `📦 En stock: ${p.stock} | Envío: ${formatMoney(business.shipping_cost, business.currency)}`
         : business.shipping_mode === "zones"
@@ -2759,12 +2773,16 @@ async function reviewOrCreateOrder(
       return { kind: "unavailable", hasCart } as const;
     }
     let digitalPrice = Number(product.price);
+    let digitalDelivery: ReturnType<typeof productDigitalDelivery> = null;
     if (product.type === "digital") {
-      const { rows: [available] } = await client.query<{ price: string }>(
-        `SELECT price FROM products WHERE id = $1 AND business_id = $2 AND active AND type = 'digital' FOR SHARE`,
+      const { rows: [available] } = await client.query<DigitalDeliveryFields & { price: string }>(
+        `SELECT price, delivery_kind, delivery_url, delivery_asset_id, delivery_license
+         FROM products WHERE id = $1 AND business_id = $2 AND active AND type = 'digital' FOR SHARE`,
         [product.id, business.id]
       );
       if (!available || business.enable_digital === false) return { kind: "unavailable", hasCart } as const;
+      digitalDelivery = productDigitalDelivery(available);
+      if (!digitalDelivery) return { kind: "unavailable", hasCart } as const;
       digitalPrice = Number(available.price);
     }
     const items: OrderItem[] = product.type === "fisico"
@@ -2794,6 +2812,7 @@ async function reviewOrCreateOrder(
       [business.id, session.id, items[0].productId, session.phone, product.type, subtotal, shipping, total,
         JSON.stringify(finalCaptured), JSON.stringify(items), product.type === "fisico" ? fulfillmentMode : null, currency, notifyPanel, observations]
     );
+    if (digitalDelivery) await snapshotDigitalDelivery(client, order.id, digitalDelivery);
     await client.query(
       `UPDATE sessions SET step = 'ESPERANDO_PAGO', captured_data = $2, cart_items = $3,
               contact_name = CASE WHEN phone LIKE 'web:%' THEN COALESCE($4, contact_name) ELSE contact_name END,
@@ -2955,7 +2974,23 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
         );
       }
     }
-    return payment;
+    let digitalAccess: DigitalAccess | null = null;
+    if (order.type === "digital") {
+      const { rows: [saved] } = await client.query<DigitalAccess>(
+        "SELECT token, kind FROM digital_order_deliveries WHERE order_id = $1", [order.id],
+      );
+      digitalAccess = saved ?? null;
+      if (!digitalAccess) {
+        const { rows: [current] } = await client.query<DigitalDeliveryFields>(
+          "SELECT delivery_kind, delivery_url, delivery_asset_id, delivery_license FROM products WHERE id = $1 FOR SHARE",
+          [order.product_id],
+        );
+        const delivery = current && productDigitalDelivery(current);
+        if (delivery) digitalAccess = await snapshotDigitalDelivery(client, order.id, delivery);
+      }
+      if (digitalAccess) await client.query("UPDATE orders SET status = 'delivered', status_updated_at = NOW() WHERE id = $1", [order.id]);
+    }
+    return { ...payment, digitalAccess };
   });
   if (!approved) return { alreadyPaid: true };
 
@@ -2965,12 +3000,15 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
   const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
   const shortId = order.id.slice(0, 8).toUpperCase();
   let deliveredMessage: OutboundUiMessage;
-  if (product.type === "digital") {
-    const link = product.delivery_url || "https://what.appzplay.online";
-    const msg = `✅ *¡Pago confirmado (#${shortId})!*\nGracias por comprar *${product.name}*.\nAquí tienes tu acceso/archivo digital:\n${link}`;
-    const sent = link.toLowerCase().includes(".pdf")
-      ? await sendWhatsAppDocument(waConfig, order.customer_phone, msg, link, `${product.name}.pdf`)
-      : await sendWhatsAppText(waConfig, order.customer_phone, msg);
+  if (order.type === "digital") {
+    const access = approved.digitalAccess;
+    const msg = `✅ *¡Pago confirmado (#${shortId})!*\nGracias por comprar *${order.items[0]?.name ?? product.name}*.`;
+    const url = access ? `${appBase}${digitalAccessPath(access)}` : null;
+    const sent = access && url
+      ? webOrder
+        ? await sendWhatsAppCtaUrl(waConfig, order.customer_phone, msg, digitalAccessLabel(access.kind), url)
+        : await sendWhatsAppText(waConfig, order.customer_phone, `${msg}\n\n${digitalAccessLabel(access.kind)}:\n${url}`)
+      : await sendWhatsAppText(waConfig, order.customer_phone, `${msg}\nEl negocio tiene pendiente enviarte el acceso digital.`);
 
     await saveMessage({
       businessId: business.id,
@@ -2982,7 +3020,6 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
       waMessageId: sent.waMessageId,
       ui: webOrder ? storefrontReply(sent) : undefined,
     });
-    await query("UPDATE orders SET status = 'delivered', status_updated_at = NOW() WHERE id = $1", [order.id]);
     deliveredMessage = sent;
   } else {
     const local = isLocalFulfillment(order.fulfillment_mode);
@@ -3044,7 +3081,9 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
     await sendWhatsAppText(
       waConfig,
       business.alert_phone,
-      `💸 *Pago confirmado Pedido #${shortId}* en *${business.name}* (${formatMoney(order.total, business.currency)}).${approved.payment_method === "cash" ? " Cobro en efectivo registrado." : " Ya puedes pasarlo a preparación."}`
+      `💸 *Pago confirmado Pedido #${shortId}* en *${business.name}* (${formatMoney(order.total, business.currency)}).${order.type === "digital"
+        ? approved.digitalAccess ? " Entrega digital disponible." : " La entrega digital está pendiente."
+        : approved.payment_method === "cash" ? " Cobro en efectivo registrado." : " Ya puedes pasarlo a preparación."}`
     );
   }
 

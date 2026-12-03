@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { query, seedFastFoodDemo } from "@/lib/db";
+import { query, seedFastFoodDemo, withTransaction } from "@/lib/db";
+import type { DigitalDeliveryFields } from "@/lib/digital-delivery-server";
+import { insertDigitalAsset, readDigitalProductFields, readProductPayload, removeUnusedDigitalAsset } from "@/lib/digital-product-upload";
 import { fastFoodDemoItems } from "@/lib/fast-food-demo";
 import { maxMenuCategoryLength } from "@/lib/menu-categories";
 import { maxOptionNameLength, maxProductOptions, readProductOptions } from "@/lib/product-options";
@@ -33,14 +35,18 @@ export async function GET(request: Request) {
   }
 
   const res = await query(
-    "SELECT * FROM products WHERE business_id = $1 AND type = ANY($2::text[]) ORDER BY created_at DESC",
+    `SELECT p.*, a.filename AS delivery_filename FROM products p
+     LEFT JOIN digital_assets a ON a.id = p.delivery_asset_id
+     WHERE p.business_id = $1 AND p.type = ANY($2::text[]) ORDER BY p.created_at DESC`,
     [ctx.business.id, allowedTypes]
   );
   return NextResponse.json({ products: res.rows });
 }
 
 export async function POST(request: Request) {
-  const body = await request.json();
+  const payload = await readProductPayload(request);
+  if (!payload) return NextResponse.json({ error: "Datos o archivo del producto inválidos." }, { status: 400 });
+  const { body, file } = payload;
   const ctx = await requireClientBusiness(body.businessId);
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
@@ -68,7 +74,6 @@ export async function POST(request: Request) {
   const shortDesc = String(body.short_desc || "").trim().slice(0, 72);
   const longDesc = String(body.long_desc || "").trim();
   const imageUrl = body.image_url ? String(body.image_url).trim() : null;
-  const deliveryUrl = type === "digital" ? String(body.delivery_url || "").trim() : null;
   const category = parseCategory(body.menu_category);
   if (category === false) return invalidCategory();
   const options = readProductOptions(body.order_options);
@@ -78,18 +83,28 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Completa nombre y descripciones." }, { status: 400 });
   }
 
-  const res = await query(
-    `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, delivery_url, menu_category, order_options)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-     RETURNING *`,
-    [ctx.business.id, name, type, price, stock, shortDesc, longDesc, imageUrl, deliveryUrl, type === "fisico" ? category : null, JSON.stringify(type === "fisico" ? options : [])]
-  );
+  const delivery = type === "digital" ? await readDigitalProductFields(body, file) : null;
+  if (delivery && "error" in delivery) return NextResponse.json({ error: delivery.error }, { status: 400 });
+  const res = await withTransaction(async (client) => {
+    const assetId = delivery?.asset ? await insertDigitalAsset(client, ctx.business.id, delivery.asset) : null;
+    return client.query(
+      `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url,
+         delivery_url, menu_category, order_options, delivery_kind, delivery_asset_id, delivery_license)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       RETURNING *`,
+      [ctx.business.id, name, type, price, stock, shortDesc, longDesc, imageUrl, delivery?.fields.delivery_url ?? null,
+        type === "fisico" ? category : null, JSON.stringify(type === "fisico" ? options : []),
+        delivery?.fields.delivery_kind ?? null, assetId, delivery?.fields.delivery_license ?? null],
+    );
+  });
 
   return NextResponse.json({ product: res.rows[0] }, { status: 201 });
 }
 
 export async function PATCH(request: Request) {
-  const body = await request.json();
+  const payload = await readProductPayload(request);
+  if (!payload) return NextResponse.json({ error: "Datos o archivo del producto inválidos." }, { status: 400 });
+  const { body, file } = payload;
   const ctx = await requireClientBusiness(body.businessId);
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
@@ -121,9 +136,25 @@ export async function PATCH(request: Request) {
   if (category === false) return invalidCategory();
   const options = readProductOptions(body.order_options);
   if (!options) return invalidOptions();
-  const updated = await query(
-    `UPDATE products
-     SET name = COALESCE(NULLIF($3, ''), name),
+  return withTransaction(async (client) => {
+    const { rows: [current] } = await client.query<DigitalDeliveryFields & { type: string; stock: number }>(
+      `SELECT type, stock, delivery_kind, delivery_url, delivery_asset_id, delivery_license
+       FROM products WHERE id = $1 AND business_id = $2 FOR UPDATE`,
+      [id, ctx.business.id],
+    );
+    if (!current) return NextResponse.json({ error: "Producto no encontrado." }, { status: 404 });
+    if (expectedStock !== null && current.stock !== expectedStock) {
+      return NextResponse.json({ error: "Las existencias cambiaron. Revisa la cantidad actual antes de guardar.", stock: current.stock }, { status: 409 });
+    }
+    const type = nextType ?? current.type;
+    const updateDelivery = type === "fisico" || current.type !== type || body.delivery_kind !== undefined ||
+      body.delivery_url !== undefined || body.delivery_license !== undefined || Boolean(file);
+    const delivery = type === "digital" && updateDelivery ? await readDigitalProductFields(body, file, current) : null;
+    if (delivery && "error" in delivery) return NextResponse.json({ error: delivery.error }, { status: 400 });
+    const assetId = delivery?.asset ? await insertDigitalAsset(client, ctx.business.id, delivery.asset) : delivery?.fields.delivery_asset_id ?? null;
+    await client.query(
+      `UPDATE products
+       SET name = COALESCE(NULLIF($3, ''), name),
          type = COALESCE($4, type),
          short_desc = COALESCE(NULLIF($5, ''), short_desc),
          long_desc = COALESCE(NULLIF($6, ''), long_desc),
@@ -131,39 +162,41 @@ export async function PATCH(request: Request) {
          stock = COALESCE($8, stock),
          price = COALESCE($9, price),
          image_url = COALESCE($10, image_url),
-         delivery_url = COALESCE($11, delivery_url),
+         delivery_url = CASE WHEN $12 THEN $11 ELSE delivery_url END,
+         delivery_kind = CASE WHEN $12 THEN $16 ELSE delivery_kind END,
+         delivery_asset_id = CASE WHEN $12 THEN $17 ELSE delivery_asset_id END,
+         delivery_license = CASE WHEN $12 THEN $18 ELSE delivery_license END,
          menu_category = CASE WHEN COALESCE($4, type) = 'digital' THEN NULL
                               WHEN $13 THEN $14 ELSE menu_category END,
          order_options = CASE WHEN COALESCE($4, type) = 'digital' THEN '[]'::jsonb
                               ELSE COALESCE($15::jsonb, order_options) END
-     WHERE id = $1 AND business_id = $2 AND ($12::integer IS NULL OR stock = $12)`,
-    [
-      id,
-      ctx.business.id,
-      nextName,
-      nextType,
-      nextShortDesc,
-      nextLongDesc,
-      body.active !== undefined ? Boolean(body.active) : null,
-      nextStock,
-      body.price !== undefined ? Number(body.price) : null,
-      body.image_url !== undefined ? body.image_url || null : null,
-      body.delivery_url !== undefined ? body.delivery_url || null : null,
-      expectedStock,
-      body.menu_category !== undefined,
-      category,
-      body.order_options !== undefined ? JSON.stringify(options) : null,
-    ]
-  );
-  if (!updated.rowCount && expectedStock !== null) {
-    const { rows: [current] } = await query<{ stock: number }>(
-      "SELECT stock FROM products WHERE id = $1 AND business_id = $2", [id, ctx.business.id]
+       WHERE id = $1 AND business_id = $2`,
+      [
+        id,
+        ctx.business.id,
+        nextName,
+        nextType,
+        nextShortDesc,
+        nextLongDesc,
+        body.active !== undefined ? Boolean(body.active) : null,
+        nextStock,
+        body.price !== undefined ? Number(body.price) : null,
+        body.image_url !== undefined ? body.image_url || null : null,
+        delivery?.fields.delivery_url ?? null,
+        updateDelivery,
+        body.menu_category !== undefined,
+        category,
+        body.order_options !== undefined ? JSON.stringify(options) : null,
+        delivery?.fields.delivery_kind ?? null,
+        assetId,
+        delivery?.fields.delivery_license ?? null,
+      ],
     );
-    if (!current) return NextResponse.json({ error: "Producto no encontrado." }, { status: 404 });
-    return NextResponse.json({ error: "Las existencias cambiaron. Revisa la cantidad actual antes de guardar.", stock: current.stock }, { status: 409 });
-  }
-
-  return NextResponse.json({ ok: true });
+    if (updateDelivery && current.delivery_asset_id && current.delivery_asset_id !== assetId) {
+      await removeUnusedDigitalAsset(client, current.delivery_asset_id, ctx.business.id);
+    }
+    return NextResponse.json({ ok: true });
+  });
 }
 
 export async function DELETE(request: Request) {
@@ -174,6 +207,11 @@ export async function DELETE(request: Request) {
   const id = searchParams.get("id");
   if (!id) return NextResponse.json({ error: "Falta id" }, { status: 400 });
 
-  await query("DELETE FROM products WHERE id = $1 AND business_id = $2", [id, ctx.business.id]);
+  await withTransaction(async (client) => {
+    const { rows: [deleted] } = await client.query<{ delivery_asset_id: string | null }>(
+      "DELETE FROM products WHERE id = $1 AND business_id = $2 RETURNING delivery_asset_id", [id, ctx.business.id],
+    );
+    if (deleted?.delivery_asset_id) await removeUnusedDigitalAsset(client, deleted.delivery_asset_id, ctx.business.id);
+  });
   return NextResponse.json({ ok: true });
 }

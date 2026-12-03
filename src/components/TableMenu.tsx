@@ -225,6 +225,7 @@ export default function TableMenu({ tableId }: { tableId: string }) {
             <p className="text-sm">El personal recibió el pedido #{orderId.slice(0, 8).toUpperCase()}.</p>
             <div className="flex flex-wrap gap-2 text-sm font-semibold">
               <a href={`/pedido/${orderId}`} className="rounded-lg bg-emerald-900 px-4 py-2.5 text-white">Ver estado y activar aviso</a>
+              <a href={`/pedido/${orderId}#corregir-pedido`} className="rounded-lg border border-stone-300 px-4 py-2.5">Corregir pedido</a>
               <button type="button" onClick={() => setOrderId("")} className="rounded-lg border border-stone-300 px-4 py-2.5">Hacer otro pedido</button>
             </div>
           </div>
