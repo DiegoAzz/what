@@ -468,7 +468,8 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   const reservationHref = reservationsEnabled ? `/tienda/${encodeURIComponent(slug)}/reservar` : null;
 
   return (
-    <main ref={storefront} className="fixed inset-0 flex max-h-[var(--store-height,100%)] flex-col overflow-hidden bg-[#f4f2ee] font-sans text-[#172c3a]">
+    <main ref={storefront} style={{ position: "fixed", inset: 0, height: "100%", maxHeight: "var(--store-height, 100%)" }}
+      className="flex flex-col overflow-hidden bg-[#f4f2ee] font-sans text-[#172c3a]">
       <header className="shrink-0 bg-[#172c3a] pt-[env(safe-area-inset-top)] text-white">
         <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-3 sm:px-6">
           <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-300 text-[#172c3a]">
@@ -647,7 +648,8 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
               </div>
             )}
             <div ref={scroll} role="region" aria-label="Mensajes y opciones del chat" aria-live="polite" tabIndex={0}
-              className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[#faf9f7] p-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-800 sm:p-5">
+              style={{ flex: "1 1 0px", minHeight: 0, overflowY: "auto" }}
+              className="space-y-3 overscroll-contain bg-[#faf9f7] p-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-800 sm:p-5">
               {chat && !messages?.length && (
                 <div className="mx-auto max-w-md space-y-4 py-4 sm:py-8">
                   <div className="space-y-3 text-center">
