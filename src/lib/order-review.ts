@@ -17,6 +17,7 @@ export interface OrderReviewSummary {
 export interface CheckoutReview extends OrderReviewSummary {
   id: string;
   fulfillmentMode: OrderFulfillment;
+  observations?: string | null;
 }
 
 export function readCheckoutReview(step: string, value: unknown): CheckoutReview | null {

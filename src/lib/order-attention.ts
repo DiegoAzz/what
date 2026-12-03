@@ -23,6 +23,7 @@ export interface DashboardOrder {
   table_name: string | null;
   product_name: string;
   items?: OrderItem[];
+  observations?: string | null;
   receipt_id: string | null;
   customer_phone: string;
   type: "digital" | "fisico";

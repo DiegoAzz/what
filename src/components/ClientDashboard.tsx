@@ -22,6 +22,7 @@ import ChatCallControl from "@/components/ChatCallControl";
 import { ChatVoiceNote, VoiceNoteComposer } from "@/components/ChatVoiceNote";
 import OrderAlertBanner from "@/components/OrderAlertBanner";
 import OrderAttentionList from "@/components/OrderAttentionList";
+import OrderObservations from "@/components/OrderObservations";
 import type { DashboardOrder as Order, OrderAttentionCounts, OrderAttentionGroup, OrderPagination, OrderPanelAlerts } from "@/lib/order-attention";
 import OrderListFilterForm from "@/components/OrderListFilterForm";
 import { defaultOrderListFilters, type OrderListFilters } from "@/lib/order-list-filters";
@@ -3754,6 +3755,7 @@ export default function ClientDashboard({
                             <div className="text-slate-400 font-mono">
                               #{o.id.slice(0, 8).toUpperCase()} · {o.table_name ? "Pedido por QR" : o.type === "fisico" ? orderFulfillmentLabels[o.fulfillment_mode ?? "delivery"] : o.type}{!o.table_name && isStorefrontPhone(o.customer_phone) ? " · Tienda web" : ""}
                             </div>
+                            <OrderObservations note={o.observations} />
                           </td>
                           <td className="p-3">
                             <div className={o.table_name ? "font-semibold text-teal-300" : undefined}>{o.table_name || o.customer_data?.nombre || o.customer_phone}</div>

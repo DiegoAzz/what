@@ -341,6 +341,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS restaurant_table_id UUID REFERENCES 
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS table_request_id UUID;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS panel_alert_at TIMESTAMPTZ;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS panel_reviewed_at TIMESTAMPTZ;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS observations TEXT;
 CREATE INDEX IF NOT EXISTS idx_orders_open_panel_alerts ON orders (business_id, panel_alert_at DESC, id DESC)
   WHERE panel_alert_at IS NOT NULL AND panel_reviewed_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_table_order_request ON orders (restaurant_table_id, table_request_id)

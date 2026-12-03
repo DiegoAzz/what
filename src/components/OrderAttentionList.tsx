@@ -11,6 +11,7 @@ import { orderCompletedLabel, orderFulfillmentLabels } from "@/lib/order-fulfill
 import { paymentMethodLabel } from "@/lib/payment-methods";
 import type { DeliveryDriver } from "@/lib/delivery-drivers";
 import { DeliveryDispatch } from "@/components/DeliveryDrivers";
+import OrderObservations from "@/components/OrderObservations";
 
 const actions = {
   verify_payment: { label: "Pago por verificar", button: "Confirmar pago", status: "paid", icon: CreditCard, color: "text-amber-300" },
@@ -85,6 +86,7 @@ function AttentionOrder({ order, next, asOf, currency, drivers, onReceipt, onAdv
           <p className="mt-0.5 text-xs text-slate-400">{paymentMethodLabel(order.payment_method, order.transfer_provider, order.fulfillment_mode)}</p>
         )}
         {order.driver_name && <p className="mt-0.5 text-xs text-slate-400">Domiciliario: {order.driver_name}</p>}
+        <OrderObservations note={order.observations} />
       </div>
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:flex-col sm:items-start">

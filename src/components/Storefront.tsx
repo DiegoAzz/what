@@ -76,6 +76,7 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [receipt, setReceipt] = useState<File | null>(null);
   const [dismissedReview, setDismissedReview] = useState("");
+  const [observations, setObservations] = useState<string | null>(null);
   const [quantity, setQuantity] = useState("1");
   const [busy, setBusy] = useState(false);
   const [changingHandoff, setChangingHandoff] = useState(false);
@@ -104,6 +105,7 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
     previousMessages.current = new Set(next.messages.map(({ id }) => id));
     setChat(next);
     setOrdersPage(next.orderHistory?.page ?? 1);
+    if (next.step === "INICIO" || next.step === "ESPERANDO_PAGO") setObservations(null);
     if (source === "history") return;
     if (source === "send") playSound("sent");
     if (previous && next.messages.some(({ id, sender }) => sender !== "customer" && !previous.has(id))) {
@@ -197,7 +199,7 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
     setOrdersPage(page);
   }
 
-  async function send(message: { text?: string; action?: string; quantity?: number; repeatOrderId?: string; simulatePayment?: string } | FormData) {
+  async function send(message: { text?: string; action?: string; quantity?: number; observations?: string; repeatOrderId?: string; simulatePayment?: string } | FormData) {
     if (sending.current) return false;
     unlockSounds();
     sending.current = true;
@@ -277,6 +279,7 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
       setEmojiOpen(false);
       setReceipt(null);
       setDismissedReview("");
+      setObservations(null);
       setQuantity("1");
       setError("");
       setAccountMode(null);
@@ -607,9 +610,11 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
         <OrderReviewDialog
           key={orderReview.id}
           review={orderReview}
+          observations={observations ?? orderReview.observations ?? ""}
+          onObservationsChange={setObservations}
           busy={busy}
           error={error}
-          onConfirm={() => { void send({ action: reviewAction(orderReview.id, "ENVIAR") }); }}
+          onConfirm={() => { void send({ action: reviewAction(orderReview.id, "ENVIAR"), observations: observations ?? orderReview.observations ?? "" }); }}
           onBack={() => { void send({ action: reviewAction(orderReview.id, "VOLVER") }); }}
           onDismiss={() => setDismissedReview(orderReview.id)}
         />

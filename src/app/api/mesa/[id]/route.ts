@@ -1,6 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
 import { itemSubtotal, type OrderItem } from "@/lib/order-items";
+import { invalidOrderObservations, parseOrderObservations } from "@/lib/order-observations";
 import { notifyOrderCreated } from "@/lib/panel-push";
 import { activeTableQuery, tableIdPattern as uuid, type ActiveTable } from "@/lib/restaurant-table";
 
@@ -45,6 +46,8 @@ export async function POST(request: Request, { params }: Context) {
     return NextResponse.json({ error: "El pedido es demasiado grande." }, { status: 413 });
   }
   const body = await request.json().catch(() => null);
+  const observations = parseOrderObservations(body?.observations);
+  if (observations === undefined) return NextResponse.json({ error: invalidOrderObservations }, { status: 400 });
   const requestId: unknown = body?.requestId;
   const requested: unknown = body?.items;
   if (typeof requestId !== "string" || !uuid.test(requestId) ||
@@ -84,10 +87,10 @@ export async function POST(request: Request, { params }: Context) {
     );
     const { rows: [order] } = await client.query<{ id: string }>(
       `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, total,
-                           items, fulfillment_mode, restaurant_table_id, table_request_id, currency, panel_alert_at)
-       VALUES ($1, $2, $3, $4, 'fisico', $5, $5, $6, 'dine_in', $7, $8, $9, CASE WHEN $10 THEN NOW() END)
+                           items, fulfillment_mode, restaurant_table_id, table_request_id, currency, panel_alert_at, observations)
+       VALUES ($1, $2, $3, $4, 'fisico', $5, $5, $6, 'dine_in', $7, $8, $9, CASE WHEN $10 THEN NOW() END, $11)
        RETURNING id`,
-      [table.business_id, session.id, items[0].productId, phone, total, JSON.stringify(items), table.id, requestId, table.currency || "COP", !table.demo_profile]
+      [table.business_id, session.id, items[0].productId, phone, total, JSON.stringify(items), table.id, requestId, table.currency || "COP", !table.demo_profile, observations]
     );
     for (const item of items) {
       await client.query("UPDATE products SET stock = stock - $2 WHERE id = $1", [item.productId, item.quantity]);

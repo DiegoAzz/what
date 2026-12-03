@@ -14,7 +14,7 @@ type Menu = {
   currency: string;
   products: { id: string; name: string; price: string; stock: number; short_desc: string; image_url: string | null; menu_category?: string | null }[];
 };
-type Submission = { requestId: string; currency?: string; items: { productId: string; price: number; quantity: number }[] };
+type Submission = { requestId: string; currency?: string; items: { productId: string; price: number; quantity: number }[]; observations: string };
 const categoryOrder = new Map<string, number>(menuCategories.map((category, index) => [menuCategoryKey(category), index]));
 
 export default function TableMenu({ tableId }: { tableId: string }) {
@@ -24,6 +24,7 @@ export default function TableMenu({ tableId }: { tableId: string }) {
   const [selectedCategory, setSelectedCategory] = useState("");
   const [orderId, setOrderId] = useState("");
   const [review, setReview] = useState<OrderReviewSummary | null>(null);
+  const [observations, setObservations] = useState("");
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(false);
   const [error, setError] = useState("");
@@ -110,6 +111,7 @@ export default function TableMenu({ tableId }: { tableId: string }) {
       requestId: crypto.randomUUID(),
       currency: review?.currency,
       items: (review?.items ?? []).map(({ productId, quantity, unitPrice }) => ({ productId, quantity, price: Math.round(unitPrice * 100) })),
+      observations,
     };
     pending.current = submission;
     try {
@@ -131,6 +133,7 @@ export default function TableMenu({ tableId }: { tableId: string }) {
       setOrderId(data.orderId);
       setReview(null);
       setQuantities({});
+      setObservations("");
       pending.current = null;
       setRetry(false);
       await refresh();
@@ -258,7 +261,16 @@ export default function TableMenu({ tableId }: { tableId: string }) {
         </footer>
       )}
       {review && (
-        <OrderReviewDialog review={review} busy={busy} error={error} onBack={() => setReview(null)} onConfirm={sendOrder} />
+        <OrderReviewDialog
+          review={review}
+          observations={observations}
+          observationsReadOnly={retry}
+          onObservationsChange={setObservations}
+          busy={busy}
+          error={error}
+          onBack={() => setReview(null)}
+          onConfirm={sendOrder}
+        />
       )}
     </main>
   );

@@ -1,6 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { fulfillOrderPaid, processInboundMessage } from "@/lib/funnel";
+import { invalidOrderObservations, parseOrderObservations } from "@/lib/order-observations";
 import { readCheckoutReview, reviewAction } from "@/lib/order-review";
 import { linkOrderReceipt, notifyOrderReceipt } from "@/lib/panel-push";
 import { storefrontBusiness, storefrontIdentity, type StorefrontIdentity } from "@/lib/storefront-server";
@@ -96,6 +97,7 @@ export async function POST(request: Request, { params }: Context) {
   let text: string | undefined;
   let interactiveId: string | undefined;
   let cartQuantity: number | undefined;
+  let observations: string | null | undefined;
   let receiptId: string | undefined;
   let receiptOrderId: string | null = null;
 
@@ -163,6 +165,13 @@ export async function POST(request: Request, { params }: Context) {
     if (interactiveId && !repeat && (session?.bot_paused || (!canReview && !session?.captured_data?._options?.some(({ id }) => id === interactiveId)))) {
       return NextResponse.json({ error: "Esta opción ya cambió. Vuelve a elegir en el chat." }, { status: 409 });
     }
+    if (body?.observations !== undefined) {
+      if (!review || interactiveId !== reviewAction(review.id, "ENVIAR")) {
+        return NextResponse.json({ error: "Añade la observación al confirmar el pedido." }, { status: 400 });
+      }
+      observations = parseOrderObservations(body.observations);
+      if (observations === undefined) return NextResponse.json({ error: invalidOrderObservations }, { status: 400 });
+    }
     if (body?.quantity !== undefined) {
       if (!interactiveId?.startsWith("CARRITO_SUMAR_") || !Number.isSafeInteger(body.quantity) || body.quantity < 1) {
         return NextResponse.json({ error: "Elige una cantidad entera mayor que cero." }, { status: 400 });
@@ -175,7 +184,7 @@ export async function POST(request: Request, { params }: Context) {
   if (!identity) throw new Error("No se pudo iniciar la conversación.");
   try {
     await processInboundMessage(business, {
-      fromPhone: identity.phone, contactName: identity.account?.name, textBody: text, interactiveId, cartQuantity, storefront: true, receiptId,
+      fromPhone: identity.phone, contactName: identity.account?.name, textBody: text, interactiveId, cartQuantity, observations, storefront: true, receiptId,
     });
   } catch (error) {
     if (receiptId) {

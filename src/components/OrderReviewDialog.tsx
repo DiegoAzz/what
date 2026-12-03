@@ -3,10 +3,14 @@
 import { useEffect, useRef } from "react";
 import { formatMoney } from "@/lib/currency";
 import { itemSubtotal } from "@/lib/order-items";
+import { maxOrderObservationsLength } from "@/lib/order-observations";
 import type { OrderReviewSummary } from "@/lib/order-review";
 
-export default function OrderReviewDialog({ review, busy, error, onBack, onConfirm, onDismiss }: {
+export default function OrderReviewDialog({ review, observations, observationsReadOnly, onObservationsChange, busy, error, onBack, onConfirm, onDismiss }: {
   review: OrderReviewSummary;
+  observations: string;
+  observationsReadOnly?: boolean;
+  onObservationsChange: (value: string) => void;
   busy: boolean;
   error?: string;
   onBack: () => void;
@@ -31,7 +35,7 @@ export default function OrderReviewDialog({ review, busy, error, onBack, onConfi
     >
       <div className="space-y-3 px-4 py-4 sm:px-5">
         <header>
-          <h2 id="order-review-title" className="text-lg font-bold">Revisa tu pedido</h2>
+          <h2 id="order-review-title" tabIndex={-1} autoFocus className="text-lg font-bold">Revisa tu pedido</h2>
           <p className="text-sm font-medium text-slate-700">{review.fulfillment}</p>
           {review.detail && <p className="whitespace-pre-line text-sm text-slate-600 [overflow-wrap:anywhere]">{review.detail}</p>}
         </header>
@@ -55,6 +59,19 @@ export default function OrderReviewDialog({ review, busy, error, onBack, onConfi
             <dd className="text-right tabular-nums">{formatMoney(review.total, currency)}</dd>
           </div>
         </dl>
+        <label className="block text-sm font-semibold">
+          Observaciones <span className="font-normal text-slate-600">(opcional)</span>
+          <textarea
+            className="mt-1 block w-full resize-y rounded-xl border border-stone-300 px-3 py-2 text-base font-normal placeholder:text-slate-500 focus:border-emerald-800 focus:outline-emerald-800"
+            rows={2}
+            maxLength={maxOrderObservationsLength}
+            placeholder="Ej. De los dos perros, uno con piña y otro sin cebolla."
+            value={observations}
+            onChange={(event) => onObservationsChange(event.target.value)}
+            disabled={busy}
+            readOnly={observationsReadOnly}
+          />
+        </label>
         {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
       </div>
       <div className="sticky bottom-0 flex flex-wrap gap-2 border-t border-stone-200 bg-white p-3 sm:justify-end">
