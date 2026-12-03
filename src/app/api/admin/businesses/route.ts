@@ -30,6 +30,7 @@ export async function GET() {
             (SELECT COUNT(*)::int FROM messages m WHERE m.business_id = b.id AND m.direction = 'outbound') AS outbound_messages_count
      FROM businesses b
      JOIN users u ON u.id = b.owner_id
+     WHERE b.demo_profile IS NULL
      ORDER BY b.created_at DESC`
   );
 

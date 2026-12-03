@@ -61,13 +61,13 @@ export async function notifyOrderReceipt(businessId: string, orderId: string) {
   });
 }
 
-export async function notifyTableOrder(businessId: string, orderId: string, tableName: string) {
-  const params = new URLSearchParams({ businessId, tab: "orders" });
+export async function notifyOrderCreated(businessId: string, orderId: string, tableName?: string) {
+  const params = new URLSearchParams({ businessId, tab: "orders", orderId });
   await sendPanelPush(businessId, {
-    title: "Nuevo pedido en mesa",
-    body: `${tableName} · Pedido #${orderId.slice(0, 8).toUpperCase()}`,
+    title: tableName ? "Nuevo pedido en mesa" : "Nuevo pedido recibido",
+    body: `Pedido #${orderId.slice(0, 8).toUpperCase()}${tableName ? ` · ${tableName}` : ""} · Toca para revisarlo.`,
     url: `/dashboard?${params}`,
-    tag: `table-order-${orderId}`,
+    tag: `order-${orderId}`,
   });
 }
 

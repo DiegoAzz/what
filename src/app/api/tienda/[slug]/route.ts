@@ -1,6 +1,6 @@
 import { after, NextResponse } from "next/server";
 import { query } from "@/lib/db";
-import { processInboundMessage } from "@/lib/funnel";
+import { fulfillOrderPaid, processInboundMessage } from "@/lib/funnel";
 import { readCheckoutReview, reviewAction } from "@/lib/order-review";
 import { linkOrderReceipt, notifyOrderReceipt } from "@/lib/panel-push";
 import { storefrontBusiness, storefrontIdentity, type StorefrontIdentity } from "@/lib/storefront-server";
@@ -128,6 +128,20 @@ export async function POST(request: Request, { params }: Context) {
     text = "📎 Comprobante de pago adjunto";
   } else {
     const body = await request.json().catch(() => null);
+    if (body?.simulatePayment !== undefined) {
+      const orderId = body.simulatePayment;
+      if (!business.demo_profile) return NextResponse.json({ error: "El pago simulado está disponible en las demos." }, { status: 403 });
+      if (typeof orderId !== "string" || !uuid.test(orderId) || !session || !existingIdentity) {
+        return NextResponse.json({ error: "Pedido de prueba inválido." }, { status: 400 });
+      }
+      const { rowCount } = await query(
+        "SELECT id FROM orders WHERE business_id = $1 AND session_id = $2 AND id = $3 AND status = 'pending'",
+        [business.id, session.id, orderId],
+      );
+      if (!rowCount) return NextResponse.json({ error: "No encontramos un pedido pendiente en tu demo." }, { status: 404 });
+      await fulfillOrderPaid(orderId, true);
+      return conversation(business.id, existingIdentity, new URL(request.url).searchParams.get("ordersPage"));
+    }
     text = typeof body?.text === "string" ? body.text.trim() : undefined;
     interactiveId = typeof body?.action === "string" ? body.action : undefined;
     const repeat = body?.repeatOrderId !== undefined;
@@ -179,7 +193,7 @@ export async function POST(request: Request, { params }: Context) {
       console.error("[Aviso de comprobante] No se pudo vincular el comprobante al pedido");
       return false;
     });
-    if (firstReceipt) after(async () => {
+    if (firstReceipt && !business.demo_profile) after(async () => {
       await notifyOrderReceipt(business.id, orderId).catch(() => console.error("[Aviso de comprobante] No se pudo enviar el aviso"));
     });
   }

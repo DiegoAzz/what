@@ -5,7 +5,7 @@ self.addEventListener("push", (event) => {
   } catch {
     // Un aviso sin datos válidos abre el panel.
   }
-  const attention = /^(advisor-|table-chat-|chat-call-)/.test(data?.tag || "");
+  const attention = /^(advisor-|table-chat-|chat-call-|order-|receipt-)/.test(data?.tag || "");
   event.waitUntil(self.registration.showNotification(data?.title || "Aviso de WhatSaaS", {
     body: data?.body || "Abre el panel para revisar tus pedidos.",
     tag: data?.tag,

@@ -20,8 +20,9 @@ import { useChatSounds } from "@/lib/chat-sounds";
 import { changeChatHandoff, type ChatHandoffAction } from "@/lib/chat-media-types";
 import ChatCallControl from "@/components/ChatCallControl";
 import { ChatVoiceNote, VoiceNoteComposer } from "@/components/ChatVoiceNote";
+import OrderAlertBanner from "@/components/OrderAlertBanner";
 import OrderAttentionList from "@/components/OrderAttentionList";
-import type { DashboardOrder as Order, OrderAttentionCounts, OrderAttentionGroup, OrderPagination } from "@/lib/order-attention";
+import type { DashboardOrder as Order, OrderAttentionCounts, OrderAttentionGroup, OrderPagination, OrderPanelAlerts } from "@/lib/order-attention";
 import OrderListFilterForm from "@/components/OrderListFilterForm";
 import { defaultOrderListFilters, type OrderListFilters } from "@/lib/order-list-filters";
 import OsmLocationPicker from "@/components/OsmLocationPicker";
@@ -429,11 +430,13 @@ export default function ClientDashboard({
   isSuperAdmin,
   initialTab,
   initialInboxSession,
+  initialOrderId,
 }: {
   businessId?: string;
   isSuperAdmin: boolean;
   initialTab: "products" | "orders" | "inbox";
   initialInboxSession: string;
+  initialOrderId: string;
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<
@@ -483,15 +486,18 @@ export default function ClientDashboard({
   const [orders, setOrders] = useState<Order[]>([]);
   const [orderPagination, setOrderPagination] = useState(firstOrderPage);
   const [ordersLoading, setOrdersLoading] = useState(false);
-  const [ordersView, setOrdersView] = useState<OrdersView>("attention");
+  const [ordersView, setOrdersView] = useState<OrdersView>(initialOrderId ? "history" : "attention");
   const [attentionGroup, setAttentionGroup] = useState<OrderAttentionGroup>("all");
   const [attention, setAttention] = useState<{ counts: OrderAttentionCounts; asOf: string } | null>(null);
   const [ordersError, setOrdersError] = useState("");
-  const [orderFilterDraft, setOrderFilterDraft] = useState(defaultOrderListFilters);
+  const initialOrderFilters = { ...defaultOrderListFilters, search: initialOrderId };
+  const [orderFilterDraft, setOrderFilterDraft] = useState(initialOrderFilters);
   const [ordersFiltered, setOrdersFiltered] = useState(false);
   const [totalOrders, setTotalOrders] = useState(0);
-  const orderPage = useRef({ businessId, ...firstOrdersQuery });
-  const historyPage = useRef({ businessId, page: 1, filters: defaultOrderListFilters });
+  const orderPage = useRef({ businessId, ...firstOrdersQuery, view: ordersView, filters: initialOrderFilters });
+  const historyPage = useRef({ businessId, page: 1, filters: initialOrderFilters });
+  const [orderAlerts, setOrderAlerts] = useState<OrderPanelAlerts>({ count: 0, latest: null });
+  const [reviewingOrder, setReviewingOrder] = useState<string | null>(null);
   const orderRequest = useRef(0);
   const tableOrdersSeen = useRef<{ businessId: string | undefined; ids: Set<string> } | null>(null);
   const [mapOrder, setMapOrder] = useState<Order | null>(null);
@@ -610,6 +616,7 @@ export default function ClientDashboard({
         pagination: OrderPagination;
         attention?: { counts: OrderAttentionCounts; asOf: string };
         overallTotal: number;
+        orderAlerts: OrderPanelAlerts;
         recentTables: { id: string; table_name: string }[];
       } = await response.json();
       if (requestId !== orderRequest.current) return;
@@ -622,6 +629,7 @@ export default function ClientDashboard({
       setOrders(data.orders);
       setOrderPagination(data.pagination);
       setTotalOrders(data.overallTotal);
+      setOrderAlerts(data.orderAlerts);
       setOrdersError("");
 
       const known = tableOrdersSeen.current;
@@ -658,6 +666,33 @@ export default function ClientDashboard({
     setOrders([]);
     setOrderPagination(firstOrderPage);
     void loadOrders({ page: 1, group });
+  }
+
+  function openOrderAlert(orderId: string) {
+    const filters = { ...defaultOrderListFilters, search: orderId };
+    setTab("orders");
+    setOrdersView("history");
+    setOrders([]);
+    setOrderPagination(firstOrderPage);
+    setOrderFilterDraft(filters);
+    void loadOrders({ page: 1, view: "history", filters });
+  }
+
+  async function reviewOrderAlert(orderId: string) {
+    setReviewingOrder(orderId);
+    try {
+      const response = await fetch("/api/client/orders", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "review", orderId, businessId }),
+      });
+      if (!response.ok) throw new Error("No se pudo marcar el pedido como revisado.");
+      await loadOrders();
+    } catch (cause) {
+      notify(cause instanceof Error && cause.name === "Error" ? cause.message : "No se pudo actualizar el aviso.");
+    } finally {
+      setReviewingOrder(null);
+    }
   }
 
   const loadServices = useCallback(async () => {
@@ -748,13 +783,14 @@ export default function ClientDashboard({
   }, [hasBusiness, inboxSounds, unlockInboxSounds]);
 
   const inboxHasPending = inboxPending > 0;
+  const hasPanelAlerts = inboxHasPending || orderAlerts.count > 0;
   useEffect(() => {
-    if (!inboxHasPending || !inboxSounds) return;
+    if (!hasPanelAlerts || !inboxSounds) return;
     const remind = () => playInboxSound("received");
     remind();
     const timer = window.setInterval(remind, 30000);
     return () => window.clearInterval(timer);
-  }, [inboxHasPending, inboxSounds, playInboxSound]);
+  }, [hasPanelAlerts, inboxSounds, playInboxSound]);
 
   useEffect(() => {
     if (tab !== "services") return;
@@ -1772,6 +1808,12 @@ export default function ClientDashboard({
 
           <div className="flex flex-wrap items-center gap-2">
             <PanelPushControl key={biz.id} businessId={biz.id} />
+            {tab !== "inbox" && (
+              <button type="button" aria-pressed={inboxSounds} onClick={toggleInboxSounds}
+                className="flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-700 px-3 text-xs text-slate-200 hover:bg-slate-800">
+                {inboxSounds ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />} Sonido de avisos
+              </button>
+            )}
             <a href={storePath} target="_blank" rel="noreferrer" className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1.5">
               <ExternalLink className="w-4 h-4" /> Abrir tienda
             </a>
@@ -1861,6 +1903,12 @@ export default function ClientDashboard({
               >
                 <Icon className="w-4 h-4" />
                 {item.label}
+                {item.id === "orders" && orderAlerts.count > 0 && (
+                  <span className="flex items-center gap-1 rounded-full bg-amber-300 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-slate-950"
+                    aria-label={orderAlerts.count === 1 ? "1 pedido nuevo" : `${orderAlerts.count} pedidos nuevos`}>
+                    <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-amber-800 motion-reduce:animate-none" />{orderAlerts.count}
+                  </span>
+                )}
                 {item.id === "inbox" && inboxHasPending && (
                   <span className="flex items-center gap-1 rounded-full bg-amber-300 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-slate-950" aria-label={`${inboxPending} por atender`}>
                     <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-amber-800 motion-reduce:animate-none" />{inboxPending}
@@ -1870,6 +1918,11 @@ export default function ClientDashboard({
             );
           })}
         </nav>
+
+        {orderAlerts.latest && tab !== "inbox" && (
+          <OrderAlertBanner alert={orderAlerts.latest} count={orderAlerts.count} busy={Boolean(reviewingOrder)}
+            onOpen={openOrderAlert} onReview={reviewOrderAlert} />
+        )}
 
         {tab === "tables" && biz.enable_physical && <RestaurantTables key={biz.id} businessId={businessId} />}
 
@@ -3312,6 +3365,10 @@ export default function ClientDashboard({
                 {inboxExpanded ? "Salir de pantalla completa" : "Pantalla completa"}
               </button>
             </div>
+            {orderAlerts.latest && (
+              <OrderAlertBanner alert={orderAlerts.latest} count={orderAlerts.count} busy={Boolean(reviewingOrder)}
+                onOpen={(id) => { if (inboxExpanded) exitInboxFullscreen(); openOrderAlert(id); }} onReview={reviewOrderAlert} />
+            )}
             {attentionSession && (
               <div role="status" className="flex shrink-0 justify-center p-2">
                 <button type="button" onClick={() => selectInboxChat(attentionSession.id)} className="flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-800 px-4 py-2 text-sm font-semibold text-white shadow-lg">
@@ -3730,6 +3787,12 @@ export default function ClientDashboard({
                             <span className={`px-2 py-0.5 rounded-full font-medium ${st.cls}`}>
                               {st.label}
                             </span>
+                            {o.panel_alert_at && !o.panel_reviewed_at && o.status !== "cancelled" && (
+                              <button type="button" disabled={Boolean(reviewingOrder)} onClick={() => void reviewOrderAlert(o.id)}
+                                className="mt-1 flex items-center gap-1.5 rounded-lg border border-amber-500/30 px-2 py-1 text-left text-[11px] font-semibold text-amber-200 hover:bg-amber-500/10">
+                                <span aria-hidden="true" className="size-1.5 shrink-0 animate-pulse rounded-full bg-amber-300 motion-reduce:animate-none" /> Marcar revisado
+                              </button>
+                            )}
                           </td>
                           <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                             {o.type === "fisico" && (

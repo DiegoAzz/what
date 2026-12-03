@@ -18,7 +18,8 @@ export async function GET(
     `SELECT id, name, enable_appointments, work_start_hour, work_end_hour,
             slot_interval_minutes, work_days, appointment_mode, shop_status,
             lunch_enabled, lunch_start, lunch_end, closed_dates, barbers_count
-     FROM businesses WHERE slug = $1 LIMIT 1`,
+     FROM businesses WHERE slug = $1
+       AND (demo_profile IS NULL OR (subscription_status = 'trial' AND expires_at > NOW())) LIMIT 1`,
     [slug]
   );
   if (bizRes.rowCount === 0) {

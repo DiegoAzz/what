@@ -1,7 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
 import { itemSubtotal, type OrderItem } from "@/lib/order-items";
-import { notifyTableOrder } from "@/lib/panel-push";
+import { notifyOrderCreated } from "@/lib/panel-push";
 import { activeTableQuery, tableIdPattern as uuid, type ActiveTable } from "@/lib/restaurant-table";
 
 type Context = { params: Promise<{ id: string }> };
@@ -84,10 +84,10 @@ export async function POST(request: Request, { params }: Context) {
     );
     const { rows: [order] } = await client.query<{ id: string }>(
       `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, total,
-                           items, fulfillment_mode, restaurant_table_id, table_request_id, currency)
-       VALUES ($1, $2, $3, $4, 'fisico', $5, $5, $6, 'dine_in', $7, $8, $9)
+                           items, fulfillment_mode, restaurant_table_id, table_request_id, currency, panel_alert_at)
+       VALUES ($1, $2, $3, $4, 'fisico', $5, $5, $6, 'dine_in', $7, $8, $9, CASE WHEN $10 THEN NOW() END)
        RETURNING id`,
-      [table.business_id, session.id, items[0].productId, phone, total, JSON.stringify(items), table.id, requestId, table.currency || "COP"]
+      [table.business_id, session.id, items[0].productId, phone, total, JSON.stringify(items), table.id, requestId, table.currency || "COP", !table.demo_profile]
     );
     for (const item of items) {
       await client.query("UPDATE products SET stock = stock - $2 WHERE id = $1", [item.productId, item.quantity]);
@@ -99,9 +99,9 @@ export async function POST(request: Request, { params }: Context) {
   if (result.kind === "changed") {
     return NextResponse.json({ error: "Cambió el precio o la disponibilidad. Revisa el carrito actualizado y vuelve a enviarlo." }, { status: 409 });
   }
-  if (result.kind === "created") {
+  if (result.kind === "created" && !result.table.demo_profile) {
     after(async () => {
-      await notifyTableOrder(result.table.business_id, result.orderId, result.table.name)
+      await notifyOrderCreated(result.table.business_id, result.orderId, result.table.name)
         .catch(() => console.error("[Aviso de pedido en mesa] No se pudo enviar el aviso"));
     });
   }

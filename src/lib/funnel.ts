@@ -32,7 +32,7 @@ import {
 } from "./appointments";
 import { orderWompiCheckoutUrl } from "./wompi";
 import { publishOrderReceipt } from "./share-order-receipt";
-import { advisorInboxPath, notifyAdvisorMessage, notifyAdvisorWaiting } from "./panel-push";
+import { advisorInboxPath, notifyAdvisorMessage, notifyAdvisorWaiting, notifyOrderCreated } from "./panel-push";
 import {
   OutboundUiMessage,
   WhatsAppSendConfig,
@@ -58,6 +58,7 @@ export interface BusinessRow {
   alert_phone: string | null;
   subscription_status: "active" | "trial" | "suspended";
   expires_at: string | null;
+  demo_profile?: string | null;
   welcome_message: string;
   faq_text: string;
   human_handoff_text: string;
@@ -306,6 +307,7 @@ export interface InboundInput {
   location?: { lat: number; lng: number; address?: string };
   waMessageId?: string;
   dryRun?: boolean;
+  publicDemo?: boolean;
   storefront?: true;
   receiptId?: string;
 }
@@ -533,7 +535,7 @@ export async function processInboundMessage(
       ui: input.storefront ? storefrontReply(sent) : undefined,
     });
 
-    if (input.storefront || (input.waMessageId && !input.dryRun)) {
+    if (!business.demo_profile && (input.storefront || (input.waMessageId && !input.dryRun))) {
       const ownerPhone = business.alert_phone?.replace(/[\s().-]/g, "").replace(/^\+/, "");
       const alertConfig = buildWhatsAppConfig(business);
       after(async () => {
@@ -1685,7 +1687,7 @@ export async function processInboundMessage(
   const orderReview = readCheckoutReview(session.step, session.captured_data?._order_review);
   if (orderReview && selectedProduct && input.interactiveId === reviewAction(orderReview.id, "ENVIAR")) {
     await reviewOrCreateOrder(
-      business, session, selectedProduct, session.captured_data, waConfig, emit, orderReview.fulfillmentMode, orderReview.id
+      business, session, selectedProduct, session.captured_data, waConfig, emit, orderReview.fulfillmentMode, orderReview.id, Boolean(input.publicDemo)
     );
     return { session, replies };
   }
@@ -2638,7 +2640,8 @@ async function reviewOrCreateOrder(
   waConfig: WhatsAppSendConfig,
   emit: (p: Promise<OutboundUiMessage & { waMessageId?: string }>) => Promise<void>,
   fulfillmentMode: OrderFulfillment = "delivery",
-  confirmationId?: string
+  confirmationId?: string,
+  publicDemo = false,
 ) {
   const mode = business.shipping_mode || "on_delivery";
   const local = isLocalFulfillment(fulfillmentMode);
@@ -2690,6 +2693,7 @@ async function reviewOrCreateOrder(
     finalCaptured.nombre,
     local ? business.store_address : needsDelivery ? [finalCaptured.direccion, finalCaptured.ciudad].filter(Boolean).join(", ") : "",
   ].filter(Boolean).join("\n");
+  const notifyPanel = !publicDemo && !business.demo_profile;
   const created = await withTransaction(async (client) => {
     const { rows: [current] } = await client.query<SessionRow>(
       "SELECT * FROM sessions WHERE id = $1 FOR UPDATE", [session.id]
@@ -2734,11 +2738,11 @@ async function reviewOrCreateOrder(
       return { kind: "review", review } as const;
     }
     const { rows: [order] } = await client.query<{ id: string }>(
-      `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, shipping, total, status, customer_data, items, fulfillment_mode, currency)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10, $11, $12)
+      `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, shipping, total, status, customer_data, items, fulfillment_mode, currency, panel_alert_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10, $11, $12, CASE WHEN $13 THEN NOW() END)
        RETURNING id`,
       [business.id, session.id, items[0].productId, session.phone, product.type, subtotal, shipping, total,
-        JSON.stringify(finalCaptured), JSON.stringify(items), product.type === "fisico" ? fulfillmentMode : null, currency]
+        JSON.stringify(finalCaptured), JSON.stringify(items), product.type === "fisico" ? fulfillmentMode : null, currency, notifyPanel]
     );
     await client.query(
       `UPDATE sessions SET step = 'ESPERANDO_PAGO', captured_data = $2, cart_items = $3,
@@ -2773,6 +2777,9 @@ async function reviewOrCreateOrder(
     return;
   }
   const { order: { id: fullOrderId }, items, total } = created;
+  if (notifyPanel) after(async () => {
+    await notifyOrderCreated(business.id, fullOrderId).catch(() => console.error("[Aviso de pedido] No se pudo enviar el aviso"));
+  });
   const productsLabel = orderProductNames(items, product.name);
   const orderSummary = productsLabel.length > 260
     ? `${items.reduce((count, item) => count + item.quantity, 0)} unidades (ver detalle del pedido)`
@@ -2836,7 +2843,7 @@ async function reviewOrCreateOrder(
   }
 }
 
-export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentRef?: string) {
+export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentRef?: string, options?: { reviewPanel?: boolean }) {
   const orderRes = await query<{
     id: string;
     business_id: string;
@@ -2875,14 +2882,15 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
       `UPDATE orders
        SET status = CASE WHEN status = 'pending' THEN 'paid' ELSE status END,
            status_updated_at = CASE WHEN status = 'pending' THEN NOW() ELSE status_updated_at END,
-           paid_at = NOW(), payment_ref = COALESCE($2, payment_ref)
+           paid_at = NOW(), payment_ref = COALESCE($2, payment_ref),
+           panel_reviewed_at = CASE WHEN $3 AND panel_alert_at IS NOT NULL THEN COALESCE(panel_reviewed_at, NOW()) ELSE panel_reviewed_at END
        WHERE id = $1 AND paid_at IS NULL
          AND (status = 'pending' OR ((payment_method = 'cash' OR restaurant_table_id IS NOT NULL)
            AND status IN ('preparing', 'ready', 'on_the_way', 'shipped', 'delivered')))
          AND ($2::text IS NULL OR (status = 'pending' AND payment_ref = 'ORD_' || id::text
            AND (payment_method IS NULL OR payment_method = 'wompi')))
        RETURNING payment_method`,
-      [order.id, paymentRef || null]
+      [order.id, paymentRef || null, Boolean(options?.reviewPanel)]
     );
     if (!payment) return null;
     if (order.type === "fisico" && !order.restaurant_table_id) {

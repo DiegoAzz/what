@@ -67,7 +67,7 @@ function MessageText({ text }: { text: string }) {
   });
 }
 
-export default function Storefront({ slug, name, currency }: { slug: string; name: string; currency: string }) {
+export default function Storefront({ slug, name, currency, demo }: { slug: string; name: string; currency: string; demo?: boolean }) {
   const api = `/api/tienda/${encodeURIComponent(slug)}`;
   const media = `${api}/media`;
   const [chat, setChat] = useState<ChatState | null>(null);
@@ -197,7 +197,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
     setOrdersPage(page);
   }
 
-  async function send(message: { text?: string; action?: string; quantity?: number; repeatOrderId?: string } | FormData) {
+  async function send(message: { text?: string; action?: string; quantity?: number; repeatOrderId?: string; simulatePayment?: string } | FormData) {
     if (sending.current) return false;
     unlockSounds();
     sending.current = true;
@@ -307,6 +307,8 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
     message.ui_payload?.list?.rows.some(({ id }) => activeActionIds.has(id))
   );
 
+  const pendingDemoOrder = demo && chat?.orders.find((order) => order.status === "pending" && !order.paid_at);
+
   return (
     <main className="min-h-dvh bg-[#f4f2ee] text-[#172c3a]">
       <header className="bg-[#172c3a] text-white">
@@ -315,7 +317,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
             <div className="rounded-xl bg-amber-300 p-2 text-[#172c3a]"><ShoppingBag className="size-5" /></div>
             <h1 className="truncate text-lg font-bold">{name}</h1>
           </div>
-          {!installed && (
+          {!installed && !demo && (
             <button type="button" onClick={install} className="flex shrink-0 items-center gap-2 rounded-lg border border-slate-400/50 px-3 py-2 text-sm hover:bg-white/10">
               <Download className="size-4" /> Instalar
             </button>
@@ -325,7 +327,8 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
 
       <div className="mx-auto max-w-5xl space-y-3 px-3 py-4 sm:px-7 sm:py-6">
         {installHelp && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">Abre el menú del navegador y elige <strong>Instalar app</strong> o <strong>Agregar a pantalla de inicio</strong>.</p>}
-        {chat && (
+        {demo && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm"><strong>Modo demo.</strong> Usa datos ficticios. Los pagos son simulados.</p>}
+        {chat && !demo && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm">
             {chat.account ? (
               <>
@@ -407,6 +410,15 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                     </button>
                   </>
                 ) : <button type="button" className="ml-auto min-h-8 font-semibold text-sky-900 underline underline-offset-2" disabled={busy || changingHandoff} onClick={() => void send({ text: "Hablar con un asesor" })}>Hablar con un asesor</button>}
+              </div>
+            )}
+            {pendingDemoOrder && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs sm:px-4">
+                <span>Pedido de prueba #{pendingDemoOrder.id.slice(0, 8).toUpperCase()}</span>
+                <button type="button" disabled={busy || loadingOrders} onClick={() => void send({ simulatePayment: pendingDemoOrder.id })}
+                  className="min-h-9 rounded-lg bg-amber-200 px-3 font-semibold text-amber-950 hover:bg-amber-300 disabled:opacity-50">
+                  Simular pago
+                </button>
               </div>
             )}
             <div ref={scroll} aria-live="polite" className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#faf9f7] p-3 sm:p-5">
@@ -528,6 +540,14 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                     </p>
                   )}
                   <div className="mt-2 flex flex-wrap gap-2">
+                    {demo && order.status === "pending" && !order.paid_at && (
+                      <button type="button" disabled={busy || loadingOrders} onClick={() => {
+                        setPanel("chat");
+                        void send({ simulatePayment: order.id });
+                      }} className="inline-flex min-h-11 items-center rounded-lg bg-amber-100 px-2.5 text-xs font-semibold text-amber-950 hover:bg-amber-200 disabled:opacity-50">
+                        Simular pago
+                      </button>
+                    )}
                     {order.paid_at && (
                       <a
                         href={`${api}/facturas/${order.id}`}

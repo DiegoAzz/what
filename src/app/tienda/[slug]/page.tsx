@@ -25,5 +25,5 @@ export default async function StorefrontPage({ params }: Props) {
   const { slug } = await params;
   const business = await storefrontBusiness(slug);
   if (!business) notFound();
-  return <Storefront key={slug} slug={slug} name={business.name} currency={business.currency ?? "COP"} />;
+  return <Storefront key={slug} slug={slug} name={business.name} currency={business.currency ?? "COP"} demo={Boolean(business.demo_profile)} />;
 }

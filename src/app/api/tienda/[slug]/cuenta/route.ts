@@ -13,6 +13,7 @@ export async function POST(request: Request, { params }: Context) {
   const { slug } = await params;
   const business = await storefrontBusiness(slug);
   if (!business) return NextResponse.json({ error: "Tienda no disponible." }, { status: 404 });
+  if (business.demo_profile) return NextResponse.json({ error: "Puedes probar la demo como visitante." }, { status: 403 });
   if (!request.headers.get("content-type")?.startsWith("application/json")) {
     return NextResponse.json({ error: "Formato de solicitud inválido." }, { status: 415 });
   }

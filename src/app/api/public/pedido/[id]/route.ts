@@ -54,7 +54,7 @@ export async function GET(
      JOIN products p ON p.id = o.product_id
      JOIN businesses b ON b.id = o.business_id
      LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
-     WHERE o.id = $1
+     WHERE o.id = $1 AND (b.demo_profile IS NULL OR (b.subscription_status = 'trial' AND b.expires_at > NOW()))
      LIMIT 1`,
     [id]
   );

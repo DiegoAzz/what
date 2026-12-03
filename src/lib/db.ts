@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS businesses (
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS enable_digital BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS enable_physical BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS demo_food_extras_added BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS demo_profile TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS enable_appointments BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS table_faq_text TEXT NOT NULL DEFAULT '';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS invoice_details JSONB NOT NULL DEFAULT '{}'::jsonb;
@@ -338,6 +339,10 @@ ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_status_check;
 ALTER TABLE orders ADD CONSTRAINT orders_status_check CHECK (status IN ('pending', 'paid', 'preparing', 'ready', 'on_the_way', 'shipped', 'delivered', 'cancelled'));
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS restaurant_table_id UUID REFERENCES restaurant_tables(id);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS table_request_id UUID;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS panel_alert_at TIMESTAMPTZ;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS panel_reviewed_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_orders_open_panel_alerts ON orders (business_id, panel_alert_at DESC, id DESC)
+  WHERE panel_alert_at IS NOT NULL AND panel_reviewed_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_table_order_request ON orders (restaurant_table_id, table_request_id)
   WHERE restaurant_table_id IS NOT NULL;
 

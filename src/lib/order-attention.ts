@@ -13,6 +13,9 @@ export type OrderAttentionGroup = (typeof orderAttentionGroups)[number][0];
 export type OrderAttentionCounts = Record<OrderAttentionGroup, number>;
 export type OrderAttentionAction = "verify_payment" | "collect" | "prepare" | "ready" | "dispatch" | "complete";
 
+export type OrderPanelAlert = { id: string; table_name: string | null; total: string; currency: string };
+export type OrderPanelAlerts = { count: number; latest: OrderPanelAlert | null };
+
 export type OrderPagination = { page: number; pages: number; total: number; perPage: number };
 
 export interface DashboardOrder {
@@ -34,6 +37,8 @@ export interface DashboardOrder {
   delivery_driver_id?: string | null;
   customer_data: Record<string, string>;
   created_at: string;
+  panel_alert_at?: string | null;
+  panel_reviewed_at?: string | null;
   next_action?: OrderAttentionAction;
   attention_since?: string;
 }

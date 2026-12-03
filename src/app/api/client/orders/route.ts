@@ -3,7 +3,7 @@ import { query, withTransaction } from "@/lib/db";
 import { fulfillOrderPaid } from "@/lib/funnel";
 import { isLocalFulfillment, orderCompletedLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { readOrderListFilters } from "@/lib/order-list-filters";
-import { orderAttentionGroups, type OrderAttentionGroup } from "@/lib/order-attention";
+import { orderAttentionGroups, type OrderAttentionGroup, type OrderPanelAlert } from "@/lib/order-attention";
 import type { OrderItem } from "@/lib/order-items";
 import { requireClientBusiness } from "@/lib/tenant";
 import { isStorefrontPhone } from "@/lib/storefront-channel";
@@ -29,8 +29,23 @@ function recentTableOrders(businessId: string) {
   );
 }
 
+async function readOrderPanelAlerts(businessId: string) {
+  const { rows: [row] } = await query<OrderPanelAlert & { pending_count: number }>(
+    `SELECT o.id, t.name AS table_name, o.total, COALESCE(o.currency, b.currency, 'COP') AS currency,
+       COUNT(*) OVER ()::int AS pending_count
+     FROM orders o JOIN businesses b ON b.id = o.business_id
+     LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
+     WHERE o.business_id = $1 AND o.panel_alert_at IS NOT NULL AND o.panel_reviewed_at IS NULL AND o.status <> 'cancelled'
+     ORDER BY o.panel_alert_at DESC, o.id DESC LIMIT 1`,
+    [businessId],
+  );
+  if (!row) return { count: 0, latest: null };
+  const { pending_count, ...latest } = row;
+  return { count: pending_count, latest };
+}
+
 async function readAttentionOrders(businessId: string, page: number, group: OrderAttentionGroup) {
-  const [result, recentTables] = await Promise.all([
+  const [result, recentTables, orderAlerts] = await Promise.all([
     query<{
       page: number; pages: number; total_count: number; overall_count: number; id: string | null;
       attention_count: number; payments_count: number; kitchen_count: number; service_count: number;
@@ -84,6 +99,7 @@ async function readAttentionOrders(businessId: string, page: number, group: Orde
       [businessId, page, ordersPerPage, group],
     ),
     recentTableOrders(businessId),
+    readOrderPanelAlerts(businessId),
   ]);
 
   const first = result.rows[0];
@@ -100,6 +116,7 @@ async function readAttentionOrders(businessId: string, page: number, group: Orde
       asOf: first.as_of,
     },
     recentTables: recentTables.rows,
+    orderAlerts,
   });
 }
 
@@ -126,7 +143,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ orders: res.rows });
   }
 
-  const [result, recentTables] = await Promise.all([
+  const [result, recentTables, orderAlerts] = await Promise.all([
     query<{ page: number; pages: number; total_count: number; overall_count: number; id: string | null }>(
       `WITH matching AS MATERIALIZED (
          SELECT o.id FROM orders o JOIN products p ON p.id = o.product_id
@@ -161,6 +178,7 @@ export async function GET(request: Request) {
         filters.status, filters.payment, filters.mode, filtered],
     ),
     recentTableOrders(ctx.business.id),
+    readOrderPanelAlerts(ctx.business.id),
   ]);
   const first = result.rows[0];
   const orders = result.rows.flatMap(({ page: rowPage, pages, total_count, overall_count, ...order }) => {
@@ -176,6 +194,7 @@ export async function GET(request: Request) {
     pagination: { page: first.page, pages: first.pages, total: first.total_count, perPage: ordersPerPage },
     overallTotal: first.overall_count,
     recentTables: recentTables.rows,
+    orderAlerts,
   });
 }
 
@@ -185,6 +204,17 @@ export async function PATCH(request: Request) {
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
   const orderId = String(body.orderId || "");
+  if (body.action === "review") {
+    if (!uuid.test(orderId)) return NextResponse.json({ error: "Pedido inválido." }, { status: 400 });
+    const result = await query(
+      `UPDATE orders SET panel_reviewed_at = COALESCE(panel_reviewed_at, NOW())
+       WHERE id = $1 AND business_id = $2 AND panel_alert_at IS NOT NULL`,
+      [orderId, ctx.business.id],
+    );
+    return result.rowCount
+      ? NextResponse.json({ ok: true })
+      : NextResponse.json({ error: "Aviso de pedido no encontrado." }, { status: 404 });
+  }
   const status = String(body.status || "");
   const expectedStatus: unknown = body.expectedStatus ?? null;
   if (!uuid.test(orderId) || !status || (expectedStatus !== null && typeof expectedStatus !== "string")) return NextResponse.json({ error: "Datos del pedido inválidos." }, { status: 400 });
@@ -219,14 +249,15 @@ export async function PATCH(request: Request) {
 
   if (status === "paid") {
     const simulated = Boolean(waConfig.dryRun);
-    const result = await fulfillOrderPaid(orderId, simulated);
+    const result = await fulfillOrderPaid(orderId, simulated, undefined, { reviewPanel: true });
     return NextResponse.json({ simulated, ...result, webOrder });
   }
 
   if (status === "cancelled" && ord.restaurant_table_id) {
     const cancelled = await withTransaction(async (client) => {
       const { rows: [order] } = await client.query<{ items: OrderItem[] }>(
-        `UPDATE orders SET status = 'cancelled', status_updated_at = NOW()
+        `UPDATE orders SET status = 'cancelled', status_updated_at = NOW(),
+           panel_reviewed_at = CASE WHEN panel_alert_at IS NOT NULL THEN COALESCE(panel_reviewed_at, NOW()) ELSE panel_reviewed_at END
          WHERE id = $1 AND restaurant_table_id IS NOT NULL AND status = 'pending' AND paid_at IS NULL
          RETURNING items`,
         [orderId]
@@ -256,6 +287,7 @@ export async function PATCH(request: Request) {
        UPDATE orders
        SET status = $2,
            status_updated_at = NOW(),
+           panel_reviewed_at = CASE WHEN panel_alert_at IS NOT NULL THEN COALESCE(panel_reviewed_at, NOW()) ELSE panel_reviewed_at END,
            delivery_driver_id = COALESCE($5, delivery_driver_id),
            driver_name = COALESCE((SELECT name FROM selected_driver), $3, driver_name),
            driver_phone = COALESCE((SELECT phone FROM selected_driver), $4, driver_phone)

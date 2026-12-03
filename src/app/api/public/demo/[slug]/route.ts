@@ -18,7 +18,7 @@ export async function GET(
 ) {
   const { slug } = await context.params;
   const res = await query<BusinessRow>(
-    "SELECT * FROM businesses WHERE slug = $1 LIMIT 1",
+    "SELECT * FROM businesses WHERE slug = $1 AND demo_profile IS NULL LIMIT 1",
     [slug]
   );
   if (res.rowCount === 0) {
@@ -54,7 +54,7 @@ export async function POST(
   const body = await request.json();
 
   const res = await query<BusinessRow>(
-    "SELECT * FROM businesses WHERE slug = $1 LIMIT 1",
+    "SELECT * FROM businesses WHERE slug = $1 AND demo_profile IS NULL LIMIT 1",
     [slug]
   );
   if (res.rowCount === 0) {
@@ -92,6 +92,7 @@ export async function POST(
           }
         : undefined,
     dryRun: true,
+    publicDemo: true,
   });
 
   const sessionRes = await query<{ step: string }>(

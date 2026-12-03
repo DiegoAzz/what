@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import AdminSalesDemos from "@/components/AdminSalesDemos";
 import { CURRENCY_OPTIONS } from "@/lib/currency";
 import {
   Building2,
@@ -57,6 +58,7 @@ export default function AdminDashboard({
   const [businesses, setBusinesses] = useState<BusinessItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
+  const [showDemos, setShowDemos] = useState(false);
   const [editingBiz, setEditingBiz] = useState<BusinessItem | null>(null);
   const [adaptTemplates, setAdaptTemplates] = useState(true);
   const [toast, setToast] = useState("");
@@ -248,6 +250,10 @@ export default function AdminDashboard({
               <Plus className="w-4 h-4" />
               Nuevo Cliente
             </button>
+            <button type="button" aria-expanded={showDemos} onClick={() => setShowDemos((value) => !value)}
+              className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/10">
+              <Plus className="size-4" aria-hidden="true" /> Crear demo
+            </button>
             <button
               onClick={handleLogout}
               className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1.5 cursor-pointer"
@@ -263,6 +269,8 @@ export default function AdminDashboard({
             {toast}
           </div>
         )}
+
+        {showDemos && <AdminSalesDemos />}
 
         {/* Webhook Info Banner for Meta Developers & Twilio */}
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">

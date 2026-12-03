@@ -14,7 +14,7 @@ export const metadata: Metadata = {
 export default async function DashboardPage({
   searchParams,
 }: {
-  searchParams: Promise<{ businessId?: string; tab?: string; sessionId?: string }>;
+  searchParams: Promise<{ businessId?: string; tab?: string; sessionId?: string; orderId?: string }>;
 }) {
   const user = await getSessionUser();
   if (!user) redirect("/");
@@ -27,12 +27,16 @@ export default async function DashboardPage({
   const inboxSession = initialTab === "inbox" && typeof params.sessionId === "string" && tableIdPattern.test(params.sessionId)
     ? params.sessionId : "";
 
+  const orderId = initialTab === "orders" && typeof params.orderId === "string" && tableIdPattern.test(params.orderId)
+    ? params.orderId : "";
+
   return (
     <ClientDashboard
       businessId={user.role === "superadmin" ? params.businessId : undefined}
       isSuperAdmin={user.role === "superadmin"}
       initialTab={initialTab}
       initialInboxSession={inboxSession}
+      initialOrderId={orderId}
     />
   );
 }

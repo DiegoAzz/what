@@ -27,7 +27,7 @@ export async function requireClientBusiness(requestedBusinessId?: string | null)
     `SELECT b.*, u.email as owner_email
      FROM businesses b
      JOIN users u ON u.id = b.owner_id
-     WHERE b.owner_id = $1
+     WHERE b.owner_id = $1 AND b.demo_profile IS NULL
      ORDER BY b.created_at ASC
      LIMIT 1`,
     [user.userId]
