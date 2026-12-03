@@ -194,6 +194,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS cart_items JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS inbox_hidden BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS advisor_requested_at TIMESTAMPTZ;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS inbox_cleared_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -321,6 +322,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_table_order_request ON orders (restaurant_
 CREATE TABLE IF NOT EXISTS order_receipt_alerts (
   order_id UUID PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
   receipt_id UUID NOT NULL REFERENCES storefront_receipts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS order_receipt_pdfs (
+  order_id UUID PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  token_hash TEXT UNIQUE NOT NULL,
+  pdf BYTEA NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS panel_push_keys (

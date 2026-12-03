@@ -100,7 +100,7 @@ export function verifyMetaSignature(rawBody: string, signatureHeader: string | n
 async function postToTwilio(
   config: WhatsAppSendConfig,
   to: string,
-  opts: { body: string; mediaUrl?: string }
+  opts: { body: string; mediaUrl?: string; mediaOnly?: boolean }
 ): Promise<{ waMessageId?: string; error?: string }> {
   const sid = config.twilioAccountSid || "";
   const token = config.twilioAuthToken || "";
@@ -114,10 +114,11 @@ async function postToTwilio(
   const form = new URLSearchParams();
   form.set("From", from);
   form.set("To", toAddr);
-  form.set("Body", opts.body.slice(0, 1580));
+  if (!opts.mediaOnly) form.set("Body", opts.body.slice(0, 1580));
   if (opts.mediaUrl && opts.mediaUrl.startsWith("https://")) {
     form.set("MediaUrl", opts.mediaUrl);
   }
+  if (opts.mediaOnly && !form.has("MediaUrl")) return { error: "El archivo requiere una URL HTTPS." };
 
   const auth = Buffer.from(`${sid}:${token}`).toString("base64");
   const url = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`;
@@ -130,11 +131,12 @@ async function postToTwilio(
         "Content-Type": "application/x-www-form-urlencoded",
       },
       body: form.toString(),
+      signal: AbortSignal.timeout(8000),
     });
     const data = await res.json();
     if (!res.ok) {
       console.error("[Twilio WhatsApp API Error]", res.status, data);
-      if (form.has("MediaUrl")) {
+      if (!opts.mediaOnly && form.has("MediaUrl")) {
         // Reintentar sin MediaUrl por si Twilio rechazó la URL o certificado SSL de la imagen
         form.delete("MediaUrl");
         const retryRes = await fetch(url, {
@@ -144,6 +146,7 @@ async function postToTwilio(
             "Content-Type": "application/x-www-form-urlencoded",
           },
           body: form.toString(),
+          signal: AbortSignal.timeout(8000),
         });
         const retryData = await retryRes.json();
         if (retryRes.ok) return { waMessageId: retryData?.sid };
@@ -174,6 +177,7 @@ async function postToMeta(
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000),
     });
 
     const data = await res.json();
@@ -402,7 +406,8 @@ export async function sendWhatsAppDocument(
   to: string,
   caption: string,
   documentUrl: string,
-  filename: string
+  filename: string,
+  mediaOnly = false,
 ): Promise<OutboundUiMessage & { waMessageId?: string }> {
   const metaPayload = {
     messaging_product: "whatsapp",
@@ -420,6 +425,7 @@ export async function sendWhatsAppDocument(
       ? await postToTwilio(config, to, {
           body: `${caption}\n📄 ${documentUrl}`,
           mediaUrl: documentUrl,
+          mediaOnly,
         })
       : await postToMeta(config, metaPayload);
   return {
@@ -429,6 +435,7 @@ export async function sendWhatsAppDocument(
     documentFilename: filename,
     metaPayload,
     waMessageId: res.waMessageId,
+    sendError: res.error,
   };
 }
 

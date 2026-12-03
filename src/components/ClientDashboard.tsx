@@ -154,6 +154,7 @@ interface ChatSession {
   contact_name: string | null;
   step: string;
   bot_paused: boolean;
+  advisor_requested_at?: string | null;
   last_interaction: string;
   last_message: string | null;
 }
@@ -1330,8 +1331,8 @@ export default function ClientDashboard({
     }
 
     if (status === "paid") {
-      const result: { deliveredMessage?: SimReply; alreadyPaid?: boolean; simulated?: boolean; webOrder?: boolean } = await res.json();
-      const { deliveredMessage, alreadyPaid, simulated, webOrder } = result;
+      const result: { deliveredMessage?: SimReply; alreadyPaid?: boolean; simulated?: boolean; webOrder?: boolean; receiptDelivery?: "whatsapp" | "storefront" | "manual" | "failed" } = await res.json();
+      const { deliveredMessage, alreadyPaid, simulated, webOrder, receiptDelivery } = result;
       const targetPhone = Object.keys(simThreads).find((phone) => simThreads[phone].pendingOrderId === orderId);
       if (targetPhone && deliveredMessage) {
         const confirmation: SimMsg = {
@@ -1353,9 +1354,13 @@ export default function ClientDashboard({
       }
       notify(
         alreadyPaid ? "El pedido ya no está pendiente"
+          : receiptDelivery === "whatsapp" ? "Pago confirmado. WhatsApp aceptó el comprobante."
+          : receiptDelivery === "storefront" ? "Pago confirmado. El comprobante está en el chat de la tienda."
+          : receiptDelivery === "failed" ? "Pago confirmado. Descarga el PDF en Factura para compartirlo."
           : deliveredMessage?.sendError ? "Pago confirmado. No se pudo enviar el aviso por WhatsApp."
           : webOrder ? "Pago confirmado en la tienda"
           : simulated ? "Pago confirmado en modo prueba"
+          : receiptDelivery === "manual" ? "Pago confirmado. El comprobante está en Factura."
           : "Pago confirmado y entrega procesada"
       );
     } else {
@@ -2880,7 +2885,7 @@ export default function ClientDashboard({
                 </div>
               )}
               <div>
-                <label className="block text-slate-400 mb-1">WhatsApp del dueño para alertas de pedidos</label>
+                <label className="block text-slate-400 mb-1">WhatsApp del dueño para alertas de pedidos y de asesor</label>
                 <input
                   value={biz.alert_phone || ""}
                   onChange={(e) => setBiz({ ...biz, alert_phone: e.target.value })}
@@ -3218,6 +3223,7 @@ export default function ClientDashboard({
                             <span className="shrink-0 text-[10px] tabular-nums text-slate-400">{formatBogotaTime(session.last_interaction)}</span>
                           </div>
                           <p className="mt-0.5 truncate text-xs text-slate-400">
+                            {session.advisor_requested_at && <span className="mr-1.5 font-semibold text-amber-300">Pide asesor</span>}
                             {isTableChatPhone(session.phone) && <span className="mr-1.5 font-semibold text-sky-300">QR</span>}
                             {session.last_message || "Sin mensajes"}
                           </p>
@@ -3262,7 +3268,7 @@ export default function ClientDashboard({
                           {activeTableChat ? "Chat de mesa · QR" : (
                             <>
                               {isStorefrontPhone(activeSession.phone) ? "Tienda web" : callHref ? `+${dialNumber}` : "WhatsApp"}
-                              {activeSession.bot_paused ? " · Con asesor" : " · Bot activo"}
+                              {activeSession.advisor_requested_at ? " · Pide asesor" : activeSession.bot_paused ? " · Con asesor" : " · Bot activo"}
                             </>
                           )}
                         </p>

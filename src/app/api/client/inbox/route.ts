@@ -17,7 +17,7 @@ export async function GET(request: Request) {
              ORDER BY m.created_at DESC LIMIT 1) AS last_message
      FROM sessions s
      WHERE s.business_id = $1 AND NOT s.inbox_hidden AND s.phone NOT LIKE 'web:table:%'
-     ORDER BY s.last_interaction DESC
+     ORDER BY (s.advisor_requested_at IS NOT NULL) DESC, s.last_interaction DESC
      LIMIT 50`,
     [ctx.business.id]
   );
@@ -59,7 +59,7 @@ export async function POST(request: Request) {
   // Alternar pausa del bot
   if (body.action === "toggle_pause") {
     const botPaused = Boolean(body.botPaused);
-    await query("UPDATE sessions SET bot_paused = $2 WHERE id = $1", [session.id, botPaused]);
+    await query("UPDATE sessions SET bot_paused = $2, advisor_requested_at = CASE WHEN $2 THEN advisor_requested_at ELSE NULL END WHERE id = $1", [session.id, botPaused]);
     return NextResponse.json({ ok: true, bot_paused: botPaused });
   }
 
@@ -67,11 +67,9 @@ export async function POST(request: Request) {
   const text = String(body.text || "").trim();
   if (!text) return NextResponse.json({ error: "Mensaje vacío" }, { status: 400 });
 
-  const sent = await sendWhatsAppText(
-    buildWhatsAppConfig(ctx.business, isStorefrontPhone(session.phone)),
-    session.phone,
-    text
-  );
+  const storefront = isStorefrontPhone(session.phone);
+  const config = buildWhatsAppConfig(ctx.business, storefront);
+  const sent = await sendWhatsAppText(config, session.phone, text);
 
   const storedText = sent.sendError ? `${text}\n⚠️ [Error envío WhatsApp: ${sent.sendError}]` : text;
   await query(
@@ -81,9 +79,11 @@ export async function POST(request: Request) {
   );
 
   // Pausar bot automáticamente cuando el humano responde
-  await query("UPDATE sessions SET bot_paused = TRUE, last_interaction = NOW() WHERE id = $1", [
-    session.id,
-  ]);
+  await query(
+    `UPDATE sessions SET bot_paused = TRUE, last_interaction = NOW(),
+       advisor_requested_at = CASE WHEN $2 THEN NULL ELSE advisor_requested_at END WHERE id = $1`,
+    [session.id, storefront || (!config.dryRun && Boolean(sent.waMessageId) && !sent.sendError)],
+  );
 
   return NextResponse.json({ ok: true, sendError: sent.sendError || null });
 }
@@ -109,7 +109,7 @@ export async function DELETE(request: Request) {
     const sessionId = String(body.sessionId || "");
     if (!sessionId) return NextResponse.json({ error: "Falta sessionId" }, { status: 400 });
     const updated = await query(
-      `UPDATE sessions SET inbox_cleared_at = NOW(), inbox_hidden = inbox_hidden OR $3
+      `UPDATE sessions SET inbox_cleared_at = NOW(), inbox_hidden = inbox_hidden OR $3, advisor_requested_at = NULL
        WHERE id = $1 AND business_id = $2 AND phone NOT LIKE 'web:table:%'`,
       [sessionId, ctx.business.id, scope === "hide"]
     );
@@ -120,7 +120,7 @@ export async function DELETE(request: Request) {
 
   if (scope === "all") {
     await query(
-      `UPDATE sessions SET inbox_cleared_at = NOW(), inbox_hidden = TRUE
+      `UPDATE sessions SET inbox_cleared_at = NOW(), inbox_hidden = TRUE, advisor_requested_at = NULL
        WHERE business_id = $1 AND phone NOT LIKE 'web:table:%'`,
       [ctx.business.id]
     );

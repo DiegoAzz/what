@@ -81,6 +81,19 @@ export async function notifyTableQuestion(businessId: string, sessionId: string,
   });
 }
 
+export function advisorInboxPath(businessId: string, sessionId: string) {
+  return `/dashboard?${new URLSearchParams({ businessId, tab: "inbox", sessionId })}`;
+}
+
+export async function notifyAdvisorWaiting(businessId: string, sessionId: string) {
+  await sendPanelPush(businessId, {
+    title: "Un cliente pidió hablar con un asesor",
+    body: "Abre Inbox en Vivo para responderle.",
+    url: advisorInboxPath(businessId, sessionId),
+    tag: `advisor-${sessionId}`,
+  });
+}
+
 async function sendPanelPush(businessId: string, notice: { title: string; body: string; url: string; tag: string }) {
   const { rows } = await query<{ endpoint: string; encryption_key: string; auth_key: string }>(
     `SELECT p.endpoint, p.encryption_key, p.auth_key

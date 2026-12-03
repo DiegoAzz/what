@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { after } from "next/server";
 import type { PoolClient } from "pg";
 import { query, withTransaction } from "./db";
 import { formatMoney } from "./currency";
@@ -29,6 +30,8 @@ import {
   parseClosedDates,
 } from "./appointments";
 import { orderWompiCheckoutUrl } from "./wompi";
+import { publishOrderReceipt } from "./share-order-receipt";
+import { advisorInboxPath, notifyAdvisorWaiting } from "./panel-push";
 import {
   OutboundUiMessage,
   WhatsAppSendConfig,
@@ -197,6 +200,7 @@ interface SessionRow {
   captured_data: Record<string, string>;
   cart_items: CartItem[];
   bot_paused: boolean;
+  advisor_requested_at?: string | null;
 }
 
 interface ProductRow {
@@ -348,6 +352,7 @@ async function updateSession(
          selected_product_id = $3,
          captured_data = $4,
          bot_paused = $5,
+         advisor_requested_at = CASE WHEN $5 THEN advisor_requested_at ELSE NULL END,
          last_interaction = NOW()
      WHERE id = $1`,
     [
@@ -493,6 +498,42 @@ export async function processInboundMessage(
     "precios",
   ].includes(lower);
 
+  if (input.interactiveId === "MODO_ASESOR" || (!input.interactiveId && ["asesor", "hablar con asesor", "hablar con un asesor"].includes(lower))) {
+    const { rows: [waiting] } = await query<SessionRow>(
+      `UPDATE sessions SET step = 'MODO_HUMANO', bot_paused = TRUE, advisor_requested_at = NOW()
+       WHERE id = $1 AND business_id = $2 AND advisor_requested_at IS NULL RETURNING *`,
+      [session.id, business.id],
+    );
+    if (!waiting) return { session, replies: [] };
+
+    const acknowledgment = business.human_handoff_text?.trim() || "Recibimos tu solicitud. Un asesor te responderá por aquí.";
+    const sent = await sendWhatsAppText(waConfig, input.fromPhone, acknowledgment);
+    await saveMessage({
+      businessId: business.id, sessionId: session.id, direction: "outbound", sender: "bot",
+      msgType: sent.msgType,
+      content: sent.sendError ? `${sent.text}\n⚠️ [Error envío WhatsApp: ${sent.sendError}]` : sent.text,
+      waMessageId: sent.waMessageId,
+      ui: input.storefront ? storefrontReply(sent) : undefined,
+    });
+
+    if (input.storefront || (input.waMessageId && !input.dryRun)) {
+      const ownerPhone = business.alert_phone?.replace(/[\s().-]/g, "").replace(/^\+/, "");
+      const alertConfig = buildWhatsAppConfig(business);
+      after(async () => {
+        const notice = notifyAdvisorWaiting(business.id, session.id);
+        const whatsapp = ownerPhone && /^[1-9]\d{6,14}$/.test(ownerPhone) && !alertConfig.dryRun
+          ? sendWhatsAppText(alertConfig, ownerPhone,
+              `💬 Un cliente pidió hablar con un asesor en *${business.name}*. Responde desde Inbox en Vivo:\n${new URL(advisorInboxPath(business.id, session.id), process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online")}`)
+          : undefined;
+        const [panelResult, phoneResult] = await Promise.allSettled([notice, whatsapp]);
+        if (panelResult.status === "rejected" || phoneResult.status === "rejected" || phoneResult.value?.sendError) {
+          console.warn("[Aviso de asesor] No se pudo entregar uno de los avisos", session.id);
+        }
+      });
+    }
+    return { session: waiting, replies: [sent] };
+  }
+
   // Si está esperando comprobante y envió imagen/texto (sin pedir menú), confirmar recepción una vez y quedar en espera humana
   if (session.step === "ESPERANDO_COMPROBANTE" && !isResetKeyword && !input.interactiveId) {
     if (!waConfig.dryRun) {
@@ -531,7 +572,8 @@ export async function processInboundMessage(
   }
 
   // Si está en modo humano y no pidió menú/reinicio, no responde el bot
-  if (session.bot_paused && !isResetKeyword) {
+  const explicitMenu = ["menu", "menú", "inicio", "reiniciar"].includes(lower);
+  if (session.bot_paused && (!isResetKeyword || (session.advisor_requested_at && !explicitMenu))) {
     return { session, replies: [], ignoredReason: "Bot pausado (atención humana)" };
   }
 
@@ -1470,12 +1512,6 @@ export async function processInboundMessage(
         `🧾 El cliente *${input.contactName || input.fromPhone}* va a enviar comprobante del *Pedido #${pendingOrd.id.slice(0, 8).toUpperCase()}* (${formatMoney(pendingOrd.total, business.currency)}).`
       );
     }
-    return { session, replies };
-  }
-
-  if (input.interactiveId === "MODO_ASESOR") {
-    await updateSession(session.id, { step: "MODO_HUMANO", botPaused: true });
-    await emit(sendWhatsAppText(waConfig, input.fromPhone, business.human_handoff_text));
     return { session, replies };
   }
 
@@ -2842,7 +2878,8 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
   if (!approved) return { alreadyPaid: true };
 
   const webOrder = isStorefrontPhone(order.customer_phone);
-  const waConfig = buildWhatsAppConfig(business, dryRun || webOrder);
+  const whatsapp = !dryRun && !webOrder ? await orderWhatsAppConversation(order.id) : null;
+  const waConfig = buildWhatsAppConfig(business, !whatsapp?.verified);
   const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(/\/$/, "");
   const shortId = order.id.slice(0, 8).toUpperCase();
   let deliveredMessage: OutboundUiMessage;
@@ -2893,6 +2930,34 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
     deliveredMessage = sent;
   }
 
+  let receiptDelivery: "whatsapp" | "storefront" | "manual" | "failed" = "manual";
+  try {
+    const storefrontOrder = /^web:[0-9a-f]{64}$/.test(order.customer_phone);
+    const canSendWhatsApp = !waConfig.dryRun && whatsapp?.open;
+    if (storefrontOrder || canSendWhatsApp) {
+      const { documentUrl, documentFilename } = await publishOrderReceipt(order.id, business.id);
+      const message = `Comprobante de pago del pedido #${shortId}`;
+      if (storefrontOrder) {
+        await saveMessage({
+          businessId: business.id, sessionId: order.session_id, direction: "outbound", sender: "bot",
+          msgType: "document", content: message, ui: { documentUrl, documentFilename },
+        });
+        receiptDelivery = "storefront";
+      } else {
+        const sent = await sendWhatsAppDocument(waConfig, order.customer_phone, message, documentUrl, documentFilename, true);
+        receiptDelivery = sent.waMessageId && !sent.sendError ? "whatsapp" : "failed";
+        await saveMessage({
+          businessId: business.id, sessionId: order.session_id, direction: "outbound", sender: "bot",
+          msgType: "document", content: receiptDelivery === "whatsapp" ? message : `${message}\n⚠️ [Error envío WhatsApp: ${sent.sendError || "El proveedor no confirmó el envío del PDF."}]`,
+          waMessageId: sent.waMessageId,
+        });
+      }
+    }
+  } catch {
+    receiptDelivery = "failed";
+    console.error("[Comprobante de pago] No se pudo preparar o enviar el PDF", order.id);
+  }
+
   if (business.alert_phone && !waConfig.dryRun) {
     await sendWhatsAppText(
       waConfig,
@@ -2904,8 +2969,22 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
   await query(
     `UPDATE sessions SET step = 'ENTREGADO', bot_paused = FALSE, last_interaction = NOW()
      WHERE id = $1 AND step IN ('ESPERANDO_PAGO', 'ESPERANDO_COMPROBANTE', 'MODO_HUMANO')
+       AND advisor_requested_at IS NULL
        AND $2 = (SELECT id FROM orders WHERE session_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1)`,
     [order.session_id, order.id]
   );
-  return { ok: true, deliveredMessage };
+  return { ok: true, deliveredMessage, receiptDelivery, simulated: Boolean(waConfig.dryRun) };
+}
+
+async function orderWhatsAppConversation(orderId: string) {
+  const { rows: [conversation] } = await query<{ verified: boolean | null; open: boolean }>(
+    `SELECT (SELECT NULLIF(m.wa_message_id, '') IS NOT NULL FROM messages m
+             WHERE m.session_id = o.session_id AND m.direction = 'inbound' AND m.created_at <= o.created_at
+             ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS verified,
+        EXISTS (SELECT 1 FROM messages m WHERE m.session_id = o.session_id AND m.direction = 'inbound'
+          AND NULLIF(m.wa_message_id, '') IS NOT NULL AND m.created_at > NOW() - INTERVAL '24 hours') AS open
+     FROM orders o WHERE o.id = $1 AND o.customer_phone ~ '^[+]?[1-9][0-9]{6,14}$'`,
+    [orderId],
+  );
+  return conversation;
 }

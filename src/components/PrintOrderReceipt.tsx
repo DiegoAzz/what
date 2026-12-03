@@ -6,7 +6,12 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 
 const paperPreference = "what-pos-paper-width";
 
-export default function PrintOrderReceipt({ backHref, children }: { backHref: string; children: ReactNode }) {
+export default function PrintOrderReceipt({ backHref, downloadHref, whatsappHref, children }: {
+  backHref: string;
+  downloadHref?: string;
+  whatsappHref?: string;
+  children: ReactNode;
+}) {
   const [paper, setPaper] = useState<58 | 80>(80);
   const ticket = useRef<HTMLDivElement>(null);
   const printRules = useRef<HTMLStyleElement>(null);
@@ -61,6 +66,12 @@ export default function PrintOrderReceipt({ backHref, children }: { backHref: st
             <Printer className="size-4" aria-hidden="true" /> Imprimir
           </button>
         </div>
+        {downloadHref && (
+          <div className="flex basis-full flex-wrap gap-2">
+            <a className="inline-flex min-h-11 items-center rounded-lg border border-stone-300 bg-white px-3 text-sm font-semibold" href={downloadHref} download>Descargar PDF</a>
+            {whatsappHref && <a className="inline-flex min-h-11 items-center rounded-lg border border-stone-300 bg-white px-3 text-sm font-semibold" href={whatsappHref} target="_blank" rel="noreferrer">Abrir WhatsApp para adjuntarlo</a>}
+          </div>
+        )}
         <p id="pos-paper-help" className="basis-full text-xs text-slate-600">En el cuadro de impresión, elige tu impresora POS y el mismo ancho de rollo.</p>
       </nav>
       <div className="mx-auto max-w-full" style={{ width: `${paper}mm` }}>

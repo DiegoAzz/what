@@ -66,7 +66,7 @@ export async function PATCH(request: Request) {
   if (status === "paid") {
     const simulated = Boolean(waConfig.dryRun);
     const result = await fulfillOrderPaid(orderId, simulated);
-    return NextResponse.json({ ...result, simulated, webOrder });
+    return NextResponse.json({ simulated, ...result, webOrder });
   }
 
   if (status === "cancelled" && ord.restaurant_table_id) {
