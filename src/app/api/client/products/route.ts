@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { query, seedFastFoodDemo } from "@/lib/db";
 import { fastFoodDemoItems } from "@/lib/fast-food-demo";
 import { maxMenuCategoryLength } from "@/lib/menu-categories";
+import { maxOptionNameLength, maxProductOptions, readProductOptions } from "@/lib/product-options";
 import { requireClientBusiness } from "@/lib/tenant";
 
 function parseCategory(value: unknown) {
@@ -13,6 +14,10 @@ function parseCategory(value: unknown) {
 
 function invalidCategory() {
   return NextResponse.json({ error: `Escribe una categoría de hasta ${maxMenuCategoryLength} caracteres.` }, { status: 400 });
+}
+
+function invalidOptions() {
+  return NextResponse.json({ error: `Configura hasta ${maxProductOptions} opciones con nombres distintos de hasta ${maxOptionNameLength} caracteres y precios válidos.` }, { status: 400 });
 }
 
 export async function GET(request: Request) {
@@ -66,16 +71,18 @@ export async function POST(request: Request) {
   const deliveryUrl = type === "digital" ? String(body.delivery_url || "").trim() : null;
   const category = parseCategory(body.menu_category);
   if (category === false) return invalidCategory();
+  const options = readProductOptions(body.order_options);
+  if (!options) return invalidOptions();
 
   if (!name || !shortDesc || !longDesc) {
     return NextResponse.json({ error: "Completa nombre y descripciones." }, { status: 400 });
   }
 
   const res = await query(
-    `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, delivery_url, menu_category)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url, delivery_url, menu_category, order_options)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
      RETURNING *`,
-    [ctx.business.id, name, type, price, stock, shortDesc, longDesc, imageUrl, deliveryUrl, type === "fisico" ? category : null]
+    [ctx.business.id, name, type, price, stock, shortDesc, longDesc, imageUrl, deliveryUrl, type === "fisico" ? category : null, JSON.stringify(type === "fisico" ? options : [])]
   );
 
   return NextResponse.json({ product: res.rows[0] }, { status: 201 });
@@ -112,6 +119,8 @@ export async function PATCH(request: Request) {
   const expectedStock = Number.isInteger(body.expectedStock) ? body.expectedStock : null;
   const category = parseCategory(body.menu_category);
   if (category === false) return invalidCategory();
+  const options = readProductOptions(body.order_options);
+  if (!options) return invalidOptions();
   const updated = await query(
     `UPDATE products
      SET name = COALESCE(NULLIF($3, ''), name),
@@ -124,7 +133,9 @@ export async function PATCH(request: Request) {
          image_url = COALESCE($10, image_url),
          delivery_url = COALESCE($11, delivery_url),
          menu_category = CASE WHEN COALESCE($4, type) = 'digital' THEN NULL
-                              WHEN $13 THEN $14 ELSE menu_category END
+                              WHEN $13 THEN $14 ELSE menu_category END,
+         order_options = CASE WHEN COALESCE($4, type) = 'digital' THEN '[]'::jsonb
+                              ELSE COALESCE($15::jsonb, order_options) END
      WHERE id = $1 AND business_id = $2 AND ($12::integer IS NULL OR stock = $12)`,
     [
       id,
@@ -141,6 +152,7 @@ export async function PATCH(request: Request) {
       expectedStock,
       body.menu_category !== undefined,
       category,
+      body.order_options !== undefined ? JSON.stringify(options) : null,
     ]
   );
   if (!updated.rowCount && expectedStock !== null) {

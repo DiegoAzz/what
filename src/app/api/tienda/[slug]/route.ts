@@ -2,8 +2,10 @@ import { after, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { fulfillOrderPaid, processInboundMessage } from "@/lib/funnel";
 import { invalidOrderObservations, parseOrderObservations } from "@/lib/order-observations";
+import type { CartItem } from "@/lib/order-items";
 import { readCheckoutReview, reviewAction } from "@/lib/order-review";
 import { linkOrderReceipt, notifyOrderReceipt } from "@/lib/panel-push";
+import { readOptionIds, type ProductOption } from "@/lib/product-options";
 import { storefrontBusiness, storefrontIdentity, type StorefrontIdentity } from "@/lib/storefront-server";
 
 type Context = { params: Promise<{ slug: string }> };
@@ -15,8 +17,11 @@ const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 async function storefrontSession(businessId: string, phone: string | null) {
   if (!phone) return undefined;
   const { rows: [session] } = await query<{
-    id: string; step: string; bot_paused: boolean; advisor_requested_at: string | null; advisor_media_started_at: string | null; captured_data: { _options?: Array<{ id: string }>; _receiptOrderId?: string; _order_review?: string };
-  }>("SELECT id, step, bot_paused, advisor_requested_at, advisor_media_started_at, captured_data FROM sessions WHERE business_id = $1 AND phone = $2", [businessId, phone]);
+    id: string; step: string; bot_paused: boolean; advisor_requested_at: string | null; advisor_media_started_at: string | null;
+    selected_product_id: string | null; cart_items: CartItem[];
+    captured_data: { _options?: Array<{ id: string }>; _receiptOrderId?: string; _order_review?: string };
+  }>(`SELECT id, step, bot_paused, advisor_requested_at, advisor_media_started_at, selected_product_id, cart_items, captured_data
+      FROM sessions WHERE business_id = $1 AND phone = $2`, [businessId, phone]);
   return session;
 }
 
@@ -47,7 +52,8 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
     account, messages: [], orders: [], orderHistory: { page: 1, pages: 1 }, actions: [], step: "INICIO", paused: false, advisorWaiting: false, advisorReady: false,
   }, privateResponse);
 
-  const [messages, history] = await Promise.all([
+  const selectedProductId = !session.bot_paused && session.step === "DETALLE" ? session.selected_product_id : null;
+  const [messages, history, product] = await Promise.all([
     query(
       `SELECT * FROM (
          SELECT id, sender, content, msg_type, ui_payload, created_at FROM messages
@@ -56,11 +62,22 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
        ) recent ORDER BY created_at, id`, [businessId, session.id]
     ),
     readOrderHistory(businessId, session.id, ordersPage),
+    selectedProductId && query<{ id: string; price: string; stock: number; order_options: ProductOption[] }>(
+      "SELECT id, price, stock, order_options FROM products WHERE business_id = $1 AND id = $2 AND type = 'fisico' AND active",
+      [businessId, selectedProductId]
+    ),
   ]);
+  const selectedProduct = product ? product.rows[0] : null;
+  const quantityInCart = session.cart_items.filter(({ productId }) => productId === selectedProductId)
+    .reduce((sum, { quantity }) => sum + quantity, 0);
   return NextResponse.json({
     account,
     messages: messages.rows,
     ...history,
+    selectedProduct: selectedProduct ? {
+      id: selectedProduct.id, price: selectedProduct.price, options: selectedProduct.order_options,
+      available: Math.max(0, selectedProduct.stock - quantityInCart),
+    } : null,
     orderReview: session.bot_paused ? null : readCheckoutReview(session.step, session.captured_data?._order_review),
     actions: session.bot_paused ? [] : (session.captured_data?._options ?? []).map(({ id }) => id),
     step: session.step,
@@ -97,6 +114,7 @@ export async function POST(request: Request, { params }: Context) {
   let text: string | undefined;
   let interactiveId: string | undefined;
   let cartQuantity: number | undefined;
+  let cartOptionIds: string[] | undefined;
   let observations: string | null | undefined;
   let receiptId: string | undefined;
   let receiptOrderId: string | null = null;
@@ -178,13 +196,20 @@ export async function POST(request: Request, { params }: Context) {
       }
       cartQuantity = body.quantity;
     }
+    if (body?.optionIds !== undefined) {
+      const ids = readOptionIds(body.optionIds);
+      if (!ids || !interactiveId?.startsWith("CARRITO_SUMAR_")) {
+        return NextResponse.json({ error: "Vuelve a elegir las opciones del producto." }, { status: 400 });
+      }
+      cartOptionIds = ids;
+    }
   }
 
   const identity = existingIdentity ?? await storefrontIdentity(business.id, true);
   if (!identity) throw new Error("No se pudo iniciar la conversación.");
   try {
     await processInboundMessage(business, {
-      fromPhone: identity.phone, contactName: identity.account?.name, textBody: text, interactiveId, cartQuantity, observations, storefront: true, receiptId,
+      fromPhone: identity.phone, contactName: identity.account?.name, textBody: text, interactiveId, cartQuantity, cartOptionIds, observations, storefront: true, receiptId,
     });
   } catch (error) {
     if (receiptId) {

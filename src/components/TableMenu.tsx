@@ -4,23 +4,26 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, MessageSquare, Minus, Plus, ShoppingBag } from "lucide-react";
 import { formatMoney } from "@/lib/currency";
 import { getMenuCategory, menuCategories, menuCategoryKey } from "@/lib/menu-categories";
+import { cartItemKey, itemSubtotal, orderItemKey, orderItemLabel, resolveOrderItem, type CartItem } from "@/lib/order-items";
 import type { OrderReviewSummary } from "@/lib/order-review";
+import type { ProductOption } from "@/lib/product-options";
 import OrderReviewDialog from "@/components/OrderReviewDialog";
+import ProductOrderPicker from "@/components/ProductOrderPicker";
 import TableChat from "@/components/TableChat";
 
 type Menu = {
   tableName: string;
   businessName: string;
   currency: string;
-  products: { id: string; name: string; price: string; stock: number; short_desc: string; image_url: string | null; menu_category?: string | null }[];
+  products: { id: string; name: string; price: string; stock: number; short_desc: string; image_url: string | null; menu_category?: string | null; order_options?: ProductOption[] }[];
 };
-type Submission = { requestId: string; currency?: string; items: { productId: string; price: number; quantity: number }[]; observations: string };
+type Submission = { requestId: string; currency?: string; items: (CartItem & { price: number; optionNames?: string[] })[]; observations: string };
 const categoryOrder = new Map<string, number>(menuCategories.map((category, index) => [menuCategoryKey(category), index]));
 
 export default function TableMenu({ tableId }: { tableId: string }) {
   const api = `/api/mesa/${encodeURIComponent(tableId)}`;
   const [menu, setMenu] = useState<Menu | null>(null);
-  const [quantities, setQuantities] = useState<Record<string, number>>({});
+  const [cart, setCart] = useState<CartItem[]>([]);
   const [selectedCategory, setSelectedCategory] = useState("");
   const [orderId, setOrderId] = useState("");
   const [review, setReview] = useState<OrderReviewSummary | null>(null);
@@ -88,13 +91,43 @@ export default function TableMenu({ tableId }: { tableId: string }) {
   });
   const currentCategory = groups.get(selectedCategory) ?? categories[0];
 
-  const lines = products.flatMap((product) => {
-    const quantity = Math.min(quantities[product.id] ?? 0, product.stock);
-    return quantity ? [{ productId: product.id, name: product.name, quantity, unitPrice: Number(product.price) }] : [];
+  const productsById = new Map(products.map((product) => [product.id, product]));
+  const remaining = new Map(products.map((product) => [product.id, Math.min(product.stock, 99)]));
+  const lines = cart.flatMap((selection) => {
+    const product = productsById.get(selection.productId);
+    const quantity = Math.min(selection.quantity, remaining.get(selection.productId) ?? 0);
+    const line = product && quantity > 0 ? resolveOrderItem(product, { ...selection, quantity }) : null;
+    if (!line) return [];
+    remaining.set(selection.productId, (remaining.get(selection.productId) ?? 0) - quantity);
+    return [line];
   });
   const count = lines.reduce((sum, item) => sum + item.quantity, 0);
-  const total = lines.reduce((sum, item) => sum + Math.round(item.unitPrice * 100) * item.quantity, 0) / 100;
-  const changed = count !== Object.values(quantities).reduce((sum, quantity) => sum + quantity, 0);
+  const total = itemSubtotal(lines);
+  const changed = count !== cart.reduce((sum, item) => sum + item.quantity, 0);
+
+  function addToCart(productId: string, quantity: number, optionIds: string[]) {
+    if (quantity > (remaining.get(productId) ?? 0)) return false;
+    const next = { productId, quantity, optionIds };
+    const key = cartItemKey(next);
+    const existing = cart.find((item) => cartItemKey(item) === key);
+    if (!existing && cart.length >= 50) {
+      setError("Tu pedido admite hasta 50 combinaciones. Quita una del carrito antes de agregar otra.");
+      return false;
+    }
+    setError("");
+    setCart(current => existing
+      ? current.map((item) => cartItemKey(item) === key ? { ...item, quantity: item.quantity + quantity } : item)
+      : [...current, next]);
+    return true;
+  }
+
+  function removeFromCart(key: string, all = false) {
+    setCart(current => current.flatMap((item) => {
+      if (cartItemKey(item) !== key) return [item];
+      return all || item.quantity === 1 ? [] : [{ ...item, quantity: item.quantity - 1 }];
+    }));
+    setError("");
+  }
 
   function selectCategory(key: string) {
     setSelectedCategory(key);
@@ -110,7 +143,10 @@ export default function TableMenu({ tableId }: { tableId: string }) {
     const submission = pending.current ?? {
       requestId: crypto.randomUUID(),
       currency: review?.currency,
-      items: (review?.items ?? []).map(({ productId, quantity, unitPrice }) => ({ productId, quantity, price: Math.round(unitPrice * 100) })),
+      items: (review?.items ?? []).map(({ productId, quantity, unitPrice, options }) => ({
+        productId, quantity, price: Math.round(unitPrice * 100),
+        ...(options ? { optionIds: options.map(({ id }) => id), optionNames: options.map(({ name }) => name) } : {}),
+      })),
       observations,
     };
     pending.current = submission;
@@ -132,7 +168,7 @@ export default function TableMenu({ tableId }: { tableId: string }) {
       }
       setOrderId(data.orderId);
       setReview(null);
-      setQuantities({});
+      setCart([]);
       setObservations("");
       pending.current = null;
       setRetry(false);
@@ -217,7 +253,7 @@ export default function TableMenu({ tableId }: { tableId: string }) {
                 {!currentCategory && <p className="text-sm text-stone-600">No hay productos disponibles en este momento.</p>}
                 <ul className="grid gap-3 sm:grid-cols-2">
                   {currentCategory?.products.map((product) => {
-                    const quantity = Math.min(quantities[product.id] ?? 0, product.stock);
+                    const quantity = lines.filter((line) => line.productId === product.id).reduce((sum, line) => sum + line.quantity, 0);
                     return (
                       <li key={product.id} className="flex gap-3 overflow-hidden rounded-2xl border border-stone-200 bg-white p-3">
                         {product.image_url && (
@@ -229,17 +265,44 @@ export default function TableMenu({ tableId }: { tableId: string }) {
                           <p className="mt-0.5 text-sm text-stone-600 [overflow-wrap:anywhere]">{product.short_desc}</p>
                           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                             <span className="text-sm font-semibold text-emerald-900">{formatMoney(product.price, menu.currency)}</span>
-                            <div className="flex items-center gap-1" aria-label={`Cantidad de ${product.name}`}>
-                              <button type="button" aria-label={`Quitar una unidad de ${product.name}`} disabled={!quantity || busy || retry} onClick={() => setQuantities((current) => ({ ...current, [product.id]: quantity - 1 }))} className="grid size-11 place-items-center rounded-lg border border-stone-200 disabled:opacity-35"><Minus className="size-4" /></button>
+                            {!product.order_options?.length && <div className="flex items-center gap-1" aria-label={`Cantidad de ${product.name}`}>
+                              <button type="button" aria-label={`Quitar una unidad de ${product.name}`} disabled={!quantity || busy || retry} onClick={() => removeFromCart(product.id)} className="grid size-11 place-items-center rounded-lg border border-stone-200 disabled:opacity-35"><Minus className="size-4" /></button>
                               <span className="w-6 text-center text-sm font-semibold">{quantity}</span>
-                              <button type="button" aria-label={`Agregar una unidad de ${product.name}`} disabled={quantity >= Math.min(product.stock, 99) || busy || retry} onClick={() => setQuantities((current) => ({ ...current, [product.id]: quantity + 1 }))} className="grid size-11 place-items-center rounded-lg bg-emerald-900 text-white disabled:opacity-35"><Plus className="size-4" /></button>
-                            </div>
+                              <button type="button" aria-label={`Agregar una unidad de ${product.name}`} disabled={!remaining.get(product.id) || busy || retry} onClick={() => addToCart(product.id, 1, [])} className="grid size-11 place-items-center rounded-lg bg-emerald-900 text-white disabled:opacity-35"><Plus className="size-4" /></button>
+                            </div>}
                           </div>
+                          {product.order_options?.length ? (
+                            <details className="mt-2">
+                              <summary className="cursor-pointer py-2 text-sm font-semibold text-emerald-900">Elegir opciones {quantity > 0 ? `· ${quantity} en el carrito` : ""}</summary>
+                              <ProductOrderPicker options={product.order_options} basePrice={product.price} currency={menu.currency}
+                                busy={busy || retry} available={remaining.get(product.id)} label="Agregar al carrito"
+                                onAdd={(count, ids) => addToCart(product.id, count, ids)} />
+                            </details>
+                          ) : null}
                         </div>
                       </li>
                     );
                   })}
                 </ul>
+                {cart.length > 0 && (
+                  <details className="mt-4 rounded-2xl border border-stone-200 bg-white px-3">
+                    <summary className="cursor-pointer py-3 text-sm font-semibold">Editar carrito</summary>
+                    <ul className="divide-y divide-stone-200">
+                      {cart.map((selection) => {
+                        const key = cartItemKey(selection);
+                        const line = lines.find((item) => orderItemKey(item) === key);
+                        const label = line ? orderItemLabel(line) : `${productsById.get(selection.productId)?.name ?? "Producto retirado"} · opciones o unidades no disponibles`;
+                        return (
+                          <li key={key} className="flex items-center justify-between gap-2 py-2 text-sm">
+                            <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+                            <button type="button" disabled={busy || retry} onClick={() => removeFromCart(key, !line)}
+                              aria-label={line ? `Quitar una unidad de ${label}` : `Quitar ${label}`} className="min-h-10 shrink-0 rounded-lg border border-stone-300 px-2 text-sm disabled:opacity-50">Quitar</button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </details>
+                )}
               </>
             )}
           </>
@@ -249,7 +312,7 @@ export default function TableMenu({ tableId }: { tableId: string }) {
         <footer className="sticky bottom-0 z-20 border-t border-stone-200 bg-white px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_20px_#0000000a] sm:px-5">
           <div className="mx-auto max-w-4xl space-y-2">
             {error && <p className="text-sm text-red-800" role="alert">{error}</p>}
-            {changed && !retry && <p className="text-sm text-amber-900" role="status">El menú cambió. El total refleja las unidades disponibles.</p>}
+            {changed && !retry && <p className="text-sm text-amber-900" role="status">El menú cambió. El total refleja las unidades y opciones disponibles.</p>}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm"><span className="block text-stone-600">{count} {count === 1 ? "unidad" : "unidades"}</span><strong>{formatMoney(total, menu?.currency)}</strong></p>
               <button type="button" onClick={reviewOrder} disabled={busy || (!retry && !count)} className="flex min-h-11 items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-45">

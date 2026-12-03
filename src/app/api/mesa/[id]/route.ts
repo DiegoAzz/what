@@ -1,13 +1,14 @@
 import { after, NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
-import { itemSubtotal, type OrderItem } from "@/lib/order-items";
+import { cartItemKey, itemSubtotal, resolveOrderItem, type CartItem, type OrderItem } from "@/lib/order-items";
 import { invalidOrderObservations, parseOrderObservations } from "@/lib/order-observations";
 import { notifyOrderCreated } from "@/lib/panel-push";
+import { maxOptionNameLength, maxOrderCents, readOptionIds, type ProductOption } from "@/lib/product-options";
 import { activeTableQuery, tableIdPattern as uuid, type ActiveTable } from "@/lib/restaurant-table";
 
 type Context = { params: Promise<{ id: string }> };
-type Product = { id: string; name: string; price: string; stock: number };
-type Selection = { productId: string; quantity: number; price: number };
+type Product = { id: string; name: string; price: string; stock: number; order_options: ProductOption[] };
+type Selection = CartItem & { price: number; optionNames?: string[] };
 
 const menuProducts = `
   FROM products WHERE business_id = $1 AND type = 'fisico' AND active AND stock > 0`;
@@ -17,12 +18,16 @@ function unavailable() {
   return NextResponse.json({ error: "Esta mesa no está disponible para recibir pedidos." }, { status: 404 });
 }
 
-function isSelection(input: unknown): input is Selection {
-  if (!input || typeof input !== "object") return false;
+function readSelection(input: unknown): Selection | null {
+  if (!input || typeof input !== "object") return null;
   const item = input as Partial<Selection>;
-  return typeof item.productId === "string" && uuid.test(item.productId)
-    && typeof item.quantity === "number" && Number.isInteger(item.quantity) && item.quantity >= 1 && item.quantity <= 99
-    && typeof item.price === "number" && Number.isSafeInteger(item.price) && item.price >= 0;
+  const optionIds = readOptionIds(item.optionIds);
+  if (typeof item.productId !== "string" || !uuid.test(item.productId) ||
+    typeof item.quantity !== "number" || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 99 ||
+    typeof item.price !== "number" || !Number.isSafeInteger(item.price) || item.price < 0 || !optionIds) return null;
+  if (item.optionNames !== undefined && (!Array.isArray(item.optionNames) || item.optionNames.length !== optionIds.length ||
+    !item.optionNames.every((name) => typeof name === "string" && name.length <= maxOptionNameLength))) return null;
+  return { productId: item.productId.toLowerCase(), quantity: item.quantity, price: item.price, optionIds, optionNames: item.optionNames };
 }
 
 export async function GET(_request: Request, { params }: Context) {
@@ -31,7 +36,7 @@ export async function GET(_request: Request, { params }: Context) {
   const { rows: [table] } = await query<ActiveTable>(activeTableQuery, [id]);
   if (!table) return unavailable();
   const products = await query(
-    `SELECT id, name, price, stock, short_desc, image_url, menu_category ${menuProducts} ORDER BY created_at, id`,
+    `SELECT id, name, price, stock, short_desc, image_url, menu_category, order_options ${menuProducts} ORDER BY created_at, id`,
     [table.business_id]
   );
   return NextResponse.json({
@@ -42,7 +47,7 @@ export async function GET(_request: Request, { params }: Context) {
 export async function POST(request: Request, { params }: Context) {
   const { id } = await params;
   if (!uuid.test(id)) return unavailable();
-  if (Number(request.headers.get("content-length")) > 15000) {
+  if (Number(request.headers.get("content-length")) > 40000) {
     return NextResponse.json({ error: "El pedido es demasiado grande." }, { status: 413 });
   }
   const body = await request.json().catch(() => null);
@@ -50,12 +55,17 @@ export async function POST(request: Request, { params }: Context) {
   if (observations === undefined) return NextResponse.json({ error: invalidOrderObservations }, { status: 400 });
   const requestId: unknown = body?.requestId;
   const requested: unknown = body?.items;
+  const selections = Array.isArray(requested) && requested.length <= 50 ? requested.map(readSelection) : [];
   if (typeof requestId !== "string" || !uuid.test(requestId) ||
-      !Array.isArray(requested) || !requested.length || requested.length > 50 || !requested.every(isSelection) ||
-      new Set(requested.map((item) => item.productId.toLowerCase())).size !== requested.length) {
+      !selections.length || selections.some((item) => item === null)) {
     return NextResponse.json({ error: "Revisa la cantidad de los productos del pedido." }, { status: 400 });
   }
-  const selections = new Map(requested.map((item) => [item.productId.toLowerCase(), item]));
+  const lines = selections.filter((item) => item !== null);
+  if (new Set(lines.map(cartItemKey)).size !== lines.length) {
+    return NextResponse.json({ error: "Agrupa las unidades que tienen las mismas opciones." }, { status: 400 });
+  }
+  const quantities = new Map<string, number>();
+  for (const item of lines) quantities.set(item.productId, (quantities.get(item.productId) ?? 0) + item.quantity);
   const result = await withTransaction(async (client) => {
     const { rows: [table] } = await client.query<ActiveTable>(`${activeTableQuery} FOR UPDATE OF t`, [id]);
     if (!table) return { kind: "unavailable" as const };
@@ -67,19 +77,25 @@ export async function POST(request: Request, { params }: Context) {
     if (body.currency !== undefined && body.currency !== (table.currency || "COP")) return { kind: "changed" as const };
 
     const { rows: products } = await client.query<Product>(
-      `SELECT id, name, price, stock ${menuProducts} AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
-      [table.business_id, [...selections.keys()]]
+      `SELECT id, name, price, stock, order_options ${menuProducts} AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
+      [table.business_id, [...quantities.keys()]]
     );
-    if (products.length !== selections.size || products.some((product) => {
-      const item = selections.get(product.id)!;
-      return product.stock < item.quantity || Math.round(Number(product.price) * 100) !== item.price;
-    })) return { kind: "changed" as const };
-
-    const items: OrderItem[] = products.map((product) => ({
-      productId: product.id, name: product.name, unitPrice: Number(product.price), quantity: selections.get(product.id)!.quantity,
-    }));
+    if (products.length !== quantities.size || products.some((product) => product.stock < (quantities.get(product.id) ?? 0))) {
+      return { kind: "changed" as const };
+    }
+    const productsById = new Map(products.map((product) => [product.id, product]));
+    const items: OrderItem[] = [];
+    for (const selection of lines) {
+      const product = productsById.get(selection.productId);
+      const item = product && resolveOrderItem(product, selection);
+      if (!item || Math.round(item.unitPrice * 100) !== selection.price ||
+        (selection.optionNames && selection.optionNames.some((name, index) => name !== item.options?.[index]?.name))) {
+        return { kind: "changed" as const };
+      }
+      items.push(item);
+    }
     const total = itemSubtotal(items);
-    if (total > 9999999999.99) return { kind: "changed" as const };
+    if (Math.round(total * 100) > maxOrderCents) return { kind: "changed" as const };
     const phone = `web:table:${table.id}:${requestId.toLowerCase()}`;
     const { rows: [session] } = await client.query<{ id: string }>(
       `INSERT INTO sessions (business_id, phone, step) VALUES ($1, $2, 'ESPERANDO_PAGO') RETURNING id`,
@@ -92,15 +108,15 @@ export async function POST(request: Request, { params }: Context) {
        RETURNING id`,
       [table.business_id, session.id, items[0].productId, phone, total, JSON.stringify(items), table.id, requestId, table.currency || "COP", !table.demo_profile, observations]
     );
-    for (const item of items) {
-      await client.query("UPDATE products SET stock = stock - $2 WHERE id = $1", [item.productId, item.quantity]);
+    for (const product of products) {
+      await client.query("UPDATE products SET stock = stock - $2 WHERE id = $1", [product.id, quantities.get(product.id)]);
     }
     return { kind: "created" as const, orderId: order.id, table };
   });
 
   if (result.kind === "unavailable") return unavailable();
   if (result.kind === "changed") {
-    return NextResponse.json({ error: "Cambió el precio o la disponibilidad. Revisa el carrito actualizado y vuelve a enviarlo." }, { status: 409 });
+    return NextResponse.json({ error: "Cambió el precio, las opciones o la disponibilidad. Revisa el carrito actualizado y vuelve a enviarlo." }, { status: 409 });
   }
   if (result.kind === "created" && !result.table.demo_profile) {
     after(async () => {

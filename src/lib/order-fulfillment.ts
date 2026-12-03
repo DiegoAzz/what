@@ -11,7 +11,8 @@ export function isLocalFulfillment(mode?: OrderFulfillment | null) {
 }
 
 export function orderReadyLabel(mode?: OrderFulfillment | null) {
-  return mode === "pickup" ? "Listo para recoger" : "Listo en el local";
+  if (mode === "pickup") return "Listo para recoger";
+  return mode === "dine_in" ? "Listo en el local" : "Listo para despacho";
 }
 
 export function orderCompletedLabel(mode?: OrderFulfillment | null) {

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { formatMoney } from "@/lib/currency";
-import { itemSubtotal } from "@/lib/order-items";
+import { itemSubtotal, orderItemKey, orderItemOptions } from "@/lib/order-items";
 import { maxOrderObservationsLength } from "@/lib/order-observations";
 import type { OrderReviewSummary } from "@/lib/order-review";
 
@@ -41,8 +41,11 @@ export default function OrderReviewDialog({ review, observations, observationsRe
         </header>
         <ul className="divide-y divide-stone-200 border-y border-stone-200">
           {review.items.map((item) => (
-            <li key={item.productId} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 py-2 text-sm">
-              <span className="[overflow-wrap:anywhere]">{item.quantity} × {item.name}</span>
+            <li key={orderItemKey(item)} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 py-2 text-sm">
+              <div className="[overflow-wrap:anywhere]">
+                {item.quantity} × {item.name}
+                {item.options?.length ? <p className="text-xs font-medium text-stone-600">{orderItemOptions(item)}</p> : null}
+              </div>
               <span className="text-right tabular-nums">{formatMoney(itemSubtotal([item]), currency)}</span>
             </li>
           ))}

@@ -8,6 +8,7 @@ import {
   orderAttentionGroups, type DashboardOrder, type OrderAttentionAction, type OrderAttentionCounts, type OrderAttentionGroup,
 } from "@/lib/order-attention";
 import { orderCompletedLabel, orderFulfillmentLabels } from "@/lib/order-fulfillment";
+import { orderItemKey, orderItemOptions, orderProductNames } from "@/lib/order-items";
 import { paymentMethodLabel } from "@/lib/payment-methods";
 import type { DeliveryDriver } from "@/lib/delivery-drivers";
 import { DeliveryDispatch } from "@/components/DeliveryDrivers";
@@ -18,7 +19,7 @@ const actions = {
   collect: { label: "Pendiente de cobro", button: "Registrar cobro", status: "paid", icon: CreditCard, color: "text-amber-300" },
   prepare: { label: "Por preparar", button: "Pasar a cocina", status: "preparing", icon: CookingPot, color: "text-orange-300" },
   ready: { label: "En cocina", button: "Marcar listo", status: "ready", icon: CookingPot, color: "text-orange-300" },
-  dispatch: { label: "En preparación para domicilio", button: "Despachar", status: "on_the_way", icon: Truck, color: "text-sky-300" },
+  dispatch: { label: "Listo para despacho", button: "Despachar", status: "on_the_way", icon: Truck, color: "text-sky-300" },
   complete: { label: "Por completar", button: "Completar pedido", status: "delivered", icon: CheckCircle2, color: "text-emerald-300" },
 } as const;
 
@@ -39,9 +40,10 @@ type OrderActions = {
   onAdvance: (order: DashboardOrder, status: string, driverId?: string) => Promise<boolean>;
 };
 
-function AttentionOrder({ order, next, asOf, currency, drivers, onReceipt, onAdvance }: OrderActions & {
+function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onReceipt, onAdvance }: OrderActions & {
   order: DashboardOrder;
   next: OrderAttentionAction;
+  kitchen: boolean;
   asOf: string;
   currency: string;
 }) {
@@ -71,6 +73,43 @@ function AttentionOrder({ order, next, asOf, currency, drivers, onReceipt, onAdv
     }
   }
 
+  if (kitchen) {
+    return (
+      <li className="flex min-w-0 flex-col rounded-xl border border-slate-700 bg-slate-950">
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 border-b border-slate-800 px-3 py-3 sm:px-4">
+          <div className="min-w-0">
+            <p className="text-lg font-bold text-white [overflow-wrap:anywhere]">{order.table_name ?? modality}</p>
+            <p className="mt-0.5 text-xs text-slate-300 [overflow-wrap:anywhere]">
+              <span className="font-mono">#{order.id.slice(0, 8).toUpperCase()}</span> · {order.table_name ? modality : name}
+            </p>
+          </div>
+          <span className={`inline-flex items-center gap-1.5 self-center text-sm font-semibold ${action.color}`}>
+            <Icon className="size-4" aria-hidden="true" />{stepLabel}
+          </span>
+        </div>
+        <div className="flex-1 space-y-2 px-3 py-3 sm:px-4">
+          {order.items?.length ? order.items.map((item) => (
+            <div key={orderItemKey(item)} className="flex items-start gap-2 text-white">
+              <span className="shrink-0 rounded-md bg-slate-800 px-2 py-0.5 text-base font-bold tabular-nums">{item.quantity} ×</span>
+              <div className="min-w-0 pt-0.5 [overflow-wrap:anywhere]">
+                <p className="text-base font-semibold">{item.name}</p>
+                {item.options?.length ? <p className="text-sm font-medium text-amber-200">{orderItemOptions(item)}</p> : null}
+              </div>
+            </div>
+          )) : <p className="font-semibold text-white [overflow-wrap:anywhere]">{order.product_name}</p>}
+          <OrderObservations note={order.observations} />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 px-3 py-3 sm:px-4">
+          {time && <time dateTime={order.attention_since} aria-label={`En este estado: ${time}`} className="inline-flex items-center gap-1.5 text-xs text-slate-400"><Clock3 className="size-3.5" aria-hidden="true" />{time}</time>}
+          <button type="button" disabled={working} onClick={() => void proceed()}
+            className="ml-auto min-h-11 rounded-lg bg-emerald-500 px-4 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50">
+            {working ? "Guardando…" : actionLabel}
+          </button>
+        </div>
+      </li>
+    );
+  }
+
   return (
     <li className="grid gap-3 px-3 py-3 sm:grid-cols-[minmax(0,1.25fr)_minmax(0,0.8fr)_auto] sm:items-center sm:gap-4 sm:px-4">
       <div className="min-w-0">
@@ -79,7 +118,7 @@ function AttentionOrder({ order, next, asOf, currency, drivers, onReceipt, onAdv
           <span className="text-slate-400">{modality}</span>
         </div>
         <p className="mt-1 break-words text-sm font-semibold text-white">
-          {order.items?.length ? order.items.map((item) => `${item.quantity} × ${item.name}`).join(", ") : order.product_name}
+          {orderProductNames(order.items ?? [], order.product_name)}
         </p>
         <p className="mt-0.5 break-words text-xs text-slate-300">{name} <span className="text-emerald-300">· {formatMoney(order.total, currency)}</span></p>
         {order.payment_method && (
@@ -145,9 +184,10 @@ export default function OrderAttentionList({ orders, group, counts, asOf, curren
           {group === "all" ? "No hay pedidos que requieran atención." : "No hay pedidos en este grupo."}
         </p>
       )}
-      <ul aria-label="Pedidos por atender" className="divide-y divide-slate-800">
+      <ul aria-label={group === "kitchen" ? "Comandas de cocina" : "Pedidos por atender"}
+        className={group === "kitchen" ? "grid gap-3 bg-slate-900 p-3 md:grid-cols-2 xl:grid-cols-3" : "divide-y divide-slate-800"}>
         {orders.map((order) => order.next_action && (
-          <AttentionOrder key={`${order.id}:${order.next_action}`} order={order} next={order.next_action} asOf={asOf} currency={currency}
+          <AttentionOrder key={`${order.id}:${order.next_action}`} order={order} next={order.next_action} kitchen={group === "kitchen"} asOf={asOf} currency={currency}
             drivers={drivers} onReceipt={onReceipt} onAdvance={onAdvance} />
         ))}
       </ul>

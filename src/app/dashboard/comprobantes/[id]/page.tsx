@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth";
 import { formatMoney } from "@/lib/currency";
 import { query } from "@/lib/db";
-import { itemSubtotal, type OrderItem } from "@/lib/order-items";
+import { itemSubtotal, orderItemKey, orderItemLabel, type OrderItem } from "@/lib/order-items";
 import { receiptReviewUrl } from "@/lib/payment-review-link";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import { orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
@@ -58,8 +58,8 @@ export default async function PaymentReview({ params, searchParams }: {
         {order.items.length ? (
           <ul className="space-y-2 text-sm">
             {order.items.map((item) => (
-              <li key={item.productId} className="flex justify-between gap-3">
-                <span>{item.quantity} × {item.name}</span><span className="shrink-0">{formatMoney(itemSubtotal([item]), currency)}</span>
+              <li key={orderItemKey(item)} className="flex justify-between gap-3">
+                <span className="min-w-0 [overflow-wrap:anywhere]">{orderItemLabel(item)}</span><span className="shrink-0">{formatMoney(itemSubtotal([item]), currency)}</span>
               </li>
             ))}
           </ul>

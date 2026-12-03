@@ -3,8 +3,9 @@ import { after } from "next/server";
 import type { PoolClient } from "pg";
 import { query, withTransaction } from "./db";
 import { formatMoney } from "./currency";
-import { itemSubtotal, orderProductNames, type OrderItem } from "./order-items";
+import { cartItemKey, itemSubtotal, orderItemLabel, orderItemOptions, orderProductNames, resolveOrderItem, type CartItem, type OrderItem } from "./order-items";
 import { invalidOrderObservations, parseOrderObservations } from "./order-observations";
+import { maxOrderCents, readOptionIds, type ProductOption } from "./product-options";
 import { inboxReplyMessage } from "./inbox-replies";
 import type { InvoiceDetails } from "./invoice-details";
 import { orderReviewStep, readCheckoutReview, reviewAction, type CheckoutReview } from "./order-review";
@@ -219,9 +220,8 @@ interface ProductRow {
   image_url: string | null;
   delivery_url: string | null;
   active: boolean;
+  order_options?: ProductOption[];
 }
-
-type CartItem = Pick<OrderItem, "productId" | "quantity">;
 
 const cartButtons = [
   { id: "CAT_FISICO", title: "Agregar más" },
@@ -231,7 +231,7 @@ const cartButtons = [
 
 async function loadCartLines(businessId: string, items: CartItem[], client?: PoolClient) {
   if (!items.length) return [];
-  const sql = `SELECT id, name, price, stock, active FROM products
+  const sql = `SELECT id, name, price, stock, active, order_options FROM products
                WHERE business_id = $1 AND type = 'fisico' AND id = ANY($2::uuid[])
                ORDER BY id`;
   const params = [businessId, items.map((item) => item.productId)];
@@ -239,13 +239,20 @@ async function loadCartLines(businessId: string, items: CartItem[], client?: Poo
     ? await client.query<ProductRow>(`${sql} FOR SHARE`, params)
     : await query<ProductRow>(sql, params);
   const byId = new Map(products.rows.map((product) => [product.id, product]));
+  const quantities = new Map<string, number>();
+  for (const item of items) quantities.set(item.productId, (quantities.get(item.productId) ?? 0) + item.quantity);
   return items.map((item) => {
     const product = byId.get(item.productId);
+    const resolved = product && resolveOrderItem(product, item);
+    const stock = product?.active ? product.stock : 0;
     return {
       ...item,
       name: product?.name ?? "Producto retirado",
-      unitPrice: Number(product?.price ?? 0),
-      stock: product?.active ? product.stock : 0,
+      unitPrice: resolved?.unitPrice ?? Number(product?.price ?? 0),
+      options: resolved?.options,
+      stock,
+      missingOptions: Boolean(product && !resolved),
+      unavailable: !resolved || stock < (quantities.get(item.productId) ?? 0),
     };
   });
 }
@@ -256,7 +263,8 @@ async function changeCart(
   productId: string,
   quantityChange: number,
   waMessageId?: string,
-  fromQuantityPrompt = false
+  fromQuantityPrompt = false,
+  optionIds: string[] = [],
 ) {
   return withTransaction(async (client) => {
     const { rows: [current] } = await client.query<Pick<SessionRow, "cart_items" | "step" | "selected_product_id">>(
@@ -278,15 +286,19 @@ async function changeCart(
       if (!action.rowCount) return "El carrito ya se actualizó con este mensaje.";
     }
     const cart = current.cart_items;
-    const previous = cart.find((item) => item.productId === productId);
+    const selected = { productId, quantity: quantityChange, ...(optionIds.length ? { optionIds } : {}) };
+    const key = cartItemKey(selected);
+    const previous = cart.find((item) => cartItemKey(item) === key);
     if (quantityChange > 0) {
-      const [line] = await loadCartLines(businessId, [{ productId, quantity: quantityChange }], client);
-      const available = Math.max(0, line.stock - (previous?.quantity ?? 0));
+      const [line] = await loadCartLines(businessId, [selected], client);
+      if (line.missingOptions) return "Cambió una opción de ese producto. Vuelve a elegirlo en el catálogo.";
+      const inCart = cart.filter((item) => item.productId === productId).reduce((sum, item) => sum + item.quantity, 0);
+      const available = Math.max(0, line.stock - inCart);
       if (available < quantityChange) {
         return available ? `Solo puedes sumar ${available} unidades de ese producto.` : "No hay más unidades disponibles de ese producto.";
       }
       if (previous) previous.quantity += quantityChange;
-      else cart.push({ productId, quantity: quantityChange });
+      else cart.push(selected);
     } else if (previous) {
       previous.quantity--;
     }
@@ -305,6 +317,7 @@ export interface InboundInput {
   textBody?: string;
   interactiveId?: string;
   cartQuantity?: number;
+  cartOptionIds?: string[];
   observations?: string | null;
   location?: { lat: number; lng: number; address?: string };
   waMessageId?: string;
@@ -787,8 +800,8 @@ export async function processInboundMessage(
     }
     let summary = [notice, "🛒 *Tu carrito*"].filter(Boolean).join("\n\n");
     for (const item of lines) {
-      const line = `\n${item.quantity} × ${item.name} · ${formatMoney(itemSubtotal([item]), business.currency)}` +
-        (item.quantity > item.stock ? " (revisa disponibilidad)" : "");
+      const line = `\n${orderItemLabel(item)} · ${formatMoney(itemSubtotal([item]), business.currency)}` +
+        (item.missingOptions ? " (opciones no disponibles)" : item.unavailable ? " (revisa disponibilidad)" : "");
       if (summary.length + line.length > 800) {
         await emit(sendWhatsAppText(waConfig, input.fromPhone, summary), false);
         summary = line.trimStart();
@@ -833,16 +846,18 @@ export async function processInboundMessage(
       await emit(sendWhatsAppText(waConfig, input.fromPhone, "Los productos de ese pedido ya no están disponibles."), false);
       return { session, replies };
     }
-    const quantities = new Map<string, { name: string; quantity: number }>();
-    for (const item of order.items.length ? order.items : [{ productId: order.product_id, name: order.product_name, quantity: 1 }]) {
-      const quantity = (quantities.get(item.productId)?.quantity ?? 0) + item.quantity;
-      quantities.set(item.productId, { name: item.name, quantity });
+    const selections = new Map<string, CartItem>();
+    for (const item of order.items) {
+      const optionIds = item.options?.map(({ id }) => id);
+      const key = cartItemKey({ productId: item.productId, optionIds });
+      const quantity = (selections.get(key)?.quantity ?? 0) + item.quantity;
+      selections.set(key, { productId: item.productId, quantity, ...(optionIds?.length ? { optionIds } : {}) });
     }
-    const requested = [...quantities].map(([productId, { quantity }]) => ({ productId, quantity }));
+    const requested = selections.size ? [...selections.values()] : [{ productId: order.product_id, quantity: 1 }];
     const unavailable = await withTransaction(async (client) => {
       await client.query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE", [session.id]);
       const lines = await loadCartLines(business.id, requested, client);
-      const unavailable = lines.filter((line) => line.stock < line.quantity);
+      const unavailable = lines.filter((line) => line.unavailable);
       if (unavailable.length) return unavailable;
       await client.query(
         "UPDATE sessions SET cart_items = $2, step = 'CARRITO', selected_product_id = NULL WHERE id = $1",
@@ -851,9 +866,9 @@ export async function processInboundMessage(
       return [];
     });
     if (unavailable.length) {
-      const details = unavailable.map(({ productId, stock, quantity }) =>
-        `• ${quantities.get(productId)?.name}: ${stock ? `quedan ${stock} de ${quantity}` : "agotado o retirado"}`
-      ).join("\n");
+      const details = [...new Set(unavailable.map(({ name, stock, missingOptions }) =>
+        `• ${name}: ${missingOptions ? "alguna opción ya no está disponible" : stock ? `quedan ${stock} unidades` : "agotado o retirado"}`
+      ))].join("\n");
       await emit(sendWhatsAppText(waConfig, input.fromPhone,
         `Por ahora no puedo repetir todo el pedido.\n${details}\n\nPuedes elegir otros productos desde el catálogo.`
       ), false);
@@ -1015,14 +1030,16 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
-  const cartChange = /^CARRITO_(SUMAR|QUITAR|CANTIDAD)_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(input.interactiveId ?? "");
+  const cartChange = /^CARRITO_(SUMAR|QUITAR|CANTIDAD)_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:_([0-9a-f_-]+))?$/.exec(input.interactiveId ?? "");
   const editCartPage = /^CARRITO_EDITAR(?:_(\d{1,6}))?$/.exec(input.interactiveId ?? "");
   if (business.enable_physical !== false) {
     if (cartChange) {
-      const [, action, productId] = cartChange;
+      const [, action, productId, optionKey] = cartChange;
+      const optionIds = action === "QUITAR" ? readOptionIds(optionKey?.split("_")) : input.cartOptionIds;
+      if (optionIds === null || (optionKey && action !== "QUITAR")) return { session, replies };
       if (action === "CANTIDAD") {
         const [product] = await loadCartLines(business.id, [{ productId, quantity: 1 }]);
-        const inCart = session.cart_items.find((item) => item.productId === productId)?.quantity ?? 0;
+        const inCart = session.cart_items.filter((item) => item.productId === productId).reduce((sum, item) => sum + item.quantity, 0);
         const available = product.stock - inCart;
         if (available < 1) {
           await showCart("No hay más unidades disponibles de ese producto.");
@@ -1036,7 +1053,7 @@ export async function processInboundMessage(
         return { session, replies };
       }
       const quantityChange = action === "SUMAR" ? input.cartQuantity ?? 1 : -1;
-      const notice = await changeCart(business.id, session.id, productId, quantityChange, input.waMessageId);
+      const notice = await changeCart(business.id, session.id, productId, quantityChange, input.waMessageId, false, optionIds);
       await showCart(notice);
       return { session, replies };
     }
@@ -1065,9 +1082,9 @@ export async function processInboundMessage(
       const page = Math.min(Number(editCartPage[1] ?? 0), Math.floor((lines.length - 1) / pageSize));
       const offset = page * pageSize;
       const rows = lines.slice(offset, offset + pageSize).map((item) => ({
-        id: `CARRITO_QUITAR_${item.productId}`,
+        id: `CARRITO_QUITAR_${cartItemKey(item)}`,
         title: item.name,
-        description: `Quitar una unidad · ${item.quantity} en el carrito`,
+        description: [item.missingOptions ? "Opciones no disponibles" : orderItemOptions(item), `Quitar una unidad · ${item.quantity} en el carrito`].filter(Boolean).join(" · "),
       }));
       if (page > 0) rows.push({ id: `CARRITO_EDITAR_${page - 1}`, title: "Anterior", description: "Ver más productos del carrito" });
       if (offset + pageSize < lines.length) rows.push({ id: `CARRITO_EDITAR_${page + 1}`, title: "Siguiente", description: "Ver más productos del carrito" });
@@ -1694,7 +1711,7 @@ export async function processInboundMessage(
   // 5. Iniciar Checkout (con reconocimiento por celular o cédula)
   const checkoutFromCart = input.interactiveId === "CARRITO_CONFIRMAR";
   const checkoutCart = checkoutFromCart ? await loadCartLines(business.id, session.cart_items) : [];
-  const cartUnavailable = checkoutCart.some((line) => line.stock < line.quantity);
+  const cartUnavailable = checkoutCart.some((line) => line.unavailable);
   if (checkoutFromCart && (session.step !== "CARRITO" || !checkoutCart.length ||
     cartUnavailable || business.enable_physical === false)) {
     if (session.step.startsWith("CHECKOUT_") || session.step.startsWith("BUSCAR_")) return { session, replies };
@@ -2731,7 +2748,7 @@ async function reviewOrCreateOrder(
     const hasCart = product.type === "fisico" && current.cart_items.length > 0;
     const requested = hasCart ? current.cart_items : [{ productId: product.id, quantity: 1 }];
     const lines = product.type === "fisico" ? await loadCartLines(business.id, requested, client) : [];
-    if (lines.some((line) => line.stock < line.quantity)) {
+    if (lines.some((line) => line.unavailable)) {
       return { kind: "unavailable", hasCart } as const;
     }
     let digitalPrice = Number(product.price);
@@ -2744,10 +2761,11 @@ async function reviewOrCreateOrder(
       digitalPrice = Number(available.price);
     }
     const items: OrderItem[] = product.type === "fisico"
-      ? lines.map(({ productId, quantity, name, unitPrice }) => ({ productId, quantity, name, unitPrice }))
+      ? lines.map(({ productId, quantity, name, unitPrice, options }) => ({ productId, quantity, name, unitPrice, ...(options?.length ? { options } : {}) }))
       : [{ productId: product.id, quantity: 1, name: product.name, unitPrice: digitalPrice }];
     const subtotal = itemSubtotal(items);
     const total = (Math.round(subtotal * 100) + Math.round(shipping * 100)) / 100;
+    if (Math.round(total * 100) > maxOrderCents) return { kind: "too_large", hasCart } as const;
     if (!confirmation || !previous || previous.total !== total || previous.shipping !== shipping ||
         previous.currency !== currency ||
         previous.fulfillment !== fulfillment || previous.fulfillmentMode !== fulfillmentMode ||
@@ -2792,11 +2810,12 @@ async function reviewOrCreateOrder(
     ]));
     return;
   }
-  if (created.kind === "unavailable") {
+  if (created.kind === "unavailable" || created.kind === "too_large") {
     await updateSession(session.id, { step: created.hasCart ? "CARRITO" : "CATALOGO" });
     await emit(sendWhatsAppButtons(
-      waConfig, session.phone, created.hasCart
-        ? "Cambió la disponibilidad de un producto. Revisa las unidades antes de continuar."
+      waConfig, session.phone, created.kind === "too_large"
+        ? "El total supera el máximo del pedido. Ajusta las unidades antes de continuar."
+        : created.hasCart ? "Cambió la disponibilidad de un producto o de sus opciones. Revisa el carrito antes de continuar."
         : "Este producto ya no está disponible.",
       created.hasCart ? cartButtons : [{ id: product.type === "digital" ? "CAT_DIGITAL" : "CAT_FISICO", title: "Ver catálogo" }]
     ));

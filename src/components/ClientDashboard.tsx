@@ -8,6 +8,8 @@ import { buildModuleDefaults } from "@/lib/templates";
 import { demoProductImages } from "@/lib/demo-product-images";
 import { getMenuCategory, maxMenuCategoryLength, menuCategories, menuCategoryKey } from "@/lib/menu-categories";
 import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel } from "@/lib/order-fulfillment";
+import { orderItemKey, orderItemOptions } from "@/lib/order-items";
+import { maxOptionNameLength, maxProductOptions, type ProductOption } from "@/lib/product-options";
 import {
   maxTransferAccountLength,
   paymentMethodLabel,
@@ -155,6 +157,7 @@ interface Product {
   delivery_url: string | null;
   active: boolean;
   menu_category?: string | null;
+  order_options?: ProductOption[];
 }
 
 interface ChatSession {
@@ -534,6 +537,7 @@ export default function ClientDashboard({
   const stockAtEdit = useRef<number | null>(null);
   const [pShort, setPShort] = useState("");
   const [pCategory, setPCategory] = useState("");
+  const [pOptions, setPOptions] = useState<{ id: string; name: string; extra: string }[]>([]);
   const [pLong, setPLong] = useState("");
   const [pImageUrl, setPImageUrl] = useState("");
   const [pDelivery, setPDelivery] = useState("");
@@ -923,6 +927,7 @@ export default function ClientDashboard({
     setPStock(String(p.stock));
     setPShort(p.short_desc);
     setPCategory(p.menu_category ?? "");
+    setPOptions((p.order_options ?? []).map(({ id, name, extraCents }) => ({ id, name, extra: String(extraCents / 100) })));
     setPLong(p.long_desc);
     setPImageUrl(p.image_url || "");
     setPDelivery(p.delivery_url || "");
@@ -946,7 +951,10 @@ export default function ClientDashboard({
           ? { stock: Number(pStock), expectedStock: stockAtEdit.current }
           : {}),
         short_desc: pShort,
-        ...(pType === "fisico" ? { menu_category: pCategory } : {}),
+        ...(pType === "fisico" ? {
+          menu_category: pCategory,
+          order_options: pOptions.map(({ id, name, extra }) => ({ id, name, extraCents: Math.round(Number(extra) * 100) })),
+        } : {}),
         long_desc: pLong,
         image_url: pImageUrl || null,
         delivery_url: pDelivery,
@@ -967,6 +975,7 @@ export default function ClientDashboard({
     setPName("");
     setPShort("");
     setPCategory("");
+    setPOptions([]);
     setPLong("");
     setPImageUrl("");
     setPDelivery("");
@@ -1495,7 +1504,7 @@ export default function ClientDashboard({
         status === "preparing"
           ? "Pedido pasado a cocina (cliente notificado)"
           : status === "ready"
-          ? "Pedido listo en el local (cliente notificado)"
+          ? "Pedido marcado como listo"
           : status === "on_the_way"
           ? "Despacho actualizado"
           : status === "delivered"
@@ -1949,6 +1958,7 @@ export default function ClientDashboard({
                 )}
                 <button
                   onClick={() => {
+                    setPOptions([]);
                     if (showAddProd && editingProductId) {
                       setEditingProductId(null);
                       setPName("");
@@ -2071,6 +2081,33 @@ export default function ClientDashboard({
                     </datalist>
                     <p className="text-slate-400">Elige una sugerencia o escribe el nombre de una categoría nueva.</p>
                   </div>
+                )}
+                {pType === "fisico" && (
+                  <fieldset className="space-y-2 rounded-xl border border-slate-700 px-3 pb-3">
+                    <legend className="px-1 font-semibold text-slate-200">Opciones del producto</legend>
+                    <p className="text-slate-400">El cliente puede elegirlas en la tienda o en el menú QR. Usa 0 para una opción gratis.</p>
+                    {pOptions.map(({ id, name, extra }) => (
+                      <div key={id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:grid-cols-[minmax(0,1fr)_12rem_auto] sm:items-end">
+                        <label className="col-span-2 block text-slate-400 sm:col-span-1">
+                          Nombre de la opción
+                          <input required maxLength={maxOptionNameLength} value={name} placeholder="Ej. Piña extra"
+                            onChange={(event) => setPOptions(pOptions.map((option) => option.id === id ? { ...option, name: event.target.value } : option))}
+                            className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-white" />
+                        </label>
+                        <label className="block text-slate-400">
+                          Precio adicional ({biz.currency})
+                          <input required type="number" min="0" step={getCurrencyMeta(biz.currency).decimals ? "0.01" : "1"} value={extra}
+                            onChange={(event) => setPOptions(pOptions.map((option) => option.id === id ? { ...option, extra: event.target.value } : option))}
+                            className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-white" />
+                        </label>
+                        <button type="button" onClick={() => setPOptions(pOptions.filter((option) => option.id !== id))}
+                          aria-label={`Quitar opción ${name || "nueva"}`} className="self-end rounded-lg border border-slate-700 px-2 py-2 text-rose-300">Quitar</button>
+                      </div>
+                    ))}
+                    <button type="button" disabled={pOptions.length >= maxProductOptions}
+                      onClick={() => setPOptions([...pOptions, { id: crypto.randomUUID(), name: "", extra: "0" }])}
+                      className="rounded-lg border border-slate-700 px-3 py-2 font-medium text-emerald-300 disabled:opacity-50">Agregar opción</button>
+                  </fieldset>
                 )}
                 <div>
                   <label className="block text-slate-400 mb-1">
@@ -3749,7 +3786,10 @@ export default function ClientDashboard({
                           <td className="p-3">
                             <div className="font-semibold text-white">
                               {o.items?.length ? o.items.map((item) => (
-                                <div key={item.productId}>{item.quantity} × {item.name}</div>
+                                <div key={orderItemKey(item)}>
+                                  {item.quantity} × {item.name}
+                                  {item.options?.length ? <div className="font-normal text-amber-200">{orderItemOptions(item)}</div> : null}
+                                </div>
                               )) : o.product_name}
                             </div>
                             <div className="text-slate-400 font-mono">
@@ -3858,7 +3898,7 @@ export default function ClientDashboard({
                                 if (window.confirm(`¿Cancelar el pedido de ${o.table_name} y devolver las unidades al menú?`)) void updateOrderStatus(o.id, "cancelled");
                               }} className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-rose-300">Cancelar</button>
                             )}
-                            {local && o.status === "preparing" && (
+                            {o.type === "fisico" && o.status === "preparing" && (
                               <button
                                 onClick={() => updateOrderStatus(o.id, "ready")}
                                 className="px-2.5 py-1.5 rounded-lg bg-teal-500/20 border border-teal-500/40 text-teal-300 font-semibold cursor-pointer"
@@ -3875,7 +3915,7 @@ export default function ClientDashboard({
                                   {local ? `Marcar ${orderCompletedLabel(o.fulfillment_mode).toLowerCase()}` : "✅ Entregado"}
                                 </button>
                               )}
-                            {!local && o.type === "fisico" && (o.status === "preparing" || o.status === "paid" || enRoute) && (
+                            {!local && o.type === "fisico" && (o.status === "ready" || o.status === "preparing" || o.status === "paid" || enRoute) && (
                               <div className="mt-1.5">
                                 <DeliveryDispatch
                                   key={`${o.status}:${o.delivery_driver_id ?? ""}`}

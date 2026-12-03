@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { formatMoney } from "@/lib/currency";
-import { itemSubtotal, type OrderItem } from "@/lib/order-items";
+import { itemSubtotal, orderItemKey, orderItemOptions, type OrderItem } from "@/lib/order-items";
 import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import { CheckCircle2, Clock, CreditCard, MapPin, Package, Phone, Truck, Utensils, UtensilsCrossed } from "lucide-react";
@@ -65,10 +65,10 @@ const PICKUP_STEPS = [
   { key: "delivered", label: orderCompletedLabel("pickup"), icon: CheckCircle2 },
 ];
 
-function getStepIndex(status: TrackOrder["status"]): number {
+function getStepIndex(status: TrackOrder["status"], local: boolean): number {
   if (status === "pending") return 0;
   if (status === "paid") return 1;
-  if (status === "preparing") return 2;
+  if (status === "preparing" || (!local && status === "ready")) return 2;
   if (status === "ready" || status === "on_the_way" || status === "shipped") return 3;
   if (status === "delivered") return 4;
   return -1;
@@ -124,8 +124,8 @@ export default function PublicOrderTrackerPage() {
     );
   }
 
-  const currentStep = getStepIndex(order.status);
   const local = isLocalFulfillment(order.fulfillmentMode);
+  const currentStep = getStepIndex(order.status, local);
   const pickup = order.fulfillmentMode === "pickup";
   const steps = pickup ? PICKUP_STEPS : local ? LOCAL_STEPS : STEPS;
 
@@ -215,6 +215,9 @@ export default function PublicOrderTrackerPage() {
           {pickup && order.status === "ready" && (
             <p className="rounded-xl border border-emerald-700 bg-emerald-950 p-3 text-sm text-emerald-200">Tu pedido está listo. Puedes pasar a recogerlo en el local.</p>
           )}
+          {!local && order.status === "ready" && (
+            <p className="rounded-xl border border-emerald-700 bg-emerald-950 p-3 text-sm text-emerald-200">Tu pedido está listo para despacho. Te avisaremos cuando salga el domiciliario.</p>
+          )}
 
           {!local && order.driverName && (
             <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -244,8 +247,11 @@ export default function PublicOrderTrackerPage() {
             {order.items?.length ? (
               <ul className="space-y-1 text-sm text-white">
                 {order.items.map((item) => (
-                  <li key={item.productId} className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
-                    <span className="[overflow-wrap:anywhere]">{item.quantity} × {item.name}</span>
+                  <li key={orderItemKey(item)} className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
+                    <div className="[overflow-wrap:anywhere]">
+                      {item.quantity} × {item.name}
+                      {item.options?.length ? <p className="text-xs text-slate-300">{orderItemOptions(item)}</p> : null}
+                    </div>
                     <span className="whitespace-nowrap text-right tabular-nums">{formatMoney(itemSubtotal([item]), order.currency)}</span>
                   </li>
                 ))}

@@ -59,7 +59,8 @@ async function readAttentionOrders(businessId: string, page: number, group: Orde
              WHEN o.type <> 'fisico' THEN NULL
              WHEN o.status = 'paid' OR (o.status = 'pending' AND o.payment_method IS DISTINCT FROM 'wompi'
                AND (o.payment_method = 'cash' OR o.restaurant_table_id IS NOT NULL)) THEN 'prepare'
-             WHEN o.status = 'preparing' THEN CASE WHEN o.fulfillment_mode IN ('dine_in', 'pickup') THEN 'ready' ELSE 'dispatch' END
+             WHEN o.status = 'preparing' THEN 'ready'
+             WHEN o.status = 'ready' AND COALESCE(o.fulfillment_mode, 'delivery') = 'delivery' THEN 'dispatch'
              WHEN o.status = 'delivered' AND o.paid_at IS NULL
                AND (o.payment_method = 'cash' OR o.restaurant_table_id IS NOT NULL) THEN 'collect'
              WHEN o.status = 'ready' AND o.fulfillment_mode = 'pickup' AND o.payment_method = 'cash' AND o.paid_at IS NULL THEN 'collect'
@@ -294,18 +295,18 @@ export async function PATCH(request: Request) {
        WHERE id = $1 AND business_id = $6
          AND ($7::text IS NULL OR status = $7)
          AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM selected_driver))
-         AND ($2 <> 'on_the_way' OR status IN ('pending', 'paid', 'preparing') OR (
+         AND ($2 <> 'on_the_way' OR status IN ('pending', 'paid', 'preparing', 'ready') OR (
            $5::uuid IS NOT NULL AND status IN ('on_the_way', 'shipped') AND delivery_driver_id IS DISTINCT FROM $5
          ))
          AND CASE
+         WHEN $2 = 'ready' THEN type = 'fisico' AND status = 'preparing'
          WHEN fulfillment_mode IN ('dine_in', 'pickup') THEN CASE $2
            WHEN 'preparing' THEN status = 'paid' OR (status = 'pending' AND (payment_method = 'cash' OR restaurant_table_id IS NOT NULL))
-           WHEN 'ready' THEN status = 'preparing'
            WHEN 'delivered' THEN status = 'ready'
            WHEN 'cancelled' THEN status NOT IN ('delivered', 'cancelled')
            ELSE FALSE
          END
-         ELSE $2 <> 'ready' AND (
+         ELSE (
            $2 NOT IN ('preparing', 'on_the_way', 'shipped', 'delivered') OR status <> 'pending'
            OR payment_method IS NULL OR payment_method = 'cash'
          )
@@ -339,7 +340,8 @@ export async function PATCH(request: Request) {
     } else if (status === "ready") {
       notifyMsg = pickup
         ? `📦 *¡Tu pedido #${shortId} está listo para recoger!*\nPuedes pasar por *${ctx.business.name}*.${ctx.business.store_address ? `\n📍 ${ctx.business.store_address}` : ""}${trackLine}`
-        : `🍽️ *¡Tu pedido #${shortId} está listo en el local!*\nEstá listo para servir en *${ctx.business.name}*.${trackLine}`;
+        : local ? `🍽️ *¡Tu pedido #${shortId} está listo en el local!*\nEstá listo para servir en *${ctx.business.name}*.${trackLine}`
+          : `📦 *Tu pedido #${shortId} está listo para despacho.*\nTe avisaremos cuando salga el domiciliario.${trackLine}`;
     } else if (status === "on_the_way" || status === "shipped") {
       const driverPart = updated.driver_name
         ? `\nDomiciliario: *${updated.driver_name}*${updated.driver_phone ? ` (${updated.driver_phone})` : ""}`

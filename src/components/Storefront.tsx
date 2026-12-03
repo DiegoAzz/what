@@ -4,12 +4,14 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { ChevronLeft, ChevronRight, Download, Eye, MessageCircle, Paperclip, RotateCcw, Send, ShoppingBag, Smile, Volume2, VolumeX, X } from "lucide-react";
 import { useChatSounds } from "@/lib/chat-sounds";
 import { formatMoney } from "@/lib/currency";
-import type { OrderItem } from "@/lib/order-items";
+import { orderProductNames, type OrderItem } from "@/lib/order-items";
+import type { ProductOption } from "@/lib/product-options";
 import { reviewAction, type CheckoutReview } from "@/lib/order-review";
 import { changeChatHandoff } from "@/lib/chat-media-types";
 import ChatCallControl from "@/components/ChatCallControl";
 import { ChatVoiceNote, VoiceNoteComposer } from "@/components/ChatVoiceNote";
 import OrderReviewDialog from "@/components/OrderReviewDialog";
+import ProductOrderPicker from "@/components/ProductOrderPicker";
 import { orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import type { StorefrontMessageUi } from "@/lib/storefront-channel";
@@ -40,6 +42,7 @@ type ChatState = {
   orders: ChatOrder[];
   orderHistory: { page: number; pages: number };
   orderReview?: CheckoutReview | null;
+  selectedProduct?: { id: string; price: string; available: number; options: ProductOption[] } | null;
   actions: string[];
   step: string;
   paused: boolean;
@@ -77,7 +80,6 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
   const [receipt, setReceipt] = useState<File | null>(null);
   const [dismissedReview, setDismissedReview] = useState("");
   const [observations, setObservations] = useState<string | null>(null);
-  const [quantity, setQuantity] = useState("1");
   const [busy, setBusy] = useState(false);
   const [changingHandoff, setChangingHandoff] = useState(false);
   const [error, setError] = useState("");
@@ -199,7 +201,7 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
     setOrdersPage(page);
   }
 
-  async function send(message: { text?: string; action?: string; quantity?: number; observations?: string; repeatOrderId?: string; simulatePayment?: string } | FormData) {
+  async function send(message: { text?: string; action?: string; quantity?: number; optionIds?: string[]; observations?: string; repeatOrderId?: string; simulatePayment?: string } | FormData) {
     if (sending.current) return false;
     unlockSounds();
     sending.current = true;
@@ -220,7 +222,6 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
       }
       showChat(data, "send");
       setEmojiOpen(false);
-      setQuantity("1");
       return true;
     } catch {
       setError("No se pudo enviar. Revisa tu conexión e inténtalo de nuevo.");
@@ -280,7 +281,6 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
       setReceipt(null);
       setDismissedReview("");
       setObservations(null);
-      setQuantity("1");
       setError("");
       setAccountMode(null);
       setOrdersPage(1);
@@ -452,14 +452,9 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
                     {message.id === activeMessage?.id && (
                       <div className="mt-3 grid gap-2">
                         {ui?.buttons?.filter(({ id }) => activeActionIds.has(id) && !id.startsWith("CARRITO_CANTIDAD_")).map(({ id, title }) => id.startsWith("CARRITO_SUMAR_") ? (
-                          <form key={id} className="flex flex-wrap gap-2" onSubmit={(event) => {
-                            event.preventDefault();
-                            const count = Number(quantity);
-                            if (Number.isSafeInteger(count) && count > 0) void send({ action: id, text: `Agregar ${count}`, quantity: count });
-                          }}>
-                            <input type="number" min={1} step={1} required aria-label="Cantidad" inputMode="numeric" value={quantity} onChange={(event) => setQuantity(event.target.value)} className="w-16 rounded-lg border border-stone-300 px-2 py-2 text-center" />
-                            <button type="submit" disabled={busy} className="rounded-lg bg-amber-300 px-3 py-2 font-semibold disabled:opacity-60">{title}</button>
-                          </form>
+                          <ProductOrderPicker key={id} label={title} busy={busy} currency={currency}
+                            options={chat?.selectedProduct?.options} basePrice={chat?.selectedProduct?.price} available={chat?.selectedProduct?.available}
+                            onAdd={(quantity, optionIds) => send({ action: id, text: `Agregar ${quantity}`, quantity, optionIds })} />
                         ) : (
                           <button key={id} type="button" disabled={busy} onClick={() => void send({ action: id, text: title })} className="rounded-lg border border-sky-900/20 px-3 py-2 text-left font-semibold text-sky-950 hover:bg-sky-50 disabled:opacity-60">{title}</button>
                         ))}
@@ -523,7 +518,7 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
               {chat?.orders.map((order) => (
                 <li key={order.id} className="space-y-1 py-3 text-sm">
                   <a className="font-bold text-sky-900 underline" href={`/pedido/${order.id}`}>Pedido #{order.id.slice(0, 8).toUpperCase()}</a>
-                  <p>{order.items.length ? order.items.map(({ quantity: units, name: product }) => `${units} × ${product}`).join(", ") : order.product_name}</p>
+                  <p>{orderProductNames(order.items, order.product_name)}</p>
                   <p className="font-semibold">{formatMoney(order.total, currency)}</p>
                   {order.fulfillment_mode && (
                     <p className="text-xs text-slate-600">{orderFulfillmentLabels[order.fulfillment_mode]}</p>

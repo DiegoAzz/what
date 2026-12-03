@@ -2,7 +2,7 @@ import { query } from "./db";
 import { formatMoney } from "./currency";
 import type { InvoiceDetails } from "./invoice-details";
 import { orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "./order-fulfillment";
-import { itemSubtotal, type OrderItem } from "./order-items";
+import { itemSubtotal, orderItemKey, orderItemLabel, type OrderItem } from "./order-items";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "./payment-methods";
 
 export const receiptIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -81,8 +81,8 @@ export async function readOrderReceipt(id: string, businessId: string, customerP
     ].filter((line): line is string => Boolean(line)),
     customerPhone: /^\+?[1-9]\d{6,14}$/.test(order.customer_phone) ? order.customer_phone.replace(/^\+/, "") : null,
     items: items.map((item) => ({
-      id: item.productId,
-      label: `${item.quantity} × ${item.name}`,
+      id: orderItemKey(item),
+      label: orderItemLabel(item),
       unit: item.quantity > 1 ? `${money(item.unitPrice)} c/u` : null,
       total: money(itemSubtotal([item])),
     })),
