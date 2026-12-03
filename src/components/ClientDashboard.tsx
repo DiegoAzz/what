@@ -480,6 +480,7 @@ export default function ClientDashboard({
   const [receiptOrderId, setReceiptOrderId] = useState<string | null>(null);
   const receiptOrder = orders.find((order) => order.id === receiptOrderId);
   const [toast, setToast] = useState("");
+  const [storeLinkToCopy, setStoreLinkToCopy] = useState<{ businessId: string; url: string } | null>(null);
   const [humanReply, setHumanReply] = useState("");
   const [inboxSending, setInboxSending] = useState(false);
   const inboxSendingRef = useRef(false);
@@ -1604,6 +1605,7 @@ export default function ClientDashboard({
     );
   }
 
+  const storePath = `/tienda/${encodeURIComponent(biz.slug)}`;
   const activeSession = sessions.find((s) => s.id === selectedSessionId);
   const activeTableChat = activeSession && isTableChatPhone(activeSession.phone);
   const dialNumber = activeSession?.phone.replace(/^\+/, "");
@@ -1658,9 +1660,25 @@ export default function ClientDashboard({
 
           <div className="flex flex-wrap items-center gap-2">
             <PanelPushControl key={biz.id} businessId={biz.id} />
-            <a href={`/tienda/${encodeURIComponent(biz.slug)}`} target="_blank" rel="noreferrer" className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1.5">
+            <a href={storePath} target="_blank" rel="noreferrer" className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1.5">
               <ExternalLink className="w-4 h-4" /> Abrir tienda
             </a>
+            <button
+              type="button"
+              onClick={async () => {
+                const url = new URL(storePath, window.location.origin).href;
+                try {
+                  await navigator.clipboard.writeText(url);
+                  setStoreLinkToCopy(null);
+                  notify("Enlace de la tienda copiado.");
+                } catch {
+                  setStoreLinkToCopy({ businessId: biz.id, url });
+                }
+              }}
+              className="flex min-h-11 items-center gap-1.5 rounded-lg border border-emerald-500/40 px-3 py-2 text-xs text-emerald-300 hover:bg-emerald-500/10"
+            >
+              <Copy className="size-4" aria-hidden="true" /> Copiar enlace de la tienda
+            </button>
             <button
               onClick={handleLogout}
               className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs flex items-center gap-1.5 cursor-pointer"
@@ -1669,10 +1687,23 @@ export default function ClientDashboard({
               Salir
             </button>
           </div>
+          {storeLinkToCopy?.businessId === biz.id && (
+            <label className="grid w-full gap-1.5 text-xs text-slate-300">
+              Mantén pulsado o selecciona el enlace para copiarlo.
+              <input
+                type="url"
+                aria-label="Enlace público de la tienda"
+                readOnly
+                value={storeLinkToCopy.url}
+                onFocus={(event) => event.currentTarget.select()}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-base text-emerald-200"
+              />
+            </label>
+          )}
         </header>
 
         {toast && !inboxExpanded && (
-          <div className="p-3 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-medium">
+          <div role="status" className="p-3 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-medium">
             {toast}
           </div>
         )}
