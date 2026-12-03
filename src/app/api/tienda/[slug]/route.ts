@@ -1,11 +1,13 @@
 import { after, NextResponse } from "next/server";
 import { query } from "@/lib/db";
+import { demoProductImages } from "@/lib/demo-product-images";
 import { fulfillOrderPaid, processInboundMessage } from "@/lib/funnel";
 import { invalidOrderObservations, parseOrderObservations } from "@/lib/order-observations";
 import type { CartItem } from "@/lib/order-items";
 import { readCheckoutReview, reviewAction } from "@/lib/order-review";
 import { linkOrderReceipt, notifyOrderReceipt } from "@/lib/panel-push";
 import { readOptionIds, type ProductOption } from "@/lib/product-options";
+import type { StorefrontCatalogPhoto } from "@/lib/storefront-channel";
 import { storefrontBusiness, storefrontIdentity, type StorefrontIdentity } from "@/lib/storefront-server";
 
 type Context = { params: Promise<{ slug: string }> };
@@ -13,6 +15,27 @@ const maxReceiptBytes = 5 * 1024 * 1024;
 const ordersPerPage = 5;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
+
+async function readCatalogPhotos(businessId: string, step: string, actions: string[]) {
+  const isProductCatalog = step === "CATALOGO";
+  if (!isProductCatalog && step !== "SERVICIOS") return {};
+  const prefix = isProductCatalog ? "PROD_" : "SERV_";
+  const ids = actions.filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length)).filter((id) => uuid.test(id));
+  if (!ids.length) return {};
+
+  const { rows } = await query<{ id: string; name: string; image_url: string | null }>(
+    `SELECT id, name, image_url FROM ${isProductCatalog ? "products" : "services"}
+     WHERE business_id = $1 AND active AND id = ANY($2::uuid[])`, [businessId, ids],
+  );
+  const photos: Record<string, StorefrontCatalogPhoto> = {};
+  for (const row of rows) {
+    const url = row.image_url?.trim();
+    const imageUrl = url && /^(?:https?:\/\/|\/(?![\/\\]))/i.test(url) ? url : null;
+    const fallbackUrl = isProductCatalog ? demoProductImages.get(row.name) ?? null : null;
+    if (imageUrl || fallbackUrl) photos[`${prefix}${row.id}`] = { imageUrl, fallbackUrl };
+  }
+  return photos;
+}
 
 async function storefrontSession(businessId: string, phone: string | null) {
   if (!phone) return undefined;
@@ -53,7 +76,8 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
   }, privateResponse);
 
   const selectedProductId = !session.bot_paused && session.step === "DETALLE" ? session.selected_product_id : null;
-  const [messages, history, product] = await Promise.all([
+  const actions = session.bot_paused ? [] : (session.captured_data?._options ?? []).map(({ id }) => id);
+  const [messages, history, product, catalogPhotos] = await Promise.all([
     query(
       `SELECT * FROM (
          SELECT id, sender, content, msg_type, ui_payload, created_at FROM messages
@@ -66,6 +90,7 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
       "SELECT id, price, stock, order_options FROM products WHERE business_id = $1 AND id = $2 AND type = 'fisico' AND active",
       [businessId, selectedProductId]
     ),
+    readCatalogPhotos(businessId, session.step, actions),
   ]);
   const selectedProduct = product ? product.rows[0] : null;
   const quantityInCart = session.cart_items.filter(({ productId }) => productId === selectedProductId)
@@ -79,7 +104,8 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
       available: Math.max(0, selectedProduct.stock - quantityInCart),
     } : null,
     orderReview: session.bot_paused ? null : readCheckoutReview(session.step, session.captured_data?._order_review),
-    actions: session.bot_paused ? [] : (session.captured_data?._options ?? []).map(({ id }) => id),
+    actions,
+    catalogPhotos,
     step: session.step,
     paused: session.bot_paused,
     advisorWaiting: Boolean(session.advisor_requested_at),

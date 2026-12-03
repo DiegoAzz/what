@@ -21,6 +21,7 @@ export async function GET() {
 
   const businesses = await query(
     `SELECT b.*,
+            (b.expires_at IS NOT NULL AND b.expires_at <= NOW()) AS expired,
             u.email AS owner_email,
             u.name AS owner_name,
             (SELECT COUNT(*)::int FROM products p WHERE p.business_id = b.id AND ((b.enable_digital AND p.type = 'digital') OR (b.enable_physical AND p.type = 'fisico'))) AS products_count,
@@ -182,6 +183,29 @@ export async function PATCH(request: Request) {
     const body = await request.json();
     const id = String(body.id || "");
     if (!id) return NextResponse.json({ error: "Falta id" }, { status: 400 });
+
+    if (body.expiresOn !== undefined) {
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+        return NextResponse.json({ error: "Negocio inválido." }, { status: 400 });
+      }
+      const day = body.expiresOn;
+      if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < "0001-01-01") {
+        return NextResponse.json({ error: "Elige una fecha de vencimiento válida." }, { status: 400 });
+      }
+      const date = new Date(`${day}T00:00:00Z`);
+      if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== day) {
+        return NextResponse.json({ error: "Elige una fecha de vencimiento válida." }, { status: 400 });
+      }
+      const { rows: [business] } = await query<{ expires_at: Date; expired: boolean }>(
+        `UPDATE businesses
+         SET expires_at = ((($2::date + 1)::timestamp AT TIME ZONE 'America/Bogota') - INTERVAL '1 millisecond')
+         WHERE id = $1 AND demo_profile IS NULL
+         RETURNING expires_at, (expires_at <= NOW()) AS expired`,
+        [id, day],
+      );
+      if (!business) return NextResponse.json({ error: "Negocio no encontrado." }, { status: 404 });
+      return NextResponse.json(business);
+    }
 
     if (body.extendDays) {
       const days = Math.max(1, Number(body.extendDays));

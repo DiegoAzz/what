@@ -26,6 +26,11 @@ export type StorefrontMessageUi = Partial<Pick<
   OutboundUiMessage, "text" | "imageUrl" | "buttons" | "list" | "ctaUrl" | "documentUrl" | "documentFilename"
 >> & { receiptId?: string };
 
+export type StorefrontCatalogPhoto = {
+  imageUrl: string | null;
+  fallbackUrl: string | null;
+};
+
 export function storefrontReply(reply: OutboundUiMessage): StorefrontMessageUi {
   const { text, imageUrl, buttons, list, ctaUrl, documentUrl, documentFilename } = reply;
   return { text, imageUrl, buttons, list, ctaUrl, documentUrl, documentFilename };

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { CalendarDays, ChevronLeft, ChevronRight, Download, Eye, Headset, LogIn, LogOut, MessageCircle, Paperclip, ReceiptText, RotateCcw, Send, Settings, ShoppingBag, Smile, UserPlus, UserRound, Volume2, VolumeX, X } from "lucide-react";
 import { useChatSounds } from "@/lib/chat-sounds";
@@ -17,7 +17,7 @@ import ProductOrderPicker from "@/components/ProductOrderPicker";
 import StorefrontDialog from "@/components/StorefrontDialog";
 import { orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
-import type { StorefrontMessageUi } from "@/lib/storefront-channel";
+import type { StorefrontCatalogPhoto, StorefrontMessageUi } from "@/lib/storefront-channel";
 
 type ChatMessage = {
   id: string;
@@ -46,12 +46,14 @@ type ChatState = {
   orderHistory: { page: number; pages: number };
   orderReview?: CheckoutReview | null;
   selectedProduct?: { id: string; price: string; available: number; options: ProductOption[] } | null;
+  catalogPhotos?: Record<string, StorefrontCatalogPhoto>;
   actions: string[];
   step: string;
   paused: boolean;
   advisorWaiting: boolean;
   advisorReady: boolean;
 };
+type CatalogPreview = { id: string; title: string; src: string; description?: string };
 type AccountMode = "register" | "login" | "recover";
 type InstallPrompt = Event & { prompt: () => Promise<unknown> };
 const orderLabels: Record<string, string> = {
@@ -77,6 +79,21 @@ function MessageText({ text }: { text: string }) {
     if (part.startsWith("*") && part.endsWith("*")) return <strong key={index}>{part.slice(1, -1)}</strong>;
     return part;
   });
+}
+
+function CatalogThumbnail({ photo, title, onOpen }: { photo: StorefrontCatalogPhoto; title: string; onOpen: (src: string) => void }) {
+  const [failedSources, setFailedSources] = useState<string[]>([]);
+  const src = [photo.imageUrl, photo.fallbackUrl].find((url) => url && !failedSources.includes(url));
+  if (!src) return null;
+
+  return (
+    <button type="button" aria-label={`Ampliar foto de ${title}`} aria-haspopup="dialog"
+      onClick={() => onOpen(src)} className="m-1.5 ml-0 size-14 shrink-0 overflow-hidden rounded-md bg-stone-100 hover:ring-2 hover:ring-amber-400 sm:size-16">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={src} alt="" width={64} height={64} loading="lazy" decoding="async" className="size-full object-cover"
+        onError={() => setFailedSources((failed) => [...failed, src])} />
+    </button>
+  );
 }
 
 export default function Storefront({ slug, name, currency, demo, reservationsEnabled }: {
@@ -109,6 +126,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   const [accountNotice, setAccountNotice] = useState("");
   const [accountEmail, setAccountEmail] = useState("");
   const [invoiceOrderId, setInvoiceOrderId] = useState<string | null>(null);
+  const [catalogPreview, setCatalogPreview] = useState<CatalogPreview | null>(null);
   const checkoutAfterAccess = useRef<{ action?: string } | null>(null);
   const accountForm = useRef<HTMLFormElement>(null);
   const sending = useRef(false);
@@ -206,12 +224,6 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
       window.removeEventListener("appinstalled", markInstalled);
     };
   }, []);
-
-  const latestId = chat?.messages.at(-1)?.id;
-  useEffect(() => {
-    const viewport = scroll.current;
-    if (viewport) viewport.scrollTop = viewport.scrollHeight;
-  }, [latestId, panel]);
 
   async function refreshMediaChat(source: "poll" | "send" = "send") {
     const revision = ++sendRevision.current;
@@ -408,6 +420,12 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
     message.ui_payload?.buttons?.some(({ id }) => activeActionIds.has(id)) ||
     message.ui_payload?.list?.rows.some(({ id }) => activeActionIds.has(id))
   );
+  const latestId = chat?.messages.at(-1)?.id;
+  const activeMessageId = activeMessage?.id;
+  useLayoutEffect(() => {
+    const viewport = scroll.current;
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
+  }, [latestId, activeMessageId, panel]);
 
   const pendingDemoOrder = demo && chat?.orders.find((order) => order.status === "pending" && !order.paid_at);
   const reservationHref = reservationsEnabled ? `/tienda/${encodeURIComponent(slug)}/reservar` : null;
@@ -561,7 +579,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
       )}
       <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col lg:gap-3 lg:px-6 lg:py-4">
         {demo && <p className="shrink-0 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs lg:rounded-xl lg:border"><strong>Modo demo.</strong> Usa datos ficticios. Los pagos son simulados.</p>}
-        <div className="flex min-h-0 flex-1 lg:grid lg:grid-cols-[minmax(0,1fr)_19rem] lg:gap-4">
+        <div className="flex min-h-0 flex-1 lg:grid lg:grid-cols-[minmax(0,1fr)_19rem] lg:grid-rows-[minmax(0,1fr)] lg:gap-4">
           <section id="store-chat-panel" aria-labelledby="store-chat" className={`${panel === "chat" ? "flex" : "hidden lg:flex"} min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white lg:rounded-2xl lg:border lg:border-stone-200 lg:shadow-sm`}>
             <div className="flex shrink-0 items-center gap-2.5 border-b border-stone-200 px-3 py-2 sm:px-4">
               <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#e8eff2] text-[#244357]"><MessageCircle className="size-5" aria-hidden="true" /></span>
@@ -591,7 +609,8 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                 </button>
               </div>
             )}
-            <div ref={scroll} aria-live="polite" className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[#faf9f7] p-3 sm:p-5">
+            <div ref={scroll} role="region" aria-label="Mensajes y opciones del chat" aria-live="polite" tabIndex={0}
+              className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[#faf9f7] p-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-800 sm:p-5">
               {chat && !chat.messages.length && (
                 <div className="mx-auto max-w-md space-y-4 py-4 sm:py-8">
                   <div className="space-y-3 text-center">
@@ -637,11 +656,18 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                         ) : (
                           <button key={id} type="button" disabled={busy} onClick={() => void send({ action: id, text: title })} className="rounded-lg border border-sky-900/20 px-3 py-2 text-left font-semibold text-sky-950 hover:bg-sky-50 disabled:opacity-60">{title}</button>
                         ))}
-                        {ui?.list?.rows.filter(({ id }) => activeActionIds.has(id)).map(({ id, title, description }) => (
-                          <button key={id} type="button" disabled={busy} onClick={() => void send({ action: id, text: title })} className="rounded-lg border border-stone-200 px-3 py-2 text-left hover:bg-amber-50 disabled:opacity-60">
-                            <span className="block font-semibold">{title}</span>{description && <span className="block text-xs text-slate-600">{description}</span>}
-                          </button>
-                        ))}
+                        {ui?.list?.rows.filter(({ id }) => activeActionIds.has(id)).map(({ id, title, description }) => {
+                          const photo = chat?.catalogPhotos?.[id];
+                          return (
+                            <div key={id} className="flex min-w-0 items-center rounded-lg border border-stone-200">
+                              <button type="button" disabled={busy} onClick={() => void send({ action: id, text: title })}
+                                className="min-h-11 min-w-0 flex-1 self-stretch rounded-lg px-3 py-2 text-left [overflow-wrap:anywhere] hover:bg-amber-50 disabled:opacity-60">
+                                <span className="block font-semibold">{title}</span>{description && <span className="block text-xs text-slate-600">{description}</span>}
+                              </button>
+                              {photo && <CatalogThumbnail photo={photo} title={title} onOpen={(src) => setCatalogPreview({ id, title, src, description })} />}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </article>
@@ -807,7 +833,24 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
         <InvoicePreviewDialog key={invoiceOrderId} orderId={invoiceOrderId}
           src={`/tienda/${encodeURIComponent(slug)}/facturas/${invoiceOrderId}`} onClose={() => setInvoiceOrderId(null)} />
       )}
-      {orderReview && dismissedReview !== orderReview.id && !accountMode && !invoiceOrderId && (
+      {catalogPreview && (
+        <StorefrontDialog title={catalogPreview.title} wide onClose={() => setCatalogPreview(null)}>
+          <div className="space-y-3 p-3 sm:p-4">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={catalogPreview.src} alt={catalogPreview.title} className="mx-auto max-h-[62dvh] w-full rounded-lg object-contain" />
+            {catalogPreview.description && <p className="text-sm text-slate-700">{catalogPreview.description}</p>}
+            {activeActionIds.has(catalogPreview.id) && (
+              <button type="button" disabled={busy} onClick={() => {
+                setCatalogPreview(null);
+                void send({ action: catalogPreview.id, text: catalogPreview.title });
+              }} className="min-h-11 w-full rounded-lg bg-[#172c3a] px-4 py-2 text-sm font-semibold text-white hover:bg-[#244357] disabled:opacity-50">
+                {catalogPreview.id.startsWith("SERV_") ? "Ver servicio" : "Ver producto"}
+              </button>
+            )}
+          </div>
+        </StorefrontDialog>
+      )}
+      {orderReview && dismissedReview !== orderReview.id && !accountMode && !invoiceOrderId && !catalogPreview && (
         <OrderReviewDialog
           key={orderReview.id}
           review={orderReview}

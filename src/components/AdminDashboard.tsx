@@ -4,9 +4,11 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import AdminSalesDemos from "@/components/AdminSalesDemos";
+import BusinessExpirationDialog, { businessExpirationLabel } from "@/components/BusinessExpirationDialog";
 import { CURRENCY_OPTIONS } from "@/lib/currency";
 import {
   Building2,
+  CalendarDays,
   Plus,
   LogOut,
   CheckCircle2,
@@ -33,6 +35,7 @@ interface BusinessItem {
   plan_name: string;
   subscription_status: "active" | "trial" | "suspended";
   expires_at: string | null;
+  expired: boolean;
   enable_digital: boolean;
   enable_physical: boolean;
   enable_appointments: boolean;
@@ -60,6 +63,7 @@ export default function AdminDashboard({
   const [showCreate, setShowCreate] = useState(false);
   const [showDemos, setShowDemos] = useState(false);
   const [editingBiz, setEditingBiz] = useState<BusinessItem | null>(null);
+  const [editingExpiration, setEditingExpiration] = useState<BusinessItem | null>(null);
   const [adaptTemplates, setAdaptTemplates] = useState(true);
   const [toast, setToast] = useState("");
 
@@ -175,16 +179,6 @@ export default function AdminDashboard({
     loadBusinesses();
   }
 
-  async function renew30Days(biz: BusinessItem) {
-    await fetch("/api/admin/businesses", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: biz.id, extendDays: 30 }),
-    });
-    notify(`Suscripción de ${biz.name} renovada +30 días`);
-    loadBusinesses();
-  }
-
   async function saveMetaEdit(e: React.FormEvent) {
     e.preventDefault();
     if (!editingBiz) return;
@@ -226,7 +220,7 @@ export default function AdminDashboard({
 
   const totalOrders = businesses.reduce((acc, b) => acc + (b.orders_count || 0), 0);
   const totalMsgs = businesses.reduce((acc, b) => acc + (b.outbound_messages_count || 0), 0);
-  const activeCount = businesses.filter((b) => b.subscription_status === "active").length;
+  const activeCount = businesses.filter((b) => b.subscription_status === "active" && !b.expired).length;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6">
@@ -271,6 +265,14 @@ export default function AdminDashboard({
         )}
 
         {showDemos && <AdminSalesDemos />}
+        {editingExpiration && (
+          <BusinessExpirationDialog key={editingExpiration.id} business={editingExpiration} onClose={() => setEditingExpiration(null)}
+            onSaved={({ expires_at, expired }) => {
+              setBusinesses((current) => current.map((b) => b.id === editingExpiration.id ? { ...b, expires_at, expired } : b));
+              setEditingExpiration(null);
+              notify(`Vencimiento de ${editingExpiration.name} actualizado`);
+            }} />
+        )}
 
         {/* Webhook Info Banner for Meta Developers & Twilio */}
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
@@ -920,21 +922,21 @@ export default function AdminDashboard({
                       </td>
                       <td className="p-3">
                         <div>{b.plan_name}</div>
-                        <div className="flex items-center gap-2 mt-1">
+                        <div className="flex flex-wrap items-center gap-2 mt-1">
                           <span
                             className={`inline-block px-2 py-0.5 rounded-full font-medium ${
-                              b.subscription_status === "active"
+                              b.subscription_status === "suspended" || b.expired
+                                ? "bg-red-500/15 text-red-400"
+                                : b.subscription_status === "active"
                                 ? "bg-emerald-500/15 text-emerald-400"
-                                : b.subscription_status === "trial"
-                                ? "bg-amber-500/15 text-amber-300"
-                                : "bg-red-500/15 text-red-400"
+                                : "bg-amber-500/15 text-amber-300"
                             }`}
                           >
-                            {b.subscription_status}
+                            {b.expired && b.subscription_status !== "suspended" ? "Vencido" : b.subscription_status}
                           </span>
                           {b.expires_at && (
                             <span className="text-slate-400">
-                              vence {new Date(b.expires_at).toLocaleDateString()}
+                              {b.expired ? "Venció" : "Vence"} {businessExpirationLabel.format(new Date(b.expires_at))}
                             </span>
                           )}
                         </div>
@@ -973,11 +975,14 @@ export default function AdminDashboard({
                       </td>
                       <td className="p-3 text-right space-x-2 whitespace-nowrap">
                         <button
-                          onClick={() => renew30Days(b)}
+                          type="button"
+                          onClick={() => setEditingExpiration(b)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/15 cursor-pointer"
-                          title="Renovar 30 días"
+                          aria-label={`Editar vencimiento de ${b.name}`}
+                          aria-haspopup="dialog"
                         >
-                          +30d
+                          <CalendarDays className="size-3.5" aria-hidden="true" />
+                          Vencimiento
                         </button>
                         <button
                           onClick={() => setEditingBiz({ ...b })}
