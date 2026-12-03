@@ -25,6 +25,7 @@ import { ChatVoiceNote, VoiceNoteComposer } from "@/components/ChatVoiceNote";
 import OrderAlertBanner from "@/components/OrderAlertBanner";
 import OrderAttentionList from "@/components/OrderAttentionList";
 import OrderObservations from "@/components/OrderObservations";
+import InvoicePreviewDialog from "@/components/InvoicePreviewDialog";
 import type { DashboardOrder as Order, OrderAttentionCounts, OrderAttentionGroup, OrderPagination, OrderPanelAlerts } from "@/lib/order-attention";
 import OrderListFilterForm from "@/components/OrderListFilterForm";
 import { defaultOrderListFilters, type OrderListFilters } from "@/lib/order-list-filters";
@@ -32,6 +33,7 @@ import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
 import PanelPushControl from "@/components/PanelPushControl";
 import RestaurantTables from "@/components/RestaurantTables";
+import ReservationDashboard from "@/components/ReservationDashboard";
 import InvoiceDetailsSettings from "@/components/InvoiceDetailsSettings";
 import DeliveryDrivers, { DeliveryDispatch } from "@/components/DeliveryDrivers";
 import type { DeliveryDriver } from "@/lib/delivery-drivers";
@@ -294,8 +296,12 @@ interface CustomerItem {
   correo: string | null;
   ciudad: string | null;
   direccion: string | null;
+  birth_date: string | null;
+  contact_phone: string | null;
   updated_at: string;
 }
+
+type BirthdayCustomer = Pick<CustomerItem, "id" | "nombre" | "correo" | "phone" | "contact_phone">;
 
 interface SimReply {
   text: string;
@@ -444,7 +450,7 @@ export default function ClientDashboard({
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<
-    "products" | "services" | "funnel" | "inbox" | "orders" | "tables" | "customers" | "sim"
+    "products" | "services" | "funnel" | "inbox" | "orders" | "tables" | "reservations" | "customers" | "sim"
   >(initialTab);
   const [biz, setBiz] = useState<BusinessData | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
@@ -455,6 +461,7 @@ export default function ClientDashboard({
   >({});
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [customers, setCustomers] = useState<CustomerItem[]>([]);
+  const [birthdays, setBirthdays] = useState<BirthdayCustomer[]>([]);
   const [customerSearch, setCustomerSearch] = useState("");
   const [showCustomerForm, setShowCustomerForm] = useState(false);
   const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
@@ -464,6 +471,7 @@ export default function ClientDashboard({
   const [cCorreo, setCCorreo] = useState("");
   const [cCiudad, setCCiudad] = useState("");
   const [cDireccion, setCDireccion] = useState("");
+  const [cBirthday, setCBirthday] = useState("");
 
   // Walk-in presencial form
   const [showWalkIn, setShowWalkIn] = useState(false);
@@ -506,6 +514,7 @@ export default function ClientDashboard({
   const tableOrdersSeen = useRef<{ businessId: string | undefined; ids: Set<string> } | null>(null);
   const [mapOrder, setMapOrder] = useState<Order | null>(null);
   const [receiptOrderId, setReceiptOrderId] = useState<string | null>(null);
+  const [invoiceOrderId, setInvoiceOrderId] = useState<string | null>(null);
   const receiptOrder = orders.find((order) => order.id === receiptOrderId);
   const [toast, setToast] = useState("");
   const [storeLinkToCopy, setStoreLinkToCopy] = useState<{ businessId: string; url: string } | null>(null);
@@ -722,6 +731,7 @@ export default function ClientDashboard({
     if (res.ok) {
       const data = await res.json();
       setCustomers(data.customers || []);
+      setBirthdays(data.birthdays || []);
     }
   }, [qSuffix]);
 
@@ -753,7 +763,10 @@ export default function ClientDashboard({
         setAppointments(aData.appointments || []);
         setQueueInfo(aData.queueInfo || {});
       }
-      if (cData) setCustomers(cData.customers || []);
+      if (cData) {
+        setCustomers(cData.customers || []);
+        setBirthdays(cData.birthdays || []);
+      }
     });
     return () => {
       cancelled = true;
@@ -762,6 +775,28 @@ export default function ClientDashboard({
 
   const inboxOpen = tab === "inbox";
   const hasBusiness = Boolean(biz);
+  useEffect(() => {
+    if (!hasBusiness) return;
+    const controller = new AbortController();
+    const refresh = async () => {
+      if (document.hidden) return;
+      try {
+        const res = await fetch(`/api/client/customers${qSuffix}${qSuffix ? "&" : "?"}birthdays=1`, { signal: controller.signal, cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!controller.signal.aborted) setBirthdays(data.birthdays || []);
+      } catch {
+        // Conserva el último aviso visible si se interrumpe la conexión.
+      }
+    };
+    document.addEventListener("visibilitychange", refresh);
+    const timer = window.setInterval(refresh, 60000);
+    return () => {
+      controller.abort();
+      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(timer);
+    };
+  }, [hasBusiness, qSuffix]);
   useEffect(() => {
     if (!hasBusiness) return;
     const requests = inboxRequest;
@@ -1393,10 +1428,11 @@ export default function ClientDashboard({
     setEditingCustomerId(c.id);
     setCCedula(c.cedula || "");
     setCNombre(c.nombre || "");
-    setCPhone(c.phone.startsWith("ced_") || isStorefrontPhone(c.phone) ? "" : c.phone);
+    setCPhone(c.contact_phone || (c.phone.startsWith("ced_") || isStorefrontPhone(c.phone) ? "" : c.phone));
     setCCorreo(c.correo || "");
     setCCiudad(c.ciudad || "");
     setCDireccion(c.direccion || "");
+    setCBirthday(c.birth_date || "");
     setShowCustomerForm(true);
   }
 
@@ -1415,6 +1451,7 @@ export default function ClientDashboard({
         correo: cCorreo,
         ciudad: cCiudad,
         direccion: cDireccion,
+        birth_date: cBirthday,
       }),
     });
     const data = await res.json();
@@ -1430,6 +1467,7 @@ export default function ClientDashboard({
     setCCorreo("");
     setCCiudad("");
     setCDireccion("");
+    setCBirthday("");
     notify(isEdit ? "Cliente actualizado" : "Cliente registrado con su cédula");
     loadCustomers();
   }
@@ -1895,7 +1933,7 @@ export default function ClientDashboard({
             ...(biz.enable_digital || biz.enable_physical
               ? [{ id: "orders", label: `Pedidos (${totalOrders})`, icon: ShoppingCart }]
               : []),
-            ...(biz.enable_physical ? [{ id: "tables", label: "Mesas y QR", icon: QrCode }] : []),
+            ...(biz.enable_physical ? [{ id: "tables", label: "Mesas y QR", icon: QrCode }, { id: "reservations", label: "Reservas", icon: Calendar }] : []),
             { id: "customers", label: `Clientes (${customers.length})`, icon: Users },
             { id: "sim", label: "Probar mi Bot", icon: Play },
           ].map((item) => {
@@ -1933,8 +1971,15 @@ export default function ClientDashboard({
           <OrderAlertBanner alert={orderAlerts.latest} count={orderAlerts.count} busy={Boolean(reviewingOrder)}
             onOpen={openOrderAlert} onReview={reviewOrderAlert} />
         )}
+        {birthdays.length > 0 && tab !== "customers" && !inboxExpanded && (
+          <section aria-label="Aviso de cumpleaños" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/40 p-3 text-sm text-amber-100">
+            <p><strong>Cumpleaños hoy</strong> · {birthdays.length} {birthdays.length === 1 ? "cliente" : "clientes"}</p>
+            <button type="button" onClick={() => setTab("customers")} className="min-h-10 rounded-lg border border-amber-500/50 px-3 font-semibold text-amber-200">Ver en Clientes</button>
+          </section>
+        )}
 
         {tab === "tables" && biz.enable_physical && <RestaurantTables key={biz.id} businessId={businessId} />}
+        {tab === "reservations" && biz.enable_physical && <ReservationDashboard key={biz.id} businessId={biz.id} slug={biz.slug} />}
 
         {/* TAB 1: PRODUCTS */}
         {tab === "products" && (biz.enable_digital || biz.enable_physical) && (
@@ -3866,15 +3911,14 @@ export default function ClientDashboard({
                                 Ver comprobante
                               </button>
                             )}
-                            <Link
-                              href={`/dashboard/facturas/${o.id}?businessId=${encodeURIComponent(biz.id)}`}
-                              target="_blank"
-                              rel="noreferrer"
+                            <button
+                              type="button"
+                              onClick={() => setInvoiceOrderId(o.id)}
                               className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-slate-200 hover:bg-slate-800"
                             >
                               <FileText className="size-3.5" />
                               Factura
-                            </Link>
+                            </button>
                             {(cashDue || tableDue || (o.status === "pending" && !o.paid_at)) && (
                               <button
                                 onClick={() => updateOrderStatus(o.id, "paid")}
@@ -3965,6 +4009,7 @@ export default function ClientDashboard({
                     setCCorreo("");
                     setCCiudad("");
                     setCDireccion("");
+                    setCBirthday("");
                     setShowCustomerForm((v) => !v);
                   }}
                   className="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold flex items-center gap-1.5 cursor-pointer"
@@ -4030,6 +4075,11 @@ export default function ClientDashboard({
                       className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
                     />
                   </div>
+                  <label className="grid gap-1 text-slate-400">
+                    Fecha de cumpleaños (opcional)
+                    <input type="date" value={cBirthday} onChange={(event) => setCBirthday(event.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+                  </label>
                   <div>
                     <label className="block text-slate-400 mb-1">Dirección y barrio</label>
                     <input
@@ -4061,6 +4111,24 @@ export default function ClientDashboard({
               </form>
             )}
 
+            {birthdays.length > 0 && (
+              <section aria-label="Cumpleaños hoy" className="rounded-xl border border-amber-500/40 bg-amber-950/40 p-3 text-amber-100">
+                <h3 className="font-semibold">Cumpleaños hoy ({birthdays.length})</h3>
+                <ul className="mt-2 divide-y divide-amber-700/40 text-sm">
+                  {birthdays.map((customer) => {
+                    const phone = customer.contact_phone || (/^[1-9]\d{6,14}$/.test(customer.phone) ? customer.phone : "");
+                    return (
+                      <li key={customer.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <span>{customer.nombre || "Cliente"}</span>
+                        {phone ? <a href={`tel:+${phone.length === 10 ? "57" : ""}${phone}`} className="underline">Llamar · {phone}</a>
+                          : customer.correo ? <a href={`mailto:${customer.correo}`} className="min-w-0 break-all underline">{customer.correo}</a>
+                            : <span className="text-xs text-amber-200/80">Sin contacto registrado</span>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
@@ -4095,9 +4163,12 @@ export default function ClientDashboard({
                               <span className="text-slate-400">Solo teléfono</span>
                             )}
                           </td>
-                          <td className="p-3 font-semibold text-white">{c.nombre || "Sin nombre"}</td>
+                          <td className="p-3 font-semibold text-white">
+                            {c.nombre || "Sin nombre"}
+                            {c.birth_date && <p className="mt-0.5 font-normal text-slate-400">Cumpleaños {c.birth_date.slice(8, 10)}/{c.birth_date.slice(5, 7)}</p>}
+                          </td>
                           <td className="p-3 font-mono text-slate-300">
-                            {isStorefrontPhone(c.phone) ? "Tienda web" : c.phone.startsWith("ced_") ? "Sin WhatsApp aún" : `+${c.phone}`}
+                            {c.contact_phone || (isStorefrontPhone(c.phone) ? "Tienda web" : c.phone.startsWith("ced_") ? "Sin WhatsApp aún" : `+${c.phone}`)}
                           </td>
                           <td className="p-3 text-slate-400">
                             {[c.ciudad, c.direccion, c.correo].filter(Boolean).join(" · ") || "—"}
@@ -4609,6 +4680,11 @@ export default function ClientDashboard({
             return confirmed;
           }}
         />
+      )}
+      {tab === "orders" && invoiceOrderId && (
+        <InvoicePreviewDialog key={invoiceOrderId} orderId={invoiceOrderId}
+          src={`/dashboard/facturas/${invoiceOrderId}?${new URLSearchParams({ businessId: biz.id, vista: "modal" })}`}
+          onClose={() => setInvoiceOrderId(null)} />
       )}
       {mapOrder && mapOrder.customer_data?.customer_lat && mapOrder.customer_data?.customer_lng && (
         <OsmRouteModal

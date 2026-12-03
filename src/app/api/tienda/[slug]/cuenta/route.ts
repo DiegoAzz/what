@@ -1,6 +1,8 @@
 import bcrypt from "bcryptjs";
 import { NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
+import { storefrontEmail, validStorefrontPassword } from "@/lib/storefront-credentials";
+import { readBirthDate } from "@/lib/customer-birthday";
 import {
   closeStorefrontAccountSession, newStorefrontPhone, openStorefrontAccountSession,
   storefrontBusiness, storefrontIdentity,
@@ -19,14 +21,19 @@ export async function POST(request: Request, { params }: Context) {
   }
 
   const body = await request.json().catch(() => null);
-  const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
-  const password = typeof body?.password === "string" ? body.password : "";
-  const validEmail = email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-  const validPassword = password.length >= 8 && Buffer.byteLength(password, "utf8") <= 72;
+  const email = storefrontEmail(body?.email);
+  const password: unknown = body?.password;
 
   if (body?.mode === "register") {
     const name = typeof body.name === "string" ? body.name.trim() : "";
-    if (!name || name.length > 120 || !validEmail || !validPassword) {
+    const birthDate = readBirthDate(body.birth_date);
+    if (birthDate === undefined) return NextResponse.json({ error: "Revisa la fecha de cumpleaños." }, { status: 400 });
+    const contact = typeof body.phone === "string" ? body.phone.trim() : "";
+    const phoneDigits = contact.replace(/\D/g, "");
+    if (contact && (!/^[+\d\s().-]+$/.test(contact) || !/^[1-9]\d{6,14}$/.test(phoneDigits))) {
+      return NextResponse.json({ error: "Revisa el número de celular." }, { status: 400 });
+    }
+    if (!name || name.length > 120 || !email || !validStorefrontPassword(password)) {
       return NextResponse.json({ error: "Ingresa tu nombre, un correo válido y una contraseña de al menos 8 caracteres (hasta 72 bytes)." }, { status: 400 });
     }
     const identity = await storefrontIdentity(business.id);
@@ -41,19 +48,22 @@ export async function POST(request: Request, { params }: Context) {
       );
       if (!created) return null;
       await client.query(
-        `INSERT INTO customers (business_id, phone, nombre, correo) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (business_id, phone) DO UPDATE SET nombre = EXCLUDED.nombre, correo = EXCLUDED.correo, updated_at = NOW()`,
-        [business.id, phone, name, email]
+        `INSERT INTO customers (business_id, phone, nombre, correo, birth_date, contact_phone) VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (business_id, phone) DO UPDATE SET nombre = EXCLUDED.nombre, correo = EXCLUDED.correo,
+           birth_date = COALESCE(EXCLUDED.birth_date, customers.birth_date),
+           contact_phone = COALESCE(EXCLUDED.contact_phone, customers.contact_phone), updated_at = NOW()`,
+        [business.id, phone, name, email, birthDate, phoneDigits || null]
       );
       await client.query("UPDATE sessions SET contact_name = $3 WHERE business_id = $1 AND phone = $2", [business.id, phone, name]);
       return created;
     });
     if (!account) return NextResponse.json({ error: "Ya existe una cuenta para este correo o conversación. Inicia sesión." }, { status: 409 });
-    await openStorefrontAccountSession(business.id, account.id);
+    const session = await openStorefrontAccountSession(business.id, account.id, passwordHash);
+    if (!session) return NextResponse.json({ error: "La cuenta fue creada. Inicia sesión para continuar." }, { status: 409 });
     return NextResponse.json({ ok: true }, { status: 201 });
   }
 
-  if (body?.mode !== "login" || !validEmail || !validPassword) {
+  if (body?.mode !== "login" || !email || !validStorefrontPassword(password)) {
     return NextResponse.json({ error: credentialsError }, { status: 401 });
   }
   const { rows: [account] } = await query<{ id: string; password_hash: string; locked: boolean }>(
@@ -68,15 +78,19 @@ export async function POST(request: Request, { params }: Context) {
         `UPDATE storefront_accounts
          SET failed_attempts = CASE WHEN locked_until <= NOW() THEN 1 ELSE failed_attempts + 1 END,
              locked_until = CASE WHEN locked_until IS NULL AND failed_attempts >= 6 THEN NOW() + INTERVAL '15 minutes' END
-         WHERE id = $1 AND (locked_until IS NULL OR locked_until <= NOW())`,
-        [account.id]
+         WHERE id = $1 AND password_hash = $2 AND (locked_until IS NULL OR locked_until <= NOW())`,
+        [account.id, account.password_hash]
       );
     }
     return NextResponse.json({ error: credentialsError }, { status: 401 });
   }
-  await query("UPDATE storefront_accounts SET failed_attempts = 0, locked_until = NULL WHERE id = $1", [account.id]);
-  await openStorefrontAccountSession(business.id, account.id);
-  return NextResponse.json({ ok: true });
+  const guest = await storefrontIdentity(business.id);
+  const session = await openStorefrontAccountSession(business.id, account.id, account.password_hash, {
+    guestPhone: guest && !guest.account ? guest.phone : undefined,
+    continueCheckout: body.continueCheckout === true,
+  });
+  if (!session) return NextResponse.json({ error: credentialsError }, { status: 401 });
+  return NextResponse.json({ ok: true, resumeAction: session.resumeAction });
 }
 
 export async function DELETE(_request: Request, { params }: Context) {

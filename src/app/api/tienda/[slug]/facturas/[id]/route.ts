@@ -1,5 +1,5 @@
 import { receiptIdPattern } from "@/lib/order-receipt";
-import { readPaidOrderReceiptPdf, receiptPdfResponse } from "@/lib/share-order-receipt";
+import { readOrderReceiptPdf, receiptPdfResponse } from "@/lib/share-order-receipt";
 import { storefrontBusiness, storefrontIdentity } from "@/lib/storefront-server";
 
 export async function GET(_request: Request, { params }: { params: Promise<{ slug: string; id: string }> }) {
@@ -10,6 +10,6 @@ export async function GET(_request: Request, { params }: { params: Promise<{ slu
   if (!business) return notFound();
   const identity = await storefrontIdentity(business.id);
   if (!identity) return notFound();
-  const pdf = await readPaidOrderReceiptPdf(id, business.id, identity.phone);
+  const pdf = await readOrderReceiptPdf(id, business.id, { customerPhone: identity.phone });
   return pdf ? receiptPdfResponse(id, pdf, pdf.length) : notFound();
 }

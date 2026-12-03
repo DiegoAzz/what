@@ -98,7 +98,7 @@ export async function GET(request: Request, { params }: Context) {
   const { slug } = await params;
   const business = await storefrontBusiness(slug);
   if (!business) return NextResponse.json({ error: "Tienda no disponible." }, { status: 404 });
-  return conversation(business.id, await storefrontIdentity(business.id), new URL(request.url).searchParams.get("ordersPage"));
+  return conversation(business.id, await storefrontIdentity(business.id, { renew: true }), new URL(request.url).searchParams.get("ordersPage"));
 }
 
 export async function POST(request: Request, { params }: Context) {
@@ -205,12 +205,16 @@ export async function POST(request: Request, { params }: Context) {
     }
   }
 
-  const identity = existingIdentity ?? await storefrontIdentity(business.id, true);
+  const identity = existingIdentity ?? await storefrontIdentity(business.id, { create: true });
   if (!identity) throw new Error("No se pudo iniciar la conversación.");
   try {
-    await processInboundMessage(business, {
-      fromPhone: identity.phone, contactName: identity.account?.name, textBody: text, interactiveId, cartQuantity, cartOptionIds, observations, storefront: true, receiptId,
+    const result = await processInboundMessage(business, {
+      fromPhone: identity.phone, contactName: identity.account?.name, textBody: text, interactiveId, cartQuantity, cartOptionIds,
+      observations, storefront: true, storefrontAccountId: identity.account?.id, receiptId,
     });
+    if (result.checkoutAccountRequired) {
+      return NextResponse.json({ code: "ACCOUNT_REQUIRED", error: "Inicia sesión o crea una cuenta para continuar con tu pedido." }, { status: 401 });
+    }
   } catch (error) {
     if (receiptId) {
       await query(

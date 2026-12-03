@@ -18,6 +18,10 @@ export function isStorefrontPhone(phone: string): boolean {
   return phone.startsWith("web:");
 }
 
+export function storefrontCheckoutAction(action?: string) {
+  return action === "CARRITO_CONFIRMAR" || action === "COMPRAR_AHORA" || Boolean(action?.startsWith("REVISION_ENVIAR_"));
+}
+
 export type StorefrontMessageUi = Partial<Pick<
   OutboundUiMessage, "text" | "imageUrl" | "buttons" | "list" | "ctaUrl" | "documentUrl" | "documentFilename"
 >> & { receiptId?: string };

@@ -265,6 +265,13 @@ CREATE TABLE IF NOT EXISTS storefront_account_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_storefront_account_sessions_account ON storefront_account_sessions(account_id);
 
+CREATE TABLE IF NOT EXISTS storefront_password_resets (
+  account_id UUID PRIMARY KEY REFERENCES storefront_accounts(id) ON DELETE CASCADE,
+  token_hash TEXT UNIQUE NOT NULL,
+  requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS restaurant_tables (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
@@ -272,6 +279,28 @@ CREATE TABLE IF NOT EXISTS restaurant_tables (
   active BOOLEAN NOT NULL DEFAULT TRUE
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurant_table_name ON restaurant_tables (business_id, lower(name));
+
+CREATE TABLE IF NOT EXISTS table_reservations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  starts_at TIMESTAMPTZ NOT NULL,
+  ends_at TIMESTAMPTZ CHECK (ends_at > starts_at),
+  contact_name TEXT NOT NULL,
+  contact_phone TEXT NOT NULL,
+  party_size INTEGER NOT NULL CHECK (party_size BETWEEN 1 AND 200),
+  event_type TEXT NOT NULL CHECK (event_type IN ('meal', 'birthday', 'event')),
+  notes TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'declined', 'cancelled', 'completed')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_table_reservations_schedule ON table_reservations (business_id, status, starts_at);
+
+CREATE TABLE IF NOT EXISTS table_reservation_assignments (
+  reservation_id UUID NOT NULL REFERENCES table_reservations(id) ON DELETE CASCADE,
+  table_id UUID NOT NULL REFERENCES restaurant_tables(id) ON DELETE CASCADE,
+  PRIMARY KEY (reservation_id, table_id)
+);
+CREATE INDEX IF NOT EXISTS idx_table_reservation_assignments_table ON table_reservation_assignments (table_id);
 
 CREATE TABLE IF NOT EXISTS delivery_drivers (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -437,9 +466,13 @@ CREATE TABLE IF NOT EXISTS customers (
 
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION;
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS birth_date DATE;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS contact_phone TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_businesses_phone_id ON businesses(phone_number_id);
 CREATE INDEX IF NOT EXISTS idx_customers_biz_cedula ON customers(business_id, cedula);
+CREATE INDEX IF NOT EXISTS idx_customers_birthday ON customers(business_id, EXTRACT(MONTH FROM birth_date), EXTRACT(DAY FROM birth_date))
+  WHERE birth_date IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_products_business_active ON products(business_id, active);
 CREATE INDEX IF NOT EXISTS idx_services_business_active ON services(business_id, active);
 CREATE INDEX IF NOT EXISTS idx_appointments_business_date ON appointments(business_id, appointment_date);

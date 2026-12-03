@@ -9,7 +9,7 @@ async function media(request: Request, { params }: Context) {
   return handleChatMedia(request, async (create) => {
     const business = await storefrontBusiness(slug);
     if (!business) return null;
-    const identity = await storefrontIdentity(business.id, create);
+    const identity = await storefrontIdentity(business.id, { create });
     const session = identity && (await query<{ id: string; advisor_ready: boolean }>(
       create
         ? `INSERT INTO sessions (business_id, phone, contact_name) VALUES ($1, $2, $3)

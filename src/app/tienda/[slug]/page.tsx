@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { notFound } from "next/navigation";
 import Storefront from "@/components/Storefront";
 import { storefrontBusiness } from "@/lib/storefront-server";
+import { query } from "@/lib/db";
 
 type Props = { params: Promise<{ slug: string }> };
 
@@ -25,5 +26,8 @@ export default async function StorefrontPage({ params }: Props) {
   const { slug } = await params;
   const business = await storefrontBusiness(slug);
   if (!business) notFound();
-  return <Storefront key={slug} slug={slug} name={business.name} currency={business.currency ?? "COP"} demo={Boolean(business.demo_profile)} />;
+  const activeTables = business.enable_physical && !business.demo_profile &&
+    await query("SELECT 1 FROM restaurant_tables WHERE business_id = $1 AND active LIMIT 1", [business.id]);
+  return <Storefront key={slug} slug={slug} name={business.name} currency={business.currency ?? "COP"} demo={Boolean(business.demo_profile)}
+    reservationsEnabled={Boolean(activeTables && activeTables.rowCount)} />;
 }

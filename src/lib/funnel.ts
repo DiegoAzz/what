@@ -18,7 +18,7 @@ import {
   type TransferAccounts,
   type TransferProvider,
 } from "./payment-methods";
-import { isStorefrontPhone, storefrontReply, type StorefrontMessageUi } from "./storefront-channel";
+import { isStorefrontPhone, storefrontCheckoutAction, storefrontReply, type StorefrontMessageUi } from "./storefront-channel";
 import {
   calculateDeliveryRoute,
   calculateDistanceShippingCost,
@@ -324,6 +324,7 @@ export interface InboundInput {
   dryRun?: boolean;
   publicDemo?: boolean;
   storefront?: true;
+  storefrontAccountId?: string;
   receiptId?: string;
 }
 
@@ -394,6 +395,7 @@ export async function processInboundMessage(
   session: SessionRow;
   replies: OutboundUiMessage[];
   ignoredReason?: string;
+  checkoutAccountRequired?: boolean;
 }> {
   if (isStorefrontPhone(input.fromPhone) !== Boolean(input.storefront)) {
     return { session: {} as SessionRow, replies: [], ignoredReason: "Canal inválido" };
@@ -449,17 +451,7 @@ export async function processInboundMessage(
     )).rows[0]
     : undefined;
 
-  await saveMessage({
-    businessId: business.id,
-    sessionId: session.id,
-    direction: "inbound",
-    sender: "customer",
-    msgType: input.interactiveId ? "interactive" : "text",
-    content: userDisplayText || "(mensaje)",
-    waMessageId: input.waMessageId,
-    ui: input.receiptId ? { receiptId: input.receiptId } : undefined,
-  });
-
+  const inboundType = input.interactiveId ? "interactive" : "text";
   const FREE_TEXT_STEPS = new Set([
     "CARRITO_CANTIDAD",
     "BUSCAR_CEDULA",
@@ -505,6 +497,21 @@ export async function processInboundMessage(
       }
     }
   }
+
+  if (input.storefront && !business.demo_profile && !input.storefrontAccountId && storefrontCheckoutAction(input.interactiveId)) {
+    return { session, replies: [], checkoutAccountRequired: true };
+  }
+
+  await saveMessage({
+    businessId: business.id,
+    sessionId: session.id,
+    direction: "inbound",
+    sender: "customer",
+    msgType: inboundType,
+    content: userDisplayText || "(mensaje)",
+    waMessageId: input.waMessageId,
+    ui: input.receiptId ? { receiptId: input.receiptId } : undefined,
+  });
 
   const waConfig = buildWhatsAppConfig(business, input.storefront || input.dryRun);
 

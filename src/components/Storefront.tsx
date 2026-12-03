@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
 import { ChevronLeft, ChevronRight, Download, Eye, MessageCircle, Paperclip, RotateCcw, Send, ShoppingBag, Smile, Volume2, VolumeX, X } from "lucide-react";
 import { useChatSounds } from "@/lib/chat-sounds";
 import { formatMoney } from "@/lib/currency";
@@ -11,6 +12,7 @@ import { changeChatHandoff } from "@/lib/chat-media-types";
 import ChatCallControl from "@/components/ChatCallControl";
 import { ChatVoiceNote, VoiceNoteComposer } from "@/components/ChatVoiceNote";
 import OrderReviewDialog from "@/components/OrderReviewDialog";
+import InvoicePreviewDialog from "@/components/InvoicePreviewDialog";
 import ProductOrderPicker from "@/components/ProductOrderPicker";
 import { orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
@@ -49,7 +51,7 @@ type ChatState = {
   advisorWaiting: boolean;
   advisorReady: boolean;
 };
-type AccountMode = "register" | "login";
+type AccountMode = "register" | "login" | "recover";
 type InstallPrompt = Event & { prompt: () => Promise<unknown> };
 const orderLabels: Record<string, string> = {
   pending: "Pendiente de pago", paid: "Pagado", preparing: "En preparación", ready: "Listo en el local", on_the_way: "En camino",
@@ -70,7 +72,9 @@ function MessageText({ text }: { text: string }) {
   });
 }
 
-export default function Storefront({ slug, name, currency, demo }: { slug: string; name: string; currency: string; demo?: boolean }) {
+export default function Storefront({ slug, name, currency, demo, reservationsEnabled }: {
+  slug: string; name: string; currency: string; demo?: boolean; reservationsEnabled?: boolean;
+}) {
   const api = `/api/tienda/${encodeURIComponent(slug)}`;
   const media = `${api}/media`;
   const [chat, setChat] = useState<ChatState | null>(null);
@@ -94,6 +98,11 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
   const [installed, setInstalled] = useState(false);
   const [accountMode, setAccountMode] = useState<AccountMode | null>(null);
   const [accountError, setAccountError] = useState("");
+  const [accountNotice, setAccountNotice] = useState("");
+  const [accountEmail, setAccountEmail] = useState("");
+  const [invoiceOrderId, setInvoiceOrderId] = useState<string | null>(null);
+  const checkoutAfterAccess = useRef<{ action?: string } | null>(null);
+  const accountForm = useRef<HTMLFormElement>(null);
   const sending = useRef(false);
   const sendRevision = useRef(0);
   const scroll = useRef<HTMLDivElement>(null);
@@ -102,11 +111,22 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
   const previousMessages = useRef<Set<string> | null>(null);
   const { enabled: soundsEnabled, toggle: toggleSounds, unlock: unlockSounds, play: playSound } = useChatSounds();
 
+  useEffect(() => {
+    if (accountMode) accountForm.current?.querySelector("input")?.focus();
+  }, [accountMode]);
+
+  function showAccount(mode: AccountMode, notice = "") {
+    setAccountError("");
+    setAccountNotice(notice);
+    setAccountMode(mode);
+  }
+
   const showChat = useCallback((next: ChatState, source: "poll" | "send" | "history") => {
     const previous = previousMessages.current;
     previousMessages.current = new Set(next.messages.map(({ id }) => id));
     setChat(next);
     setOrdersPage(next.orderHistory?.page ?? 1);
+    if (next.account) setAccountMode(null);
     if (next.step === "INICIO" || next.step === "ESPERANDO_PAGO") setObservations(null);
     if (source === "history") return;
     if (source === "send") playSound("sent");
@@ -217,6 +237,15 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
       });
       const data = await response.json();
       if (!response.ok) {
+        if (data.code === "ACCOUNT_REQUIRED") {
+          const action = !isFile ? message.action : undefined;
+          checkoutAfterAccess.current = {
+            action: action ?? (chat?.step === "CARRITO" ? "CARRITO_CONFIRMAR" : chat?.step === "DETALLE" ? "COMPRAR_AHORA" : undefined),
+          };
+          setChat((current) => current?.account ? null : current);
+          showAccount("login", data.error);
+          return false;
+        }
         setError(data.error || "No se pudo enviar el mensaje.");
         return false;
       }
@@ -256,20 +285,23 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
     }
   }
 
-  async function changeAccount(fields?: { mode: AccountMode; name: string; email: string; password: string }) {
+  async function changeAccount(fields?: {
+    mode: Exclude<AccountMode, "recover">; name: string; email: string; password: string; birth_date: string; phone: string;
+  }) {
     if (sending.current) return;
     sending.current = true;
     sendRevision.current++;
     setBusy(true);
     setAccountError("");
     try {
+      const checkout = checkoutAfterAccess.current;
       const result = await fetch(`${api}/cuenta`, {
         method: fields ? "POST" : "DELETE",
         headers: fields ? { "Content-Type": "application/json" } : undefined,
-        body: fields ? JSON.stringify(fields) : undefined,
+        body: fields ? JSON.stringify({ ...fields, continueCheckout: Boolean(checkout) }) : undefined,
       });
+      const data = await result.json();
       if (!result.ok) {
-        const data = await result.json();
         setAccountError(data.error || "No se pudo gestionar la sesión.");
         return;
       }
@@ -280,13 +312,51 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
       setEmojiOpen(false);
       setReceipt(null);
       setDismissedReview("");
-      setObservations(null);
+      setInvoiceOrderId(null);
+      if (!fields) setObservations(null);
       setError("");
       setAccountMode(null);
+      setAccountNotice("");
+      if (!fields) setAccountEmail("");
+      checkoutAfterAccess.current = null;
       setOrdersPage(1);
-      const fresh = await fetch(`${api}?ordersPage=1`, { cache: "no-store" });
+      setPanel("chat");
+      const resumeAction = data.resumeAction ?? (fields?.mode === "register" ? checkout?.action : undefined);
+      let fresh: Response | undefined;
+      if (resumeAction === "CARRITO_CONFIRMAR" || resumeAction === "COMPRAR_AHORA" || resumeAction === "CARRITO_VER") {
+        fresh = await fetch(`${api}?ordersPage=1`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: resumeAction, text: "Continuar con el pedido" }),
+        });
+      }
+      if (!fresh?.ok) fresh = await fetch(`${api}?ordersPage=1`, { cache: "no-store" });
       if (fresh.ok) showChat(await fresh.json(), "history");
       else setError("No se pudo actualizar el chat. Se reintentará automáticamente.");
+    } catch {
+      setAccountError("No se pudo conectar con la tienda. Inténtalo de nuevo.");
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function requestPasswordReset() {
+    if (sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    setAccountError("");
+    setAccountNotice("");
+    try {
+      const response = await fetch(`${api}/cuenta/recuperar`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "request", email: accountEmail }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        setAccountError(result.error || "No se pudo solicitar el enlace.");
+        return;
+      }
+      setAccountNotice("Si el correo está registrado en esta tienda, recibirás un enlace para cambiar tu contraseña.");
     } catch {
       setAccountError("No se pudo conectar con la tienda. Inténtalo de nuevo.");
     } finally {
@@ -315,16 +385,19 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
   return (
     <main className="min-h-dvh bg-[#f4f2ee] text-[#172c3a]">
       <header className="bg-[#172c3a] text-white">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-4 sm:px-7">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-7">
           <div className="flex min-w-0 items-center gap-3">
             <div className="rounded-xl bg-amber-300 p-2 text-[#172c3a]"><ShoppingBag className="size-5" /></div>
             <h1 className="truncate text-lg font-bold">{name}</h1>
           </div>
-          {!installed && !demo && (
-            <button type="button" onClick={install} className="flex shrink-0 items-center gap-2 rounded-lg border border-slate-400/50 px-3 py-2 text-sm hover:bg-white/10">
-              <Download className="size-4" /> Instalar
-            </button>
-          )}
+          <div className="flex flex-wrap gap-2">
+            {reservationsEnabled && <Link href={`/tienda/${encodeURIComponent(slug)}/reservar`} className="inline-flex min-h-10 items-center rounded-lg bg-amber-300 px-3 py-2 text-sm font-bold text-slate-950 hover:bg-amber-200">Reservar mesa</Link>}
+            {!installed && !demo && (
+              <button type="button" onClick={install} className="flex shrink-0 items-center gap-2 rounded-lg border border-slate-400/50 px-3 py-2 text-sm hover:bg-white/10">
+                <Download className="size-4" /> Instalar
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -332,18 +405,27 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
         {installHelp && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">Abre el menú del navegador y elige <strong>Instalar app</strong> o <strong>Agregar a pantalla de inicio</strong>.</p>}
         {demo && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm"><strong>Modo demo.</strong> Usa datos ficticios. Los pagos son simulados.</p>}
         {chat && !demo && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm">
+          <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${chat.account ? "border-stone-200 bg-white" : "border-amber-300 bg-amber-50"}`}>
             {chat.account ? (
               <>
-                <span className="break-words font-semibold">{chat.account.name}</span>
+                <div className="min-w-0 break-words">
+                  <p className="font-semibold">{chat.account.name}</p>
+                  <p className="text-xs text-slate-600">{chat.account.email}</p>
+                </div>
                 <button type="button" disabled={busy} onClick={() => void changeAccount()} className="rounded-lg border border-stone-300 px-3 py-1.5 hover:bg-stone-50 disabled:opacity-50">Cerrar sesión</button>
               </>
             ) : (
               <>
-                <p>Guarda tu chat y pedidos en una cuenta.</p>
-                <div className="flex gap-2">
-                  <button type="button" disabled={busy} onClick={() => { setAccountError(""); setAccountMode("login"); }} className="rounded-lg border border-stone-300 px-3 py-1.5 font-medium hover:bg-stone-50 disabled:opacity-50">Iniciar sesión</button>
-                  <button type="button" disabled={busy} onClick={() => { setAccountError(""); setAccountMode("register"); }} className="rounded-lg bg-amber-300 px-3 py-1.5 font-semibold hover:bg-amber-200 disabled:opacity-50">Crear cuenta</button>
+                <div className="max-w-lg">
+                  <p className="font-bold text-slate-900">Con tu cuenta, tus pedidos quedan guardados</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-slate-700">Puedes explorar el menú y armar tu carrito. Al confirmar, entra o crea una cuenta para ver tus pedidos y facturas, y volver a pedir lo que te gustó.</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" disabled={busy} onClick={() => showAccount("register")}
+                    className={`min-h-11 rounded-lg bg-amber-300 px-4 py-2 font-bold text-slate-950 shadow-sm hover:bg-amber-200 disabled:opacity-50 ${!accountMode ? "motion-safe:animate-[pulse_1.6s_ease-in-out_3]" : ""}`}>
+                    Crear mi cuenta
+                  </button>
+                  <button type="button" disabled={busy} onClick={() => showAccount("login")} className="min-h-11 rounded-lg border border-amber-400/70 bg-white px-3 py-2 font-medium hover:bg-amber-50 disabled:opacity-50">Iniciar sesión</button>
                 </div>
               </>
             )}
@@ -352,21 +434,28 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
         {accountMode && !chat?.account && (
           <form
             key={accountMode}
+            ref={accountForm}
             onSubmit={(event) => {
               event.preventDefault();
+              if (accountMode === "recover") {
+                void requestPasswordReset();
+                return;
+              }
               const data = new FormData(event.currentTarget);
               void changeAccount({
                 mode: accountMode,
                 name: String(data.get("name") ?? ""),
                 email: String(data.get("email") ?? ""),
                 password: String(data.get("password") ?? ""),
+                birth_date: String(data.get("birth_date") ?? ""),
+                phone: String(data.get("phone") ?? ""),
               });
             }}
             className="grid gap-3 rounded-xl border border-stone-200 bg-white p-3 sm:max-w-lg"
           >
             <div className="flex items-center justify-between">
-              <h2 className="font-bold">{accountMode === "register" ? "Crear cuenta" : "Iniciar sesión"}</h2>
-              <button type="button" aria-label="Cerrar formulario" disabled={busy} onClick={() => { setAccountMode(null); setAccountError(""); }}><X className="size-4" /></button>
+              <h2 className="font-bold">{accountMode === "register" ? "Crear cuenta" : accountMode === "recover" ? "Recuperar acceso" : "Iniciar sesión"}</h2>
+              <button type="button" aria-label="Cerrar formulario" disabled={busy} onClick={() => { setAccountMode(null); setAccountNotice(""); setAccountError(""); }}><X className="size-4" /></button>
             </div>
             {accountMode === "register" && (
               <label className="grid gap-1 text-sm font-medium">
@@ -375,17 +464,37 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
               </label>
             )}
             <label className="grid gap-1 text-sm font-medium">
-              Correo
-              <input name="email" type="email" required maxLength={254} autoComplete="username" className="rounded-lg border border-stone-300 px-3 py-2 text-base" />
+              Correo de tu cuenta
+              <input name="email" type="email" required maxLength={254} autoComplete="username" value={accountEmail}
+                onChange={(event) => setAccountEmail(event.target.value)} className="rounded-lg border border-stone-300 px-3 py-2 text-base" />
             </label>
-            <label className="grid gap-1 text-sm font-medium">
+            {accountMode !== "recover" && <label className="grid gap-1 text-sm font-medium">
               Contraseña
               <input name="password" type="password" required minLength={8} maxLength={72} autoComplete={accountMode === "register" ? "new-password" : "current-password"} className="rounded-lg border border-stone-300 px-3 py-2 text-base" />
-            </label>
-            {accountMode === "register" && <p className="text-xs text-slate-600">Usa al menos 8 caracteres.</p>}
+            </label>}
+            {accountMode === "register" && (
+              <>
+                <p className="text-xs text-slate-600">Usa al menos 8 caracteres.</p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="grid min-w-0 gap-1 text-sm font-medium">
+                    Fecha de cumpleaños (opcional)
+                    <input name="birth_date" type="date" autoComplete="bday" className="min-w-0 rounded-lg border border-stone-300 px-3 py-2 text-base" />
+                  </label>
+                  <label className="grid min-w-0 gap-1 text-sm font-medium">
+                    Celular (opcional)
+                    <input name="phone" type="tel" maxLength={24} autoComplete="tel" className="min-w-0 rounded-lg border border-stone-300 px-3 py-2 text-base" />
+                  </label>
+                </div>
+                <p className="text-xs text-slate-600">La tienda puede usar la fecha para saludos y promociones de cumpleaños.</p>
+              </>
+            )}
+            {accountMode === "recover" && <p className="text-sm text-slate-600">Tu usuario es el correo que usaste al registrarte.</p>}
+            {accountNotice && <p role="status" className="rounded-lg bg-sky-50 p-2 text-sm text-sky-900">{accountNotice}</p>}
             <button type="submit" disabled={busy} className="justify-self-start rounded-lg bg-[#172c3a] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
-              {accountMode === "register" ? "Registrar cuenta" : "Entrar"}
+              {accountMode === "register" ? "Registrar cuenta" : accountMode === "recover" ? "Enviar enlace" : "Entrar"}
             </button>
+            {accountMode === "login" && <button type="button" disabled={busy} onClick={() => showAccount("recover")} className="justify-self-start text-sm font-semibold text-sky-900 underline">¿Olvidaste tu acceso?</button>}
+            {accountMode === "recover" && <button type="button" disabled={busy} onClick={() => showAccount("login")} className="justify-self-start text-sm font-semibold text-sky-900 underline">Volver a iniciar sesión</button>}
           </form>
         )}
         {accountError && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-800">{accountError}</p>}
@@ -547,15 +656,14 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
                       </button>
                     )}
                     {order.paid_at && (
-                      <a
-                        href={`${api}/facturas/${order.id}`}
-                        target="_blank"
-                        rel="noreferrer"
+                      <button
+                        type="button"
+                        onClick={() => setInvoiceOrderId(order.id)}
                         aria-label={`Ver factura del pedido #${order.id.slice(0, 8).toUpperCase()}`}
                         className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-semibold text-sky-900 hover:bg-sky-100"
                       >
                         <Eye className="size-4" aria-hidden="true" /> Ver factura
-                      </a>
+                      </button>
                     )}
                     <button
                       type="button"
@@ -601,7 +709,11 @@ export default function Storefront({ slug, name, currency, demo }: { slug: strin
           </section>
         </div>
       </div>
-      {orderReview && dismissedReview !== orderReview.id && (
+      {invoiceOrderId && (
+        <InvoicePreviewDialog key={invoiceOrderId} orderId={invoiceOrderId}
+          src={`/tienda/${encodeURIComponent(slug)}/facturas/${invoiceOrderId}`} onClose={() => setInvoiceOrderId(null)} />
+      )}
+      {orderReview && dismissedReview !== orderReview.id && !accountMode && !invoiceOrderId && (
         <OrderReviewDialog
           key={orderReview.id}
           review={orderReview}

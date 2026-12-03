@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 const paperPreference = "what-pos-paper-width";
 
 export default function PrintOrderReceipt({ backHref, downloadHref, whatsappHref, children }: {
-  backHref: string;
+  backHref?: string;
   downloadHref?: string;
   whatsappHref?: string;
   children: ReactNode;
@@ -48,8 +48,9 @@ export default function PrintOrderReceipt({ backHref, downloadHref, whatsappHref
   return (
     <>
       <style ref={printRules} />
-      <nav aria-label="Acciones de impresión POS" className="mx-auto mb-3 flex max-w-xl flex-wrap items-center justify-between gap-2 print:hidden">
-        <Link href={backHref} className="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-sky-900 underline">Volver a Pedidos</Link>
+      <nav aria-label="Acciones de impresión POS"
+        className={`mx-auto mb-3 flex max-w-xl flex-wrap items-center justify-between gap-2 print:hidden ${!backHref ? "sticky top-0 z-10 border-b border-stone-200 bg-stone-100 pb-2" : ""}`}>
+        {backHref && <Link href={backHref} className="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-sky-900 underline">Volver a Pedidos</Link>}
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-2 text-sm font-semibold">
             Rollo POS

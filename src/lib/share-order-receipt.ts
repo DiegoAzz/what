@@ -22,9 +22,13 @@ export async function publishOrderReceipt(orderId: string, businessId: string) {
   return { documentUrl: `${base}/api/public/comprobantes/${token}`, documentFilename: receiptFilename(orderId) };
 }
 
-export async function readPaidOrderReceiptPdf(orderId: string, businessId: string, customerPhone?: string) {
+export async function readOrderReceiptPdf(orderId: string, businessId: string, { customerPhone, allowPending }: {
+  customerPhone?: string;
+  allowPending?: boolean;
+} = {}) {
   const receipt = await readOrderReceipt(orderId, businessId, customerPhone);
-  if (!receipt?.paidAt) return null;
+  if (!receipt) return null;
+  if (!receipt.paidAt) return allowPending ? renderOrderReceiptPdf(receipt) : null;
   const { rows: [stored] } = await query<{ pdf: Buffer }>("SELECT pdf FROM order_receipt_pdfs WHERE order_id = $1", [receipt.id]);
   return stored?.pdf ?? await renderOrderReceiptPdf(receipt);
 }

@@ -1,5 +1,5 @@
 import { receiptIdPattern } from "@/lib/order-receipt";
-import { readPaidOrderReceiptPdf, receiptPdfResponse } from "@/lib/share-order-receipt";
+import { readOrderReceiptPdf, receiptPdfResponse } from "@/lib/share-order-receipt";
 import { requireClientBusiness } from "@/lib/tenant";
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -10,7 +10,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   }
   const ctx = await requireClientBusiness(businessId);
   if (ctx?.business.id !== businessId) return new Response(null, { status: 404 });
-  const pdf = await readPaidOrderReceiptPdf(id, businessId);
+  const pdf = await readOrderReceiptPdf(id, businessId, { allowPending: true });
   if (!pdf) return new Response(null, { status: 404 });
   return receiptPdfResponse(id, pdf, pdf.length, true);
 }
