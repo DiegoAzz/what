@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ChevronLeft, ChevronRight, Download, MessageCircle, Paperclip, RotateCcw, Send, ShoppingBag, Smile, Volume2, VolumeX, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Eye, MessageCircle, Paperclip, RotateCcw, Send, ShoppingBag, Smile, Volume2, VolumeX, X } from "lucide-react";
 import { useChatSounds } from "@/lib/chat-sounds";
 import { formatMoney } from "@/lib/currency";
 import type { OrderItem } from "@/lib/order-items";
@@ -477,18 +477,31 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                         (order.paid_at ? " · Pagado" : " · Pendiente de cobro")}
                     </p>
                   )}
-                  <button
-                    type="button"
-                    disabled={busy || loadingOrders}
-                    onClick={() => {
-                      setPanel("chat");
-                      void send({ repeatOrderId: order.id });
-                    }}
-                    aria-label={`Repetir pedido #${order.id.slice(0, 8).toUpperCase()}`}
-                    className="mt-1 inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-stone-300 px-2.5 text-xs font-semibold text-sky-900 hover:bg-stone-100 disabled:opacity-45"
-                  >
-                    <RotateCcw className="size-3.5" /> Repetir pedido
-                  </button>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {order.paid_at && (
+                      <a
+                        href={`${api}/facturas/${order.id}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={`Ver factura del pedido #${order.id.slice(0, 8).toUpperCase()}`}
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-xs font-semibold text-sky-900 hover:bg-sky-100"
+                      >
+                        <Eye className="size-4" aria-hidden="true" /> Ver factura
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy || loadingOrders}
+                      onClick={() => {
+                        setPanel("chat");
+                        void send({ repeatOrderId: order.id });
+                      }}
+                      aria-label={`Repetir pedido #${order.id.slice(0, 8).toUpperCase()}`}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-stone-300 px-2.5 text-xs font-semibold text-sky-900 hover:bg-stone-100 disabled:opacity-45"
+                    >
+                      <RotateCcw className="size-3.5" aria-hidden="true" /> Repetir pedido
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>

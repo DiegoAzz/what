@@ -15,7 +15,7 @@ const dateFormat = new Intl.DateTimeFormat("es-CO", {
   dateStyle: "short", timeStyle: "short", timeZone: "America/Bogota",
 });
 
-export async function readOrderReceipt(id: string, businessId: string) {
+export async function readOrderReceipt(id: string, businessId: string, customerPhone?: string) {
   const { rows: [order] } = await query<{
     id: string; created_at: Date; paid_at: Date | null; status: string; currency: string | null;
     business_name: string; business_currency: string; store_address: string | null; invoice_details: InvoiceDetails;
@@ -30,8 +30,11 @@ export async function readOrderReceipt(id: string, businessId: string) {
      FROM orders o JOIN products p ON p.id = o.product_id JOIN businesses b ON b.id = o.business_id
      LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
      LEFT JOIN business_invoice_logos logo ON logo.business_id = o.business_id
-     WHERE o.id = $1 AND o.business_id = $2`,
-    [id, businessId],
+     WHERE o.id = $1 AND o.business_id = $2
+       AND ($3::text IS NULL OR (o.paid_at IS NOT NULL AND EXISTS (
+         SELECT 1 FROM sessions s WHERE s.id = o.session_id AND s.business_id = o.business_id AND s.phone = $3
+       )))`,
+    [id, businessId, customerPhone ?? null],
   );
   if (!order) return null;
 
