@@ -14,8 +14,8 @@ const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 async function storefrontSession(businessId: string, phone: string | null) {
   if (!phone) return undefined;
   const { rows: [session] } = await query<{
-    id: string; step: string; bot_paused: boolean; captured_data: { _options?: Array<{ id: string }>; _receiptOrderId?: string; _order_review?: string };
-  }>("SELECT id, step, bot_paused, captured_data FROM sessions WHERE business_id = $1 AND phone = $2", [businessId, phone]);
+    id: string; step: string; bot_paused: boolean; advisor_requested_at: string | null; advisor_media_started_at: string | null; captured_data: { _options?: Array<{ id: string }>; _receiptOrderId?: string; _order_review?: string };
+  }>("SELECT id, step, bot_paused, advisor_requested_at, advisor_media_started_at, captured_data FROM sessions WHERE business_id = $1 AND phone = $2", [businessId, phone]);
   return session;
 }
 
@@ -43,13 +43,13 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
   const account = identity?.account ? { name: identity.account.name, email: identity.account.email } : null;
   const session = await storefrontSession(businessId, identity?.phone ?? null);
   if (!session) return NextResponse.json({
-    account, messages: [], orders: [], orderHistory: { page: 1, pages: 1 }, actions: [], step: "INICIO", paused: false,
+    account, messages: [], orders: [], orderHistory: { page: 1, pages: 1 }, actions: [], step: "INICIO", paused: false, advisorWaiting: false, advisorReady: false,
   }, privateResponse);
 
   const [messages, history] = await Promise.all([
     query(
       `SELECT * FROM (
-         SELECT id, sender, content, ui_payload, created_at FROM messages
+         SELECT id, sender, content, msg_type, ui_payload, created_at FROM messages
          WHERE business_id = $1 AND session_id = $2
          ORDER BY created_at DESC, id DESC LIMIT 150
        ) recent ORDER BY created_at, id`, [businessId, session.id]
@@ -64,6 +64,8 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
     actions: session.bot_paused ? [] : (session.captured_data?._options ?? []).map(({ id }) => id),
     step: session.step,
     paused: session.bot_paused,
+    advisorWaiting: Boolean(session.advisor_requested_at),
+    advisorReady: Boolean(session.advisor_media_started_at),
   }, privateResponse);
 }
 

@@ -195,6 +195,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS cart_items JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS inbox_hidden BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS advisor_requested_at TIMESTAMPTZ;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS advisor_media_started_at TIMESTAMPTZ;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS advisor_previous_pause BOOLEAN;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS inbox_cleared_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -212,6 +214,26 @@ CREATE TABLE IF NOT EXISTS messages (
 
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS ui_payload JSONB;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS inbox_hidden BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE TABLE IF NOT EXISTS chat_voice_notes (
+  message_id UUID PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  media_type TEXT NOT NULL CHECK (media_type IN ('audio/mp4', 'audio/webm', 'audio/ogg')),
+  bytes BYTEA NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_calls (
+  session_id UUID PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+  id UUID NOT NULL DEFAULT gen_random_uuid(),
+  caller TEXT NOT NULL CHECK (caller IN ('customer', 'human')),
+  caller_device UUID NOT NULL,
+  answer_device UUID,
+  offer_sdp TEXT NOT NULL,
+  answer_sdp TEXT,
+  expires_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  started_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE chat_calls ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 CREATE TABLE IF NOT EXISTS storefront_receipts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

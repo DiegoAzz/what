@@ -12,12 +12,13 @@ export async function GET(request: Request) {
   const sessionId = searchParams.get("sessionId");
   const sessionsRes = await query(
     `SELECT s.*,
+            COALESCE(c.caller = 'customer' AND c.answer_sdp IS NULL AND c.expires_at > NOW() AND c.started_at >= s.advisor_media_started_at, FALSE) AS incoming_call,
             (SELECT m.content FROM messages m WHERE m.session_id = s.id AND NOT m.inbox_hidden
                AND (s.inbox_cleared_at IS NULL OR m.created_at > s.inbox_cleared_at)
              ORDER BY m.created_at DESC LIMIT 1) AS last_message
-     FROM sessions s
+     FROM sessions s LEFT JOIN chat_calls c ON c.session_id = s.id
      WHERE s.business_id = $1 AND NOT s.inbox_hidden AND s.phone NOT LIKE 'web:table:%'
-     ORDER BY (s.advisor_requested_at IS NOT NULL) DESC, s.last_interaction DESC
+     ORDER BY incoming_call DESC NULLS LAST, (s.advisor_requested_at IS NOT NULL) DESC, s.last_interaction DESC
      LIMIT 50`,
     [ctx.business.id]
   );
@@ -59,7 +60,9 @@ export async function POST(request: Request) {
   // Alternar pausa del bot
   if (body.action === "toggle_pause") {
     const botPaused = Boolean(body.botPaused);
-    await query("UPDATE sessions SET bot_paused = $2, advisor_requested_at = CASE WHEN $2 THEN advisor_requested_at ELSE NULL END WHERE id = $1", [session.id, botPaused]);
+    await query(`UPDATE sessions SET bot_paused = $2, advisor_requested_at = CASE WHEN $2 THEN advisor_requested_at ELSE NULL END,
+       advisor_media_started_at = CASE WHEN $2 THEN advisor_media_started_at ELSE NULL END,
+       advisor_previous_pause = CASE WHEN $2 THEN advisor_previous_pause ELSE NULL END WHERE id = $1`, [session.id, botPaused]);
     return NextResponse.json({ ok: true, bot_paused: botPaused });
   }
 
@@ -80,9 +83,10 @@ export async function POST(request: Request) {
 
   // Pausar bot automáticamente cuando el humano responde
   await query(
-    `UPDATE sessions SET bot_paused = TRUE, last_interaction = NOW(),
-       advisor_requested_at = CASE WHEN $2 THEN NULL ELSE advisor_requested_at END WHERE id = $1`,
-    [session.id, storefront || (!config.dryRun && Boolean(sent.waMessageId) && !sent.sendError)],
+    `UPDATE sessions SET last_interaction = NOW(),
+       bot_paused = CASE WHEN $3 AND advisor_requested_at IS NOT NULL THEN bot_paused ELSE TRUE END,
+       advisor_requested_at = CASE WHEN $2 AND NOT $3 THEN NULL ELSE advisor_requested_at END WHERE id = $1`,
+    [session.id, storefront || (!config.dryRun && Boolean(sent.waMessageId) && !sent.sendError), storefront],
   );
 
   return NextResponse.json({ ok: true, sendError: sent.sendError || null });
@@ -109,7 +113,8 @@ export async function DELETE(request: Request) {
     const sessionId = String(body.sessionId || "");
     if (!sessionId) return NextResponse.json({ error: "Falta sessionId" }, { status: 400 });
     const updated = await query(
-      `UPDATE sessions SET inbox_cleared_at = NOW(), inbox_hidden = inbox_hidden OR $3, advisor_requested_at = NULL
+      `UPDATE sessions SET inbox_cleared_at = NOW(), inbox_hidden = inbox_hidden OR $3, advisor_requested_at = NULL,
+         bot_paused = COALESCE(advisor_previous_pause, bot_paused), advisor_media_started_at = NULL, advisor_previous_pause = NULL
        WHERE id = $1 AND business_id = $2 AND phone NOT LIKE 'web:table:%'`,
       [sessionId, ctx.business.id, scope === "hide"]
     );
@@ -120,7 +125,8 @@ export async function DELETE(request: Request) {
 
   if (scope === "all") {
     await query(
-      `UPDATE sessions SET inbox_cleared_at = NOW(), inbox_hidden = TRUE, advisor_requested_at = NULL
+      `UPDATE sessions SET inbox_cleared_at = NOW(), inbox_hidden = TRUE, advisor_requested_at = NULL,
+         bot_paused = COALESCE(advisor_previous_pause, bot_paused), advisor_media_started_at = NULL, advisor_previous_pause = NULL
        WHERE business_id = $1 AND phone NOT LIKE 'web:table:%'`,
       [ctx.business.id]
     );

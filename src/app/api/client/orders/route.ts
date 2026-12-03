@@ -2,10 +2,21 @@ import { NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
 import { fulfillOrderPaid } from "@/lib/funnel";
 import { isLocalFulfillment, orderCompletedLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
+import { readOrderListFilters } from "@/lib/order-list-filters";
 import type { OrderItem } from "@/lib/order-items";
 import { requireClientBusiness } from "@/lib/tenant";
 import { isStorefrontPhone } from "@/lib/storefront-channel";
 import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
+
+const ordersPerPage = 10;
+
+const orderFields = `SELECT o.*, p.name AS product_name, t.name AS table_name, a.receipt_id, (a.receipt_id IS NOT NULL) AS has_receipt
+     FROM orders o
+     JOIN products p ON p.id = o.product_id
+     LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
+     LEFT JOIN order_receipt_alerts a ON a.order_id = o.id
+     WHERE o.business_id = $1`;
+const orderSort = "ORDER BY o.created_at DESC, o.id DESC";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -14,19 +25,72 @@ export async function GET(request: Request) {
   const ctx = await requireClientBusiness(searchParams.get("businessId"));
   if (!ctx) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
-  const res = await query(
-    `SELECT o.*, p.name AS product_name, t.name AS table_name, a.receipt_id, (a.receipt_id IS NOT NULL) AS has_receipt
-     FROM orders o
-     JOIN products p ON p.id = o.product_id
-     LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
-     LEFT JOIN order_receipt_alerts a ON a.order_id = o.id
-     WHERE o.business_id = $1
-     ORDER BY o.created_at DESC
-     LIMIT 100`,
-    [ctx.business.id]
-  );
+  const requested = searchParams.get("page");
+  const filters = readOrderListFilters(searchParams);
+  if (!filters) return NextResponse.json({ error: "Revisa el texto, las fechas y los filtros de pedidos." }, { status: 400 });
+  const filtered = Object.values(filters).some(Boolean);
+  if (requested === null && !filtered) {
+    const res = await query(`${orderFields} ${orderSort} LIMIT 100`, [ctx.business.id]);
+    return NextResponse.json({ orders: res.rows });
+  }
 
-  return NextResponse.json({ orders: res.rows });
+  const selected = Number(requested);
+  const page = Number.isSafeInteger(selected) && selected > 0 ? Math.min(selected, 2147483647) : 1;
+  const [result, recentTables] = await Promise.all([
+    query<{ page: number; pages: number; total_count: number; overall_count: number; id: string | null }>(
+      `WITH matching AS MATERIALIZED (
+         SELECT o.id FROM orders o JOIN products p ON p.id = o.product_id
+         LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
+         WHERE o.business_id = $1
+           AND ($4 = '' OR strpos(lower(concat_ws(' ', o.id::text, o.customer_phone, o.customer_data->>'nombre',
+             o.customer_data->>'correo', o.customer_data->>'direccion', t.name, p.name,
+             jsonb_path_query_array(o.items, '$[*].name')::text)), lower($4)) > 0)
+           AND ($5::date IS NULL OR o.created_at >= ($5::date::timestamp AT TIME ZONE 'America/Bogota'))
+           AND ($6::date IS NULL OR o.created_at < (($6::date + 1)::timestamp AT TIME ZONE 'America/Bogota'))
+           AND ($7 = '' OR o.status = $7)
+           AND ($8 = '' OR o.payment_method = $8 OR o.transfer_provider = $8
+             OR ($8 = 'unset' AND o.payment_method IS NULL))
+           AND ($9 = '' OR ($9 = 'digital' AND o.type = 'digital')
+             OR (o.type = 'fisico' AND COALESCE(o.fulfillment_mode, 'delivery') = $9))
+       ), counts AS (
+         SELECT COUNT(*)::int AS total_count,
+           CASE WHEN $10::boolean THEN (SELECT COUNT(*)::int FROM orders WHERE business_id = $1) ELSE COUNT(*)::int END AS overall_count
+         FROM matching
+       ), pages AS (
+         SELECT counts.*, GREATEST(1, CEIL(total_count::numeric / $3::int)::int) AS pages FROM counts
+       ), paging AS (
+         SELECT pages.*, LEAST($2::int, pages) AS page FROM pages
+       )
+       SELECT paging.*, entry.*
+       FROM paging LEFT JOIN LATERAL (
+         ${orderFields} AND o.id IN (SELECT id FROM matching)
+         ${orderSort} LIMIT $3 OFFSET ((paging.page - 1) * $3)
+       ) AS entry ON TRUE
+       ORDER BY entry.created_at DESC, entry.id DESC`,
+      [ctx.business.id, page, ordersPerPage, filters.search, filters.from || null, filters.to || null,
+        filters.status, filters.payment, filters.mode, filtered],
+    ),
+    query<{ id: string; table_name: string }>(
+      `SELECT o.id, t.name AS table_name FROM orders o JOIN restaurant_tables t ON t.id = o.restaurant_table_id
+       WHERE o.business_id = $1 ORDER BY o.created_at DESC, o.id DESC LIMIT 100`,
+      [ctx.business.id],
+    ),
+  ]);
+  const first = result.rows[0];
+  const orders = result.rows.flatMap(({ page: rowPage, pages, total_count, overall_count, ...order }) => {
+    void rowPage;
+    void pages;
+    void total_count;
+    void overall_count;
+    return order.id ? [order] : [];
+  });
+
+  return NextResponse.json({
+    orders,
+    pagination: { page: first.page, pages: first.pages, total: first.total_count, perPage: ordersPerPage },
+    overallTotal: first.overall_count,
+    recentTables: recentTables.rows,
+  });
 }
 
 export async function PATCH(request: Request) {

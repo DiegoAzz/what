@@ -19,6 +19,11 @@ import {
   type TransferProvider,
 } from "@/lib/payment-methods";
 import { isStorefrontPhone, isTableChatPhone, type StorefrontMessageUi } from "@/lib/storefront-channel";
+import { changeChatHandoff, type ChatHandoffAction } from "@/lib/chat-media-types";
+import ChatCallControl from "@/components/ChatCallControl";
+import { ChatVoiceNote, VoiceNoteComposer } from "@/components/ChatVoiceNote";
+import OrderListFilterForm from "@/components/OrderListFilterForm";
+import { defaultOrderListFilters, type OrderListFilters } from "@/lib/order-list-filters";
 import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
 import PanelPushControl from "@/components/PanelPushControl";
@@ -155,6 +160,8 @@ interface ChatSession {
   step: string;
   bot_paused: boolean;
   advisor_requested_at?: string | null;
+  advisor_media_started_at?: string | null;
+  incoming_call?: boolean;
   last_interaction: string;
   last_message: string | null;
 }
@@ -165,6 +172,7 @@ interface ChatMessage {
   sender: "customer" | "bot" | "human";
   content: string;
   ui_payload?: StorefrontMessageUi;
+  msg_type: string;
   created_at: string;
 }
 
@@ -476,6 +484,15 @@ export default function ClientDashboard({
   const menuSession = sessions.find((session) => session.id === chatMenu?.sessionId);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [orderPagination, setOrderPagination] = useState({ page: 1, pages: 1, total: 0, perPage: 10 });
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState("");
+  const [orderFilterDraft, setOrderFilterDraft] = useState(defaultOrderListFilters);
+  const [ordersFiltered, setOrdersFiltered] = useState(false);
+  const [totalOrders, setTotalOrders] = useState(0);
+  const orderPage = useRef({ businessId, page: 1, filters: defaultOrderListFilters });
+  const orderRequest = useRef(0);
+  const tableOrdersSeen = useRef<{ businessId: string | undefined; ids: Set<string> } | null>(null);
   const [mapOrder, setMapOrder] = useState<Order | null>(null);
   const [receiptOrderId, setReceiptOrderId] = useState<string | null>(null);
   const receiptOrder = orders.find((order) => order.id === receiptOrderId);
@@ -483,6 +500,7 @@ export default function ClientDashboard({
   const [storeLinkToCopy, setStoreLinkToCopy] = useState<{ businessId: string; url: string } | null>(null);
   const [humanReply, setHumanReply] = useState("");
   const [inboxSending, setInboxSending] = useState(false);
+  const [inboxHandoffBusy, setInboxHandoffBusy] = useState(false);
   const inboxSendingRef = useRef(false);
   const [wompiIntegrityInput, setWompiIntegrityInput] = useState("");
   const [wompiEventsInput, setWompiEventsInput] = useState("");
@@ -554,13 +572,57 @@ export default function ClientDashboard({
     }
   }, [qSuffix]);
 
-  const loadOrders = useCallback(async () => {
-    const res = await fetch(`/api/client/orders${qSuffix}`);
-    if (res.ok) {
-      const data = await res.json();
-      setOrders(data.orders || []);
+  const loadOrders = useCallback(async (targetPage?: number, targetFilters?: OrderListFilters) => {
+    const saved = orderPage.current.businessId === businessId ? orderPage.current : { page: 1, filters: defaultOrderListFilters };
+    const page = targetPage ?? saved.page;
+    const filters = targetFilters ?? saved.filters;
+    orderPage.current = { businessId, page, filters };
+    const requestId = ++orderRequest.current;
+    const params = new URLSearchParams({ page: String(page) });
+    for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
+    if (businessId) params.set("businessId", businessId);
+    if (targetPage !== undefined) {
+      setOrdersLoading(true);
+      setOrdersError("");
     }
-  }, [qSuffix]);
+    try {
+      const response = await fetch(`/api/client/orders?${params}`, { cache: "no-store" });
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        throw new Error(result?.error || "No se pudo actualizar la lista de pedidos.");
+      }
+      const data: {
+        orders: Order[];
+        pagination: { page: number; pages: number; total: number; perPage: number };
+        overallTotal: number;
+        recentTables: { id: string; table_name: string }[];
+      } = await response.json();
+      if (requestId !== orderRequest.current) return;
+      orderPage.current = { businessId, page: data.pagination.page, filters };
+      setOrdersFiltered(Object.values(filters).some((value) => value.trim()));
+      setOrders(data.orders);
+      setOrderPagination(data.pagination);
+      setTotalOrders(data.overallTotal);
+      setOrdersError("");
+
+      const known = tableOrdersSeen.current;
+      const latest = data.recentTables;
+      tableOrdersSeen.current = { businessId, ids: new Set(latest.map(({ id }) => id)) };
+      if (known && known.businessId === businessId) {
+        const unseen = latest.filter(({ id }) => !known.ids.has(id));
+        if (unseen.length) {
+          notify(unseen.length === 1 ? `Nuevo pedido · ${unseen[0].table_name}` : `${unseen.length} pedidos nuevos en mesa`);
+          void loadProducts();
+        }
+      }
+    } catch (cause) {
+      if (requestId === orderRequest.current) {
+        setOrdersError(cause instanceof Error && cause.name === "Error" ? cause.message : "No se pudo actualizar la lista de pedidos.");
+      }
+    } finally {
+      if (requestId === orderRequest.current) setOrdersLoading(false);
+    }
+  }, [businessId, loadProducts, notify]);
 
   const loadServices = useCallback(async () => {
     const res = await fetch(`/api/client/services${qSuffix}`);
@@ -592,11 +654,10 @@ export default function ClientDashboard({
     Promise.all([
       fetch(`/api/client/business${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
       fetch(`/api/client/products${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
-      fetch(`/api/client/orders${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
       fetch(`/api/client/services${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
       fetch(`/api/client/appointments${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
       fetch(`/api/client/customers${qSuffix}`).then((r) => (r.ok ? r.json() : null)),
-    ]).then(([bData, pData, oData, sData, aData, cData]) => {
+    ]).then(([bData, pData, sData, aData, cData]) => {
       if (cancelled) return;
       if (bData?.business) {
         const b = bData.business as BusinessData;
@@ -611,7 +672,6 @@ export default function ClientDashboard({
         }
       }
       if (pData) setProducts(pData.products || []);
-      if (oData) setOrders(oData.orders || []);
       if (sData) setServices(sData.services || []);
       if (aData) {
         setAppointments(aData.appointments || []);
@@ -667,41 +727,19 @@ export default function ClientDashboard({
     };
   }, [tab, qSuffix]);
 
-  const watchOrders = Boolean(biz?.enable_physical) || tab === "orders";
+  const watchOrders = Boolean(biz?.enable_physical || biz?.enable_digital) || tab === "orders";
   useEffect(() => {
     if (!watchOrders) return;
-    let cancelled = false;
-    let known: Set<string> | null = null;
-    let reading = false;
-    const refreshOrders = async () => {
-      if (reading) return;
-      reading = true;
-      try {
-        const response = await fetch(`/api/client/orders${qSuffix}`, { cache: "no-store" });
-        if (!response.ok || cancelled) return;
-        const data: { orders: Order[] } = await response.json();
-        if (cancelled) return;
-        setOrders(data.orders);
-        const latest = data.orders.filter((order) => order.table_name);
-        const unseen = known && latest.filter((order) => !known?.has(order.id));
-        known = new Set(latest.map((order) => order.id));
-        if (unseen?.length) {
-          notify(unseen.length === 1 ? `Nuevo pedido · ${unseen[0].table_name}` : `${unseen.length} pedidos nuevos en mesa`);
-          void loadProducts();
-        }
-      } catch {
-        // Se vuelve a consultar en el siguiente intervalo.
-      } finally {
-        reading = false;
-      }
-    };
-    void refreshOrders();
-    const timer = window.setInterval(refreshOrders, 5000);
+    const requests = orderRequest;
+    const refresh = () => { void loadOrders(); };
+    const initial = window.setTimeout(refresh, 0);
+    const timer = window.setInterval(refresh, 5000);
     return () => {
-      cancelled = true;
+      ++requests.current;
+      window.clearTimeout(initial);
       window.clearInterval(timer);
     };
-  }, [watchOrders, qSuffix, loadProducts, notify]);
+  }, [watchOrders, loadOrders]);
 
   useEffect(() => {
     if (!chatMenu) return;
@@ -1609,12 +1647,33 @@ export default function ClientDashboard({
   const activeSession = sessions.find((s) => s.id === selectedSessionId);
   const activeTableChat = activeSession && isTableChatPhone(activeSession.phone);
   const dialNumber = activeSession?.phone.replace(/^\+/, "");
+  const inboxMedia = activeSession && isStorefrontPhone(activeSession.phone)
+    ? `/api/client/inbox/media?${new URLSearchParams({ businessId: biz.id, sessionId: activeSession.id })}`
+    : null;
+  const canUseInboxMedia = Boolean(inboxMedia && activeSession?.advisor_media_started_at);
+  const waitingForAdvisor = Boolean(inboxMedia && activeSession?.advisor_requested_at);
+
+  async function handleHandoff(endpoint: string, action: ChatHandoffAction) {
+    setInboxHandoffBusy(true);
+    try {
+      await changeChatHandoff(endpoint, action);
+      await loadInbox();
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : "No se pudo actualizar la atención.");
+    } finally {
+      setInboxHandoffBusy(false);
+    }
+  }
+
+  const incomingSession = sessions.find((session) => session.incoming_call && session.id !== activeSession?.id);
+  const waitingSession = sessions.find((session) => isStorefrontPhone(session.phone) && session.advisor_requested_at && session.id !== activeSession?.id);
+  const attentionSession = incomingSession ?? waitingSession;
   const callHref = dialNumber && /^\d{7,15}$/.test(dialNumber) ? `tel:+${dialNumber}` : null;
   const search = inboxSearch.trim().toLocaleLowerCase("es");
   const activeDrivers = drivers.filter(({ active }) => active);
   const visibleSessions = sessions.filter((session) => {
     const tableChat = isTableChatPhone(session.phone);
-    if (inboxFilter === "human" && !session.bot_paused) return false;
+    if (inboxFilter === "human" && !session.bot_paused && !session.advisor_requested_at) return false;
     if (inboxFilter === "web" && (tableChat || !isStorefrontPhone(session.phone))) return false;
     if (inboxFilter === "table" && !tableChat) return false;
     return !search || [inboxContactName(session), tableChat ? "Mesa · QR" : session.phone, session.last_message].some((value) => value?.toLocaleLowerCase("es").includes(search));
@@ -1729,7 +1788,7 @@ export default function ClientDashboard({
             { id: "funnel", label: "Embudo y Config", icon: Sliders },
             { id: "inbox", label: "Inbox en Vivo", icon: MessageSquare },
             ...(biz.enable_digital || biz.enable_physical
-              ? [{ id: "orders", label: `Pedidos (${orders.length})`, icon: ShoppingCart }]
+              ? [{ id: "orders", label: `Pedidos (${totalOrders})`, icon: ShoppingCart }]
               : []),
             ...(biz.enable_physical ? [{ id: "tables", label: "Mesas y QR", icon: QrCode }] : []),
             { id: "customers", label: `Clientes (${customers.length})`, icon: Users },
@@ -3186,6 +3245,13 @@ export default function ClientDashboard({
                 {inboxExpanded ? "Salir de pantalla completa" : "Pantalla completa"}
               </button>
             </div>
+            {attentionSession && (
+              <div role="status" className="flex shrink-0 justify-center p-2">
+                <button type="button" onClick={() => selectInboxChat(attentionSession.id)} className="flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-800 px-4 py-2 text-sm font-semibold text-white shadow-lg">
+                  <MessageSquare className="size-4 shrink-0" /> {incomingSession ? "Llamada entrante" : "Solicitud de asesor"} · {inboxContactName(attentionSession)}
+                </button>
+              </div>
+            )}
             {inboxExpanded && toast && (
               <p role="status" className="shrink-0 border-b border-emerald-800 bg-emerald-950 px-4 py-2 text-sm text-emerald-200">{toast}</p>
             )}
@@ -3305,6 +3371,7 @@ export default function ClientDashboard({
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
+                        {inboxMedia && canUseInboxMedia && <ChatCallControl key={inboxMedia} endpoint={inboxMedia} participant="human" />}
                         {callHref && (
                           <a href={callHref} aria-label="Llamar al contacto" title="Abrir el marcador del dispositivo" className="grid size-11 place-items-center rounded-xl border border-slate-700 text-emerald-300 hover:bg-slate-800">
                             <Phone className="size-4" />
@@ -3325,6 +3392,19 @@ export default function ClientDashboard({
                         </button>
                       </div>
                     </header>
+
+                    {inboxMedia && (waitingForAdvisor || canUseInboxMedia) && (
+                      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 py-2 text-xs">
+                        <p className="text-slate-200">{waitingForAdvisor ? "El cliente pidió hablar con un asesor." : "Atención con asesor activa"}</p>
+                        <div className="flex items-center gap-2">
+                          {waitingForAdvisor && <>
+                            <button type="button" className="min-h-9 rounded-lg bg-emerald-500 px-3 font-semibold text-slate-950 disabled:opacity-60" disabled={inboxHandoffBusy} onClick={() => void handleHandoff(inboxMedia, "handoff-accept")}>Aceptar</button>
+                            <button type="button" className="min-h-9 rounded-lg border border-slate-700 px-3 text-slate-200 disabled:opacity-60" disabled={inboxHandoffBusy} onClick={() => void handleHandoff(inboxMedia, "handoff-decline")}>Rechazar</button>
+                          </>}
+                          {canUseInboxMedia && <button type="button" className="min-h-9 rounded-lg border border-slate-700 px-3 text-slate-200 disabled:opacity-60" disabled={inboxHandoffBusy} onClick={() => void handleHandoff(inboxMedia, "handoff-end")}>Finalizar atención</button>}
+                        </div>
+                      </div>
+                    )}
 
                     <div
                       ref={inboxScroll}
@@ -3347,6 +3427,7 @@ export default function ClientDashboard({
                               : message.sender === "human" ? "border-sky-800 bg-sky-950" : "border-emerald-800 bg-emerald-950"
                           }`}>
                             <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.content}</p>
+                            {inboxMedia && message.msg_type === "audio" && <ChatVoiceNote endpoint={inboxMedia} id={message.id} />}
                             {message.ui_payload?.receiptId && (
                               <a href={`/api/tienda/${encodeURIComponent(biz.slug)}/comprobante/${message.ui_payload.receiptId}`} target="_blank" rel="noreferrer" className="mt-2 block text-sm text-sky-200 underline">
                                 Ver comprobante
@@ -3369,7 +3450,7 @@ export default function ClientDashboard({
                       ))}
                     </div>
 
-                    <form onSubmit={sendHumanMessage} className="flex gap-2 border-t border-slate-800 bg-slate-900 p-2 sm:p-3">
+                    <form onSubmit={sendHumanMessage} className="relative flex gap-2 border-t border-slate-800 bg-slate-900 p-2 sm:p-3">
                       <input
                         value={humanReply}
                         onChange={(event) => setHumanReply(event.target.value)}
@@ -3377,6 +3458,10 @@ export default function ClientDashboard({
                         placeholder="Escribe un mensaje"
                         className="min-h-11 min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 text-base outline-none focus:border-emerald-600 sm:text-sm"
                       />
+                      {inboxMedia && canUseInboxMedia && <VoiceNoteComposer key={inboxMedia} endpoint={inboxMedia} disabled={inboxSending} onSent={() => {
+                        inboxStickToBottom.current = true;
+                        void loadInbox();
+                      }} />}
                       <button type="submit" aria-label="Enviar" disabled={inboxSending || !humanReply.trim()} className="grid size-11 shrink-0 place-items-center rounded-xl bg-emerald-500 text-slate-950 disabled:opacity-45">
                         <Send className="size-4" />
                       </button>
@@ -3454,7 +3539,23 @@ export default function ClientDashboard({
           <div className="space-y-3">
             {biz.enable_physical && <DeliveryDrivers key={biz.id} businessId={biz.id} drivers={drivers} onChange={setDrivers} />}
 
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden" aria-busy={ordersLoading}>
+              <OrderListFilterForm value={orderFilterDraft} onChange={setOrderFilterDraft} onSearch={(filters) => { void loadOrders(1, filters); }} loading={ordersLoading} />
+              {orderPagination.total > 0 && (
+                <nav aria-label="Paginación de pedidos" className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2.5 text-xs">
+                  <p aria-live="polite" className="text-slate-300">
+                    Pedidos {(orderPagination.page - 1) * orderPagination.perPage + 1}–{Math.min(orderPagination.page * orderPagination.perPage, orderPagination.total)} de {orderPagination.total}
+                  </p>
+                  {orderPagination.pages > 1 && (
+                    <div className="flex items-center gap-2">
+                      <button type="button" disabled={ordersLoading || orderPagination.page <= 1} onClick={() => void loadOrders(orderPagination.page - 1)} className="min-h-10 rounded-lg border border-slate-700 px-3 font-semibold hover:bg-slate-800 disabled:opacity-40">Anterior</button>
+                      <span className="tabular-nums text-slate-300">Página {orderPagination.page} de {orderPagination.pages}</span>
+                      <button type="button" disabled={ordersLoading || orderPagination.page >= orderPagination.pages} onClick={() => void loadOrders(orderPagination.page + 1)} className="min-h-10 rounded-lg border border-slate-700 px-3 font-semibold hover:bg-slate-800 disabled:opacity-40">Siguiente</button>
+                    </div>
+                  )}
+                </nav>
+              )}
+              {ordersError && <p role="alert" className="px-3 py-2 text-xs text-rose-300">{ordersError}</p>}
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
@@ -3467,6 +3568,7 @@ export default function ClientDashboard({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
+                    {!orders.length && !ordersLoading && !ordersError && <tr><td colSpan={5} className="p-5 text-center text-slate-400">{ordersFiltered ? "No encontramos pedidos con esos filtros." : "Aún no hay pedidos."}</td></tr>}
                     {orders.map((o) => {
                       const local = isLocalFulfillment(o.fulfillment_mode);
                       const enRoute = o.status === "on_the_way" || o.status === "shipped";

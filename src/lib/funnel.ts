@@ -201,6 +201,7 @@ interface SessionRow {
   cart_items: CartItem[];
   bot_paused: boolean;
   advisor_requested_at?: string | null;
+  advisor_media_started_at?: string | null;
 }
 
 interface ProductRow {
@@ -351,8 +352,10 @@ async function updateSession(
      SET step = $2,
          selected_product_id = $3,
          captured_data = $4,
-         bot_paused = $5,
-         advisor_requested_at = CASE WHEN $5 THEN advisor_requested_at ELSE NULL END,
+         bot_paused = COALESCE($5, bot_paused),
+         advisor_requested_at = CASE WHEN $5 = FALSE AND phone NOT LIKE 'web:%' THEN NULL ELSE advisor_requested_at END,
+         advisor_media_started_at = CASE WHEN $5 = FALSE THEN NULL ELSE advisor_media_started_at END,
+         advisor_previous_pause = CASE WHEN $5 = FALSE THEN NULL ELSE advisor_previous_pause END,
          last_interaction = NOW()
      WHERE id = $1`,
     [
@@ -360,7 +363,7 @@ async function updateSession(
       fields.step ?? current.step,
       fields.selectedProductId !== undefined ? fields.selectedProductId : current.selected_product_id,
       JSON.stringify(fields.capturedData ?? current.captured_data ?? {}),
-      fields.botPaused !== undefined ? fields.botPaused : current.bot_paused,
+      fields.botPaused ?? null,
     ]
   );
 }
@@ -500,13 +503,16 @@ export async function processInboundMessage(
 
   if (input.interactiveId === "MODO_ASESOR" || (!input.interactiveId && ["asesor", "hablar con asesor", "hablar con un asesor"].includes(lower))) {
     const { rows: [waiting] } = await query<SessionRow>(
-      `UPDATE sessions SET step = 'MODO_HUMANO', bot_paused = TRUE, advisor_requested_at = NOW()
-       WHERE id = $1 AND business_id = $2 AND advisor_requested_at IS NULL RETURNING *`,
-      [session.id, business.id],
+      `UPDATE sessions SET step = CASE WHEN $3 THEN step ELSE 'MODO_HUMANO' END,
+         bot_paused = CASE WHEN $3 THEN bot_paused ELSE TRUE END, advisor_requested_at = NOW()
+       WHERE id = $1 AND business_id = $2 AND advisor_requested_at IS NULL AND advisor_media_started_at IS NULL RETURNING *`,
+      [session.id, business.id, Boolean(input.storefront)],
     );
     if (!waiting) return { session, replies: [] };
 
-    const acknowledgment = business.human_handoff_text?.trim() || "Recibimos tu solicitud. Un asesor te responderá por aquí.";
+    const acknowledgment = input.storefront
+      ? "Enviamos tu solicitud al negocio. Te avisaremos cuando un asesor la acepte. Puedes seguir con tu pedido mientras esperas."
+      : business.human_handoff_text?.trim() || "Recibimos tu solicitud. Un asesor te responderá por aquí.";
     const sent = await sendWhatsAppText(waConfig, input.fromPhone, acknowledgment);
     await saveMessage({
       businessId: business.id, sessionId: session.id, direction: "outbound", sender: "bot",
@@ -573,7 +579,7 @@ export async function processInboundMessage(
 
   // Si está en modo humano y no pidió menú/reinicio, no responde el bot
   const explicitMenu = ["menu", "menú", "inicio", "reiniciar"].includes(lower);
-  if (session.bot_paused && (!isResetKeyword || (session.advisor_requested_at && !explicitMenu))) {
+  if (session.bot_paused && (!isResetKeyword || ((session.advisor_requested_at || session.advisor_media_started_at) && !explicitMenu))) {
     return { session, replies: [], ignoredReason: "Bot pausado (atención humana)" };
   }
 
@@ -2967,9 +2973,11 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
   }
 
   await query(
-    `UPDATE sessions SET step = 'ENTREGADO', bot_paused = FALSE, last_interaction = NOW()
+    `UPDATE sessions SET step = 'ENTREGADO', bot_paused = (advisor_media_started_at IS NOT NULL),
+       advisor_previous_pause = CASE WHEN advisor_media_started_at IS NOT NULL THEN FALSE ELSE advisor_previous_pause END,
+       last_interaction = NOW()
      WHERE id = $1 AND step IN ('ESPERANDO_PAGO', 'ESPERANDO_COMPROBANTE', 'MODO_HUMANO')
-       AND advisor_requested_at IS NULL
+       AND (advisor_requested_at IS NULL OR phone LIKE 'web:%')
        AND $2 = (SELECT id FROM orders WHERE session_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1)`,
     [order.session_id, order.id]
   );

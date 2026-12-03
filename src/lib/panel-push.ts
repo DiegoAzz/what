@@ -94,7 +94,7 @@ export async function notifyAdvisorWaiting(businessId: string, sessionId: string
   });
 }
 
-async function sendPanelPush(businessId: string, notice: { title: string; body: string; url: string; tag: string }) {
+export async function sendPanelPush(businessId: string, notice: { title: string; body: string; url: string; tag: string }, ttl = 86400) {
   const { rows } = await query<{ endpoint: string; encryption_key: string; auth_key: string }>(
     `SELECT p.endpoint, p.encryption_key, p.auth_key
      FROM panel_push_subscriptions p JOIN businesses b ON b.id = p.business_id
@@ -112,7 +112,7 @@ async function sendPanelPush(businessId: string, notice: { title: string; body: 
         { endpoint: device.endpoint, keys: { p256dh: device.encryption_key, auth: device.auth_key } },
         payload,
         {
-          TTL: 86400,
+          TTL: ttl,
           urgency: "high",
           timeout: 5000,
           vapidDetails: {

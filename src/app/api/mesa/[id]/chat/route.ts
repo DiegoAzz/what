@@ -1,26 +1,16 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { after, NextResponse, type NextRequest } from "next/server";
 import { query, withTransaction } from "@/lib/db";
 import { notifyTableQuestion } from "@/lib/panel-push";
 import { activeTableQuery, tableIdPattern, type ActiveTable } from "@/lib/restaurant-table";
-import { tableChatPrefix, type TableChatMessage } from "@/lib/storefront-channel";
+import type { TableChatMessage } from "@/lib/storefront-channel";
+import { readTableChatToken, tableChatCookie, tableChatPhone } from "@/lib/table-chat-identity";
 
 type Context = { params: Promise<{ id: string }> };
-const cookieName = "table_chat";
 const noStore = { "Cache-Control": "no-store" };
 
 function unavailable() {
   return NextResponse.json({ error: "El chat de esta mesa no está disponible." }, { status: 404, headers: noStore });
-}
-
-function readToken(request: NextRequest) {
-  const token = request.cookies.get(cookieName)?.value;
-  return token && /^[A-Za-z0-9_-]{43}$/.test(token) ? token : null;
-}
-
-function tableChatPhone(tableId: string, token: string) {
-  const digest = createHash("sha256").update(`${tableId}:${token}`).digest("hex");
-  return `${tableChatPrefix}${tableId}:${digest}`;
 }
 
 export async function GET(request: NextRequest, { params }: Context) {
@@ -29,17 +19,24 @@ export async function GET(request: NextRequest, { params }: Context) {
   const { rows: [table] } = await query<ActiveTable>(activeTableQuery, [id]);
   if (!table) return unavailable();
 
-  const token = readToken(request);
-  const messages = token ? (await query<TableChatMessage>(
-    `SELECT m.id, m.sender, m.content, m.created_at
-     FROM sessions s JOIN messages m ON m.session_id = s.id
-     WHERE s.business_id = $1 AND s.phone = $2
-     ORDER BY m.created_at DESC, m.id DESC LIMIT 100`,
-    [table.business_id, tableChatPhone(table.id, token)]
+  const token = readTableChatToken(request);
+  const session = token && (await query<{ id: string; advisor_requested_at: string | null; advisor_media_started_at: string | null }>(
+    "SELECT id, advisor_requested_at, advisor_media_started_at FROM sessions WHERE business_id = $1 AND phone = $2",
+    [table.business_id, tableChatPhone(table.id, token)],
+  )).rows[0];
+  const messages = session ? (await query<TableChatMessage>(
+    `SELECT id, sender, content, msg_type, created_at FROM messages
+     WHERE session_id = $1 ORDER BY created_at DESC, id DESC LIMIT 100`,
+    [session.id],
   )).rows.reverse() : [];
-  const response = NextResponse.json({ faq: table.table_faq_text, messages }, { headers: noStore });
+  const response = NextResponse.json({
+    faq: table.table_faq_text,
+    messages,
+    advisorWaiting: Boolean(session && session.advisor_requested_at),
+    advisorReady: Boolean(session && session.advisor_media_started_at),
+  }, { headers: noStore });
   if (!token) {
-    response.cookies.set(cookieName, randomBytes(32).toString("base64url"), {
+    response.cookies.set(tableChatCookie, randomBytes(32).toString("base64url"), {
       path: `/api/mesa/${id}/chat`, httpOnly: true, sameSite: "lax",
       secure: process.env.NODE_ENV === "production", maxAge: 8 * 60 * 60,
     });
@@ -61,7 +58,7 @@ export async function POST(request: NextRequest, { params }: Context) {
   if (!content || content.includes("\0") || content.length > 1000 || typeof body.requestId !== "string" || !tableIdPattern.test(body.requestId)) {
     return NextResponse.json({ error: "Escribe un mensaje de hasta 1.000 caracteres." }, { status: 400 });
   }
-  const token = readToken(request);
+  const token = readTableChatToken(request);
   if (!token) {
     return NextResponse.json({ error: "Vuelve a abrir el chat y reintenta el envío." }, { status: 409 });
   }
@@ -78,7 +75,7 @@ export async function POST(request: NextRequest, { params }: Context) {
       [table.business_id, tableChatPhone(table.id, token), table.name]
     );
     const { rows: [existing] } = await client.query<TableChatMessage>(
-      `SELECT id, sender, content, created_at FROM messages WHERE session_id = $1 AND wa_message_id = $2`,
+      `SELECT id, sender, content, msg_type, created_at FROM messages WHERE session_id = $1 AND wa_message_id = $2`,
       [session.id, messageKey]
     );
     if (existing) return { table, session, message: existing, notify: false };
@@ -91,7 +88,7 @@ export async function POST(request: NextRequest, { params }: Context) {
     const { rows: [message] } = await client.query<TableChatMessage>(
       `INSERT INTO messages (business_id, session_id, direction, sender, content, wa_message_id, created_at)
        VALUES ($1, $2, 'inbound', 'customer', $3, $4, clock_timestamp())
-       RETURNING id, sender, content, created_at`,
+       RETURNING id, sender, content, msg_type, created_at`,
       [table.business_id, session.id, content, messageKey]
     );
     await client.query("UPDATE sessions SET inbox_hidden = FALSE, last_interaction = $2 WHERE id = $1", [session.id, message.created_at]);

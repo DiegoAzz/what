@@ -10,6 +10,7 @@ export type TableChatMessage = {
   id: string;
   sender: "customer" | "human";
   content: string;
+  msg_type: string;
   created_at: string;
 };
 

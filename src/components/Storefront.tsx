@@ -6,6 +6,9 @@ import { useChatSounds } from "@/lib/chat-sounds";
 import { formatMoney } from "@/lib/currency";
 import type { OrderItem } from "@/lib/order-items";
 import { reviewAction, type CheckoutReview } from "@/lib/order-review";
+import { changeChatHandoff } from "@/lib/chat-media-types";
+import ChatCallControl from "@/components/ChatCallControl";
+import { ChatVoiceNote, VoiceNoteComposer } from "@/components/ChatVoiceNote";
 import OrderReviewDialog from "@/components/OrderReviewDialog";
 import { orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
@@ -17,6 +20,7 @@ type ChatMessage = {
   content: string;
   created_at: string;
   ui_payload: StorefrontMessageUi | null;
+  msg_type: string;
 };
 
 type ChatOrder = {
@@ -39,6 +43,8 @@ type ChatState = {
   actions: string[];
   step: string;
   paused: boolean;
+  advisorWaiting: boolean;
+  advisorReady: boolean;
 };
 type AccountMode = "register" | "login";
 type InstallPrompt = Event & { prompt: () => Promise<unknown> };
@@ -63,13 +69,16 @@ function MessageText({ text }: { text: string }) {
 
 export default function Storefront({ slug, name, currency }: { slug: string; name: string; currency: string }) {
   const api = `/api/tienda/${encodeURIComponent(slug)}`;
+  const media = `${api}/media`;
   const [chat, setChat] = useState<ChatState | null>(null);
+  const mediaIdentity = `${slug}:${chat?.account?.email ?? "guest"}`;
   const [draft, setDraft] = useState("");
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [receipt, setReceipt] = useState<File | null>(null);
   const [dismissedReview, setDismissedReview] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [busy, setBusy] = useState(false);
+  const [changingHandoff, setChangingHandoff] = useState(false);
   const [error, setError] = useState("");
   const [panel, setPanel] = useState<"chat" | "orders">("chat");
   const [ordersPage, setOrdersPage] = useState(1);
@@ -156,6 +165,32 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
     const viewport = scroll.current;
     if (viewport) viewport.scrollTop = viewport.scrollHeight;
   }, [latestId, panel]);
+
+  async function refreshMediaChat(source: "poll" | "send" = "send") {
+    const revision = ++sendRevision.current;
+    try {
+      const response = await fetch(conversationUrl, { cache: "no-store" });
+      if (!response.ok) return;
+      const data: ChatState = await response.json();
+      if (revision === sendRevision.current) showChat(data, source);
+    } catch {
+      // The usual chat refresh will load the note when the connection recovers.
+    }
+  }
+
+  async function endHandoff() {
+    if (changingHandoff) return;
+    setChangingHandoff(true);
+    setError("");
+    try {
+      await changeChatHandoff(media, "handoff-end");
+      await refreshMediaChat("poll");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudo finalizar la atención.");
+    } finally {
+      setChangingHandoff(false);
+    }
+  }
 
   function goToOrdersPage(page: number) {
     sendRevision.current++;
@@ -357,10 +392,23 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
             <div className="flex items-center gap-3 border-b border-stone-200 px-4 py-3">
               <MessageCircle className="size-5 text-sky-800" />
               <div><h2 id="store-chat" className="font-bold">Chat con la tienda</h2><p className="text-xs text-slate-600">{chat?.paused ? "Atención por un asesor" : "Asistente de pedidos"}</p></div>
-              <button type="button" aria-label={soundsEnabled ? "Silenciar mensajes" : "Activar sonido de mensajes"} onClick={toggleSounds} className="ml-auto rounded-lg p-2 text-slate-600 hover:bg-stone-100">
+              <button type="button" aria-label={soundsEnabled ? "Silenciar mensajes" : "Activar sonido de mensajes"} onClick={toggleSounds} className="ml-auto shrink-0 rounded-lg p-2 text-slate-600 hover:bg-stone-100">
                 {soundsEnabled ? <Volume2 className="size-5" /> : <VolumeX className="size-5" />}
               </button>
+              {chat?.advisorReady && <ChatCallControl key={mediaIdentity} endpoint={media} participant="customer" />}
             </div>
+            {chat && (
+              <div className="flex flex-wrap items-center justify-between gap-1 border-b border-stone-200 px-4 py-1.5 text-xs">
+                {chat.advisorReady || chat.advisorWaiting ? (
+                  <>
+                    <span role="status" className="text-slate-600">{chat.advisorReady ? "Atención con asesor" : "Esperando que un asesor acepte"}</span>
+                    <button type="button" className="min-h-8 font-semibold text-sky-900 underline underline-offset-2" disabled={busy || changingHandoff} onClick={() => void endHandoff()}>
+                      {chat.advisorReady ? "Finalizar atención" : "Cancelar solicitud"}
+                    </button>
+                  </>
+                ) : <button type="button" className="ml-auto min-h-8 font-semibold text-sky-900 underline underline-offset-2" disabled={busy || changingHandoff} onClick={() => void send({ text: "Hablar con un asesor" })}>Hablar con un asesor</button>}
+              </div>
+            )}
             <div ref={scroll} aria-live="polite" className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#faf9f7] p-3 sm:p-5">
               {chat && !chat.messages.length && (
                 <div className="mx-auto max-w-sm space-y-3 py-8 text-center">
@@ -383,6 +431,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                       <img src={`${api}/comprobante/${ui.receiptId}`} alt="Comprobante de pago" className="mb-2 h-60 w-60 max-w-full rounded-lg object-contain" />
                     )}
                     <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"><MessageText text={ui?.text ?? message.content} /></div>
+                    {message.msg_type === "audio" && <ChatVoiceNote endpoint={media} id={message.id} />}
                     {ui?.documentUrl && /^https?:\/\//.test(ui.documentUrl) && <a href={ui.documentUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block text-sm font-semibold text-sky-800 underline">{ui.documentFilename || "Abrir documento"}</a>}
                     {ui?.ctaUrl && /^https?:\/\//.test(ui.ctaUrl.url) && <a href={ui.ctaUrl.url} className="mt-2 inline-block text-sm font-semibold text-sky-800 underline">{ui.ctaUrl.label}</a>}
                     {message.id === activeMessage?.id && (
@@ -417,10 +466,10 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
             )}
             <form onSubmit={submitMessage} onKeyDown={(event) => {
               if (event.key === "Escape" && emojiOpen) setEmojiOpen(false);
-            }} className="relative space-y-2 border-t border-stone-200 p-3">
+            }} className="relative space-y-2 border-t border-stone-200 p-2 sm:p-3">
               {error && <p role="alert" className="text-sm text-rose-800">{error}</p>}
               {receipt && chat?.step === "ESPERANDO_COMPROBANTE" && <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 p-2 text-sm"><span className="truncate">{receipt.name}</span><button type="button" aria-label="Quitar comprobante" onClick={() => setReceipt(null)}><X className="size-4" /></button></div>}
-              <div className="flex gap-2">
+              <div className="flex gap-1.5 sm:gap-2">
                 <button type="button" aria-label="Abrir emojis" aria-expanded={emojiOpen} aria-controls="store-emoji-picker" disabled={busy} onClick={() => {
                   unlockSounds();
                   setEmojiOpen((open) => !open);
@@ -446,6 +495,7 @@ export default function Storefront({ slug, name, currency }: { slug: string; nam
                   <button type="button" disabled={busy} onClick={() => receiptInput.current?.click()} aria-label="Adjuntar comprobante" className="rounded-lg border border-stone-300 px-2.5"><Paperclip className="size-4" /></button>
                 </>}
                 <input ref={messageInput} aria-label="Mensaje" value={draft} maxLength={2000} onClick={unlockSounds} onChange={(event) => setDraft(event.target.value)} placeholder={chat?.step === "CARRITO_CANTIDAD" ? "Escribe la cantidad" : "Escribe un mensaje"} className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base" />
+                {chat?.advisorReady && <VoiceNoteComposer key={mediaIdentity} endpoint={media} disabled={busy || changingHandoff} onSent={() => { void refreshMediaChat(); }} />}
                 <button type="submit" aria-label="Enviar" disabled={busy || (!draft.trim() && !(receipt && chat?.step === "ESPERANDO_COMPROBANTE"))} className="rounded-lg bg-[#172c3a] px-3 text-white disabled:opacity-50"><Send className="size-4" /></button>
               </div>
             </form>
