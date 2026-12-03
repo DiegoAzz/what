@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEve
 import Link from "next/link";
 import { CalendarDays, ChevronLeft, ChevronRight, Download, Eye, Headset, LogIn, LogOut, MessageCircle, Paperclip, ReceiptText, RotateCcw, Send, Settings, ShoppingBag, Smile, UserPlus, UserRound, Volume2, VolumeX, X } from "lucide-react";
 import { useChatSounds } from "@/lib/chat-sounds";
+import { chatReplyDelay } from "@/lib/chat-reply-delay";
 import { digitalAccessLabel, digitalAccessPath, type DigitalAccess } from "@/lib/digital-delivery";
 import { formatMoney } from "@/lib/currency";
 import { orderProductNames, type OrderItem } from "@/lib/order-items";
@@ -105,6 +106,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   const api = `/api/tienda/${encodeURIComponent(slug)}`;
   const media = `${api}/media`;
   const [chat, setChat] = useState<ChatState | null>(null);
+  const [pendingChat, setPendingChat] = useState<{ messages: ChatMessage[]; typing: boolean } | null>(null);
   const mediaIdentity = `${slug}:${chat?.account?.email ?? "guest"}`;
   const [draft, setDraft] = useState("");
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -229,6 +231,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   }, []);
 
   async function refreshMediaChat(source: "poll" | "send" = "send") {
+    if (sending.current) return;
     const revision = ++sendRevision.current;
     try {
       const response = await fetch(conversationUrl, { cache: "no-store" });
@@ -263,11 +266,24 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
     if (sending.current) return false;
     unlockSounds();
     sending.current = true;
-    sendRevision.current++;
+    const revision = ++sendRevision.current;
+    const isFile = message instanceof FormData;
+    const before = previousMessages.current;
+    const outgoing = isFile ? "📎 Comprobante de pago adjunto"
+      : message.repeatOrderId ? `Repetir pedido #${message.repeatOrderId.slice(0, 8).toUpperCase()}`
+        : message.text?.trim();
+    if (outgoing) {
+      setPendingChat({
+        messages: [...(chat?.messages ?? []), {
+          id: `pending-${revision}`, sender: "customer", content: outgoing,
+          created_at: new Date().toISOString(), ui_payload: null, msg_type: "text",
+        }],
+        typing: false,
+      });
+    }
     setBusy(true);
     setError("");
     try {
-      const isFile = message instanceof FormData;
       const response = await fetch(conversationUrl, {
         method: "POST",
         headers: isFile ? undefined : { "Content-Type": "application/json" },
@@ -287,7 +303,20 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
         setError(data.error || "No se pudo enviar el mensaje.");
         return false;
       }
-      showChat(data, "send");
+      const next: ChatState = data;
+      playSound("sent");
+      const lastCustomer = before && outgoing
+        ? next.messages.findLastIndex((item) => item.sender === "customer" && !before.has(item.id))
+        : -1;
+      if (before && lastCustomer !== -1) {
+        for (let index = lastCustomer + 1; index < next.messages.length; index++) {
+          const reply = next.messages[index];
+          if (reply.sender !== "bot" || before.has(reply.id)) continue;
+          setPendingChat({ messages: next.messages.slice(0, index), typing: true });
+          await new Promise((resolve) => setTimeout(resolve, chatReplyDelay(reply.ui_payload?.text ?? reply.content)));
+        }
+      }
+      showChat(next, "poll");
       setEmojiOpen(false);
       return true;
     } catch {
@@ -296,6 +325,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
     } finally {
       sending.current = false;
       setBusy(false);
+      setPendingChat(null);
     }
   }
 
@@ -314,12 +344,14 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
 
   async function submitMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (sending.current) return;
     if (receipt && chat?.step === "ESPERANDO_COMPROBANTE") {
       const body = new FormData();
       body.append("receipt", receipt);
       if (await send(body)) setReceipt(null);
-    } else if (draft.trim() && await send({ text: draft.trim() })) {
+    } else if (draft.trim()) {
       setDraft("");
+      if (!await send({ text: draft.trim() })) setDraft((current) => current || draft);
     }
   }
 
@@ -423,12 +455,14 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
     message.ui_payload?.buttons?.some(({ id }) => activeActionIds.has(id)) ||
     message.ui_payload?.list?.rows.some(({ id }) => activeActionIds.has(id))
   );
-  const latestId = chat?.messages.at(-1)?.id;
+  const messages = pendingChat?.messages ?? chat?.messages;
+  const typing = pendingChat?.typing ?? false;
+  const latestId = messages?.at(-1)?.id;
   const activeMessageId = activeMessage?.id;
   useLayoutEffect(() => {
     const viewport = scroll.current;
     if (viewport) viewport.scrollTop = viewport.scrollHeight;
-  }, [latestId, activeMessageId, panel]);
+  }, [latestId, activeMessageId, panel, typing]);
 
   const pendingDemoOrder = demo && chat?.orders.find((order) => order.status === "pending" && !order.paid_at);
   const reservationHref = reservationsEnabled ? `/tienda/${encodeURIComponent(slug)}/reservar` : null;
@@ -580,9 +614,9 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
           </form>
         </StorefrontDialog>
       )}
-      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col lg:gap-3 lg:px-6 lg:py-4">
+      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col overflow-hidden lg:gap-3 lg:px-6 lg:py-4">
         {demo && <p className="shrink-0 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs lg:rounded-xl lg:border"><strong>Modo demo.</strong> Usa datos ficticios. Los pagos son simulados.</p>}
-        <div className="flex min-h-0 flex-1 lg:grid lg:grid-cols-[minmax(0,1fr)_19rem] lg:grid-rows-[minmax(0,1fr)] lg:gap-4">
+        <div className="flex min-h-0 flex-1 overflow-hidden lg:gap-4">
           <section id="store-chat-panel" aria-labelledby="store-chat" className={`${panel === "chat" ? "flex" : "hidden lg:flex"} min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white lg:rounded-2xl lg:border lg:border-stone-200 lg:shadow-sm`}>
             <div className="flex shrink-0 items-center gap-2.5 border-b border-stone-200 px-3 py-2 sm:px-4">
               <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#e8eff2] text-[#244357]"><MessageCircle className="size-5" aria-hidden="true" /></span>
@@ -614,7 +648,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
             )}
             <div ref={scroll} role="region" aria-label="Mensajes y opciones del chat" aria-live="polite" tabIndex={0}
               className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[#faf9f7] p-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-800 sm:p-5">
-              {chat && !chat.messages.length && (
+              {chat && !messages?.length && (
                 <div className="mx-auto max-w-md space-y-4 py-4 sm:py-8">
                   <div className="space-y-3 text-center">
                     <p>Consulta el menú y arma tu pedido.</p>
@@ -632,7 +666,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                   )}
                 </div>
               )}
-              {chat?.messages.map((message) => {
+              {messages?.map((message) => {
                 const own = message.sender === "customer";
                 const ui = message.ui_payload;
                 return (
@@ -676,6 +710,16 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                   </article>
                 );
               })}
+              {typing && (
+                <div className="flex w-fit items-center gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-xs text-slate-600">
+                  <span aria-hidden="true" className="flex gap-1">
+                    <span className="size-1.5 rounded-full bg-[#244357] motion-safe:animate-bounce [animation-delay:-0.3s]" />
+                    <span className="size-1.5 rounded-full bg-[#244357] motion-safe:animate-bounce [animation-delay:-0.15s]" />
+                    <span className="size-1.5 rounded-full bg-[#244357] motion-safe:animate-bounce" />
+                  </span>
+                  Escribiendo…
+                </div>
+              )}
             </div>
             {orderReview && dismissedReview === orderReview.id && (
               <button type="button" className="mx-3 my-2 min-h-11 rounded-lg border border-sky-300 px-3 text-sm font-semibold text-sky-900 hover:bg-sky-50" onClick={() => setDismissedReview("")}>
@@ -719,7 +763,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
             </form>
           </section>
 
-          <section id="store-orders-panel" aria-labelledby="store-orders" aria-busy={loadingOrders} className={`${panel === "orders" ? "block" : "hidden lg:block"} min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-white p-4 lg:rounded-2xl lg:border lg:border-stone-200 lg:shadow-sm`}>
+          <section id="store-orders-panel" aria-labelledby="store-orders" aria-busy={loadingOrders} className={`${panel === "orders" ? "block" : "hidden lg:block"} min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-white p-4 lg:w-[19rem] lg:flex-none lg:rounded-2xl lg:border lg:border-stone-200 lg:shadow-sm`}>
             <h2 id="store-orders" className="mb-3 flex items-center gap-2.5 font-bold"><ReceiptText className="size-5 text-[#244357]" aria-hidden="true" /> Mis pedidos</h2>
             {chat && !chat.orders.length && (
               !demo && !chat.account ? (

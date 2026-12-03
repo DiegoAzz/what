@@ -20,6 +20,7 @@ import {
 } from "@/lib/payment-methods";
 import { isStorefrontPhone, isTableChatPhone, type StorefrontMessageUi } from "@/lib/storefront-channel";
 import { useChatSounds } from "@/lib/chat-sounds";
+import { chatReplyDelay } from "@/lib/chat-reply-delay";
 import { changeChatHandoff, type ChatHandoffAction } from "@/lib/chat-media-types";
 import ChatCallControl from "@/components/ChatCallControl";
 import { ChatVoiceNote, VoiceNoteComposer } from "@/components/ChatVoiceNote";
@@ -1786,8 +1787,7 @@ export default function ClientDashboard({
 
       for (let i = 0; i < toDeliver.length; i++) {
         const item = toDeliver[i];
-        const delayMs = Math.min(2200, Math.max(1050, 750 + item.text.length * 6));
-        await new Promise((r) => setTimeout(r, delayMs));
+        await new Promise((resolve) => setTimeout(resolve, chatReplyDelay(item.text)));
         const replyIso = new Date().toISOString();
         updateSimThread(targetPhone, (prev) => ({
           messages: [...prev.messages, { ...item, createdAt: replyIso }],
