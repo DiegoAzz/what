@@ -1,19 +1,14 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
-import { panelPushKeys, validPushEndpoint } from "@/lib/panel-push";
+import { webPushKeys, validPushEndpoint, validPushKey } from "@/lib/web-push";
 import { requireClientBusiness } from "@/lib/tenant";
 
 const unauthorized = () => NextResponse.json({ error: "No autorizado" }, { status: 401 });
 
-function validKey(value: unknown, bytes: number): value is string {
-  return typeof value === "string" && value.length <= 100 && /^[A-Za-z0-9_-]+$/.test(value) &&
-    Buffer.from(value, "base64url").length === bytes;
-}
-
 export async function GET(request: Request) {
   const ctx = await requireClientBusiness(new URL(request.url).searchParams.get("businessId"));
   if (!ctx) return unauthorized();
-  return NextResponse.json({ publicKey: (await panelPushKeys()).public_key });
+  return NextResponse.json({ publicKey: (await webPushKeys()).public_key });
 }
 
 export async function POST(request: Request) {
@@ -36,7 +31,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ active: false });
   }
 
-  if (body.action !== "enable" || !validKey(body.keys?.p256dh, 65) || !validKey(body.keys?.auth, 16)) {
+  if (body.action !== "enable" || !validPushKey(body.keys?.p256dh, 65) || !validPushKey(body.keys?.auth, 16)) {
     return NextResponse.json({ error: "La suscripción del navegador no es válida." }, { status: 400 });
   }
   await query(

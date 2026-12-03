@@ -1,10 +1,11 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
 import { fulfillOrderPaid } from "@/lib/funnel";
 import { isLocalFulfillment, orderCompletedLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { readOrderListFilters } from "@/lib/order-list-filters";
 import { orderAttentionGroups, type OrderAttentionGroup, type OrderPanelAlert } from "@/lib/order-attention";
 import type { OrderItem } from "@/lib/order-items";
+import { notifyOrderReady } from "@/lib/order-ready-push";
 import { requireClientBusiness } from "@/lib/tenant";
 import { isStorefrontPhone } from "@/lib/storefront-channel";
 import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
@@ -264,6 +265,7 @@ export async function PATCH(request: Request) {
         [orderId]
       );
       if (!order) return false;
+      await client.query("DELETE FROM order_ready_push_subscriptions WHERE order_id = $1", [orderId]);
       for (const item of [...order.items].sort((a, b) => a.productId.localeCompare(b.productId))) {
         await client.query("UPDATE products SET stock = stock + $2 WHERE id = $1 AND business_id = $3", [
           item.productId, item.quantity, ctx.business.id,
@@ -355,7 +357,26 @@ export async function PATCH(request: Request) {
       notifyMsg = `✅ *¡Pedido #${shortId} ${delivered}!*\nGracias por pedir en *${ctx.business.name}*. ¡Que lo disfrutes!`;
     }
 
-    if (notifyMsg) {
+    if (status === "ready") {
+      after(async () => {
+        await notifyOrderReady(ord.id, ord.fulfillment_mode)
+          .catch(() => console.error("[Aviso de pedido listo] No se pudo enviar el aviso"));
+      });
+      const message = await query<{ id: string }>(
+        `INSERT INTO messages (business_id, session_id, direction, sender, msg_type, content)
+         VALUES ($1, $2, 'outbound', 'bot', 'text', $3) RETURNING id`,
+        [ctx.business.id, ord.session_id, notifyMsg],
+      ).catch(() => {
+        console.error("[Aviso de pedido listo] No se pudo registrar el mensaje del pedido");
+        return null;
+      });
+      if (!waConfig.dryRun) after(async () => {
+        const sent = await sendWhatsAppText(waConfig, ord.customer_phone, notifyMsg);
+        if (sent.waMessageId && message?.rows[0]) {
+          await query("UPDATE messages SET wa_message_id = $2 WHERE id = $1", [message.rows[0].id, sent.waMessageId]);
+        }
+      });
+    } else if (notifyMsg) {
       const sent = await sendWhatsAppText(waConfig, ord.customer_phone, notifyMsg);
       await query(
         `INSERT INTO messages (business_id, session_id, direction, sender, msg_type, content, wa_message_id)
@@ -363,6 +384,9 @@ export async function PATCH(request: Request) {
         [ctx.business.id, ord.session_id, notifyMsg, sent.waMessageId || null]
       );
     }
+    if (status === "cancelled") after(async () => {
+      await query("DELETE FROM order_ready_push_subscriptions WHERE order_id = $1", [ord.id]);
+    });
 
     return NextResponse.json({ ok: true });
   }

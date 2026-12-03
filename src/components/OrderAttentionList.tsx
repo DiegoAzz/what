@@ -18,7 +18,7 @@ const actions = {
   verify_payment: { label: "Pago por verificar", button: "Confirmar pago", status: "paid", icon: CreditCard, color: "text-amber-300" },
   collect: { label: "Pendiente de cobro", button: "Registrar cobro", status: "paid", icon: CreditCard, color: "text-amber-300" },
   prepare: { label: "Por preparar", button: "Pasar a cocina", status: "preparing", icon: CookingPot, color: "text-orange-300" },
-  ready: { label: "En cocina", button: "Marcar listo", status: "ready", icon: CookingPot, color: "text-orange-300" },
+  ready: { label: "En cocina", button: "Marcar listo y avisar", status: "ready", icon: CookingPot, color: "text-orange-300" },
   dispatch: { label: "Listo para despacho", button: "Despachar", status: "on_the_way", icon: Truck, color: "text-sky-300" },
   complete: { label: "Por completar", button: "Completar pedido", status: "delivered", icon: CheckCircle2, color: "text-emerald-300" },
 } as const;

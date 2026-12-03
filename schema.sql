@@ -166,6 +166,17 @@ CREATE TABLE IF NOT EXISTS panel_push_subscriptions (
   PRIMARY KEY (business_id, endpoint)
 );
 
+CREATE TABLE IF NOT EXISTS order_ready_push_subscriptions (
+  order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL,
+  encryption_key TEXT NOT NULL,
+  auth_key TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (order_id, endpoint)
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_ready_push_expiry ON order_ready_push_subscriptions (expires_at);
+
 CREATE TABLE IF NOT EXISTS services (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,

@@ -3903,7 +3903,7 @@ export default function ClientDashboard({
                                 onClick={() => updateOrderStatus(o.id, "ready")}
                                 className="px-2.5 py-1.5 rounded-lg bg-teal-500/20 border border-teal-500/40 text-teal-300 font-semibold cursor-pointer"
                               >
-                                Marcar listo
+                                Marcar listo y avisar
                               </button>
                             )}
                             {(local ? o.status === "ready" : enRoute) &&

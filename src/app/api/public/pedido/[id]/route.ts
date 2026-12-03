@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import type { OrderItem } from "@/lib/order-items";
 import type { OrderFulfillment } from "@/lib/order-fulfillment";
+import { orderTrackingIdPattern } from "@/lib/order-ready";
 import { orderWompiCheckoutUrl } from "@/lib/wompi";
 import type { PaymentMethod, TransferProvider } from "@/lib/payment-methods";
 
@@ -10,7 +11,7 @@ export async function GET(
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+  if (!orderTrackingIdPattern.test(id)) {
     return NextResponse.json({ error: "Pedido inválido" }, { status: 400 });
   }
 

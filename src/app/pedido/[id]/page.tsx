@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { formatMoney } from "@/lib/currency";
@@ -8,6 +8,7 @@ import { itemSubtotal, orderItemKey, orderItemOptions, type OrderItem } from "@/
 import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import { CheckCircle2, Clock, CreditCard, MapPin, Package, Phone, Truck, Utensils, UtensilsCrossed } from "lucide-react";
+import OrderReadyAlert from "@/components/OrderReadyAlert";
 
 const OsmDeliveryMap = dynamic(() => import("@/components/OsmDeliveryMap"), { ssr: false });
 
@@ -76,37 +77,71 @@ function getStepIndex(status: TrackOrder["status"], local: boolean): number {
 
 export default function PublicOrderTrackerPage() {
   const params = useParams<{ id: string }>();
-  const id = params?.id || "";
-  const [order, setOrder] = useState<TrackOrder | null>(null);
-  const [errorMsg, setErrorMsg] = useState("");
+  const id = params?.id?.toLowerCase() || "";
+  const [tracking, setTracking] = useState<{ id: string; order: TrackOrder | null; error: string } | null>(null);
+  const order = tracking?.id === id ? tracking.order : null;
+  const errorMsg = tracking?.id === id ? tracking.error : "";
+  const refresh = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!id) return;
-    let cancelled = false;
-    const load = () => {
-      fetch(`/api/public/pedido/${encodeURIComponent(id)}`)
-        .then(async (r) => {
-          const data = await r.json();
-          if (cancelled) return;
-          if (!r.ok) {
-            setErrorMsg(data.error || "Pedido no encontrado");
-            return;
-          }
-          setOrder(data.order);
-        })
-        .catch(() => {
-          if (!cancelled) setErrorMsg("Error consultando el estado del pedido");
+    const controller = new AbortController();
+    let busy = false;
+    let terminal = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const load = async () => {
+      clearTimeout(timer);
+      if (busy || document.hidden || terminal || controller.signal.aborted) return;
+      busy = true;
+      let delay = 5000;
+      try {
+        const response = await fetch(`/api/public/pedido/${encodeURIComponent(id)}`, {
+          cache: "no-store", signal: controller.signal,
         });
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          terminal = response.status === 404 || response.status === 400;
+          setTracking((previous) => ({
+            id, order: !terminal && previous?.id === id ? previous.order : null,
+            error: data.error || "No se pudo actualizar el pedido.",
+          }));
+          return;
+        }
+        const updated: TrackOrder = data.order;
+        terminal = updated.status === "delivered" || updated.status === "cancelled";
+        if (updated.status === "preparing") delay = 3000;
+        setTracking({ id, order: updated, error: "" });
+      } catch {
+        if (!controller.signal.aborted) setTracking((previous) => ({
+          id, order: previous?.id === id ? previous.order : null,
+          error: "Se perdió la conexión. Volveremos a consultar el estado.",
+        }));
+      } finally {
+        busy = false;
+        if (!terminal && !document.hidden && !controller.signal.aborted) timer = setTimeout(load, delay);
+      }
     };
-    load();
-    const timer = setInterval(load, 5000);
+    const onPush = (event: MessageEvent) => {
+      if (event.data?.kind === "order-ready" && event.data.orderId === id) void load();
+    };
+    refresh.current = () => void load();
+    void load();
+    document.addEventListener("visibilitychange", load);
+    window.addEventListener("online", load);
+    navigator.serviceWorker?.addEventListener("message", onPush);
     return () => {
-      cancelled = true;
-      clearInterval(timer);
+      refresh.current = null;
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", load);
+      window.removeEventListener("online", load);
+      navigator.serviceWorker?.removeEventListener("message", onPush);
     };
   }, [id]);
 
-  if (errorMsg) {
+  if (errorMsg && !order) {
     return (
       <main className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center p-6">
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center text-sm max-w-md w-full">
@@ -147,8 +182,8 @@ export default function PublicOrderTrackerPage() {
             </p>
           </div>
           <span className="flex shrink-0 items-center gap-1 text-xs text-slate-400">
-            <Clock className="w-3.5 h-3.5 text-emerald-400" />
-            En línea
+            <Clock className={`size-3.5 ${errorMsg ? "text-amber-300" : "text-emerald-400"}`} />
+            {errorMsg ? "Reconectando" : "En línea"}
           </span>
         </header>
 
@@ -212,11 +247,9 @@ export default function PublicOrderTrackerPage() {
             </div>
           )}
 
-          {pickup && order.status === "ready" && (
-            <p className="rounded-xl border border-emerald-700 bg-emerald-950 p-3 text-sm text-emerald-200">Tu pedido está listo. Puedes pasar a recogerlo en el local.</p>
-          )}
-          {!local && order.status === "ready" && (
-            <p className="rounded-xl border border-emerald-700 bg-emerald-950 p-3 text-sm text-emerald-200">Tu pedido está listo para despacho. Te avisaremos cuando salga el domiciliario.</p>
+          {order.fulfillmentMode && (
+            <OrderReadyAlert key={order.id} orderId={order.id} status={order.status} fulfillment={order.fulfillmentMode}
+              onReady={() => refresh.current?.()} />
           )}
 
           {!local && order.driverName && (

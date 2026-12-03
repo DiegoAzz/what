@@ -1,35 +1,6 @@
-import webPush from "web-push";
 import { query } from "./db";
 import { receiptReviewUrl } from "./payment-review-link";
-
-export function validPushEndpoint(value: unknown): value is string {
-  if (typeof value !== "string" || value.length > 2048) return false;
-  try {
-    const url = new URL(value);
-    const host = url.hostname;
-    return url.protocol === "https:" && !url.port && !url.username && !url.password && !url.hash && (
-      host === "fcm.googleapis.com" || host === "android.googleapis.com" ||
-      host === "push.services.mozilla.com" || host.endsWith(".push.services.mozilla.com") ||
-      host.endsWith(".push.apple.com") || host.endsWith(".notify.windows.com")
-    );
-  } catch {
-    return false;
-  }
-}
-
-export async function panelPushKeys() {
-  const read = () => query<{ public_key: string; private_key: string }>(
-    "SELECT public_key, private_key FROM panel_push_keys WHERE id = 1"
-  );
-  const existing = (await read()).rows[0];
-  if (existing) return existing;
-  const { publicKey, privateKey } = webPush.generateVAPIDKeys();
-  await query(
-    "INSERT INTO panel_push_keys (id, public_key, private_key) VALUES (1, $1, $2) ON CONFLICT (id) DO NOTHING",
-    [publicKey, privateKey]
-  );
-  return (await read()).rows[0];
-}
+import { sendWebPush, validPushEndpoint, webPushKeys, type PushDevice } from "./web-push";
 
 export async function linkOrderReceipt(businessId: string, orderId: string, receiptId: string) {
   const params = [businessId, orderId, receiptId];
@@ -104,7 +75,7 @@ export async function notifyAdvisorMessage(businessId: string, sessionId: string
 }
 
 export async function sendPanelPush(businessId: string, notice: { title: string; body: string; url: string; tag: string }, ttl = 86400) {
-  const { rows } = await query<{ endpoint: string; encryption_key: string; auth_key: string }>(
+  const { rows } = await query<PushDevice>(
     `SELECT p.endpoint, p.encryption_key, p.auth_key
      FROM panel_push_subscriptions p JOIN businesses b ON b.id = p.business_id
      JOIN users u ON u.id = p.user_id
@@ -112,25 +83,12 @@ export async function sendPanelPush(businessId: string, notice: { title: string;
     [businessId]
   );
   if (!rows.length) return;
-  const keys = await panelPushKeys();
+  const keys = await webPushKeys();
   const payload = JSON.stringify(notice);
   await Promise.all(rows.map(async (device) => {
     if (!validPushEndpoint(device.endpoint)) return;
     try {
-      await webPush.sendNotification(
-        { endpoint: device.endpoint, keys: { p256dh: device.encryption_key, auth: device.auth_key } },
-        payload,
-        {
-          TTL: ttl,
-          urgency: "high",
-          timeout: 5000,
-          vapidDetails: {
-            subject: "https://what.appzplay.online",
-            publicKey: keys.public_key,
-            privateKey: keys.private_key,
-          },
-        }
-      );
+      await sendWebPush(device, keys, payload, ttl);
     } catch (error) {
       const statusCode = (error as { statusCode?: number })?.statusCode;
       if (statusCode === 404 || statusCode === 410) {

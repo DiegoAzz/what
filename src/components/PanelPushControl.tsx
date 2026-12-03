@@ -2,10 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Bell, BellOff } from "lucide-react";
-
-function pushAvailable() {
-  return "serviceWorker" in navigator && "Notification" in window && "PushManager" in window;
-}
+import { applicationKey, pushAvailable } from "@/lib/browser-push";
 
 async function registerPanelWorker() {
   await navigator.serviceWorker.register("/panel-sw.js", { scope: "/dashboard" });
@@ -20,11 +17,6 @@ async function saveDevice(businessId: string, action: "status" | "enable" | "dis
   });
   if (!response.ok) throw new Error("No se pudo actualizar la suscripción.");
   return response.json() as Promise<{ active: boolean }>;
-}
-
-function applicationKey(publicKey: string) {
-  const base64 = publicKey.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(publicKey.length / 4) * 4, "=");
-  return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
 }
 
 export default function PanelPushControl({ businessId }: { businessId: string }) {
