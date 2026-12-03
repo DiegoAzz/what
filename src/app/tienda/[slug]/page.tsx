@@ -6,7 +6,7 @@ import { query } from "@/lib/db";
 
 type Props = { params: Promise<{ slug: string }> };
 
-export const viewport: Viewport = { themeColor: "#172c3a" };
+export const viewport: Viewport = { themeColor: "#172c3a", viewportFit: "cover", interactiveWidget: "resizes-content" };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;

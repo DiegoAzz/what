@@ -98,9 +98,11 @@ export async function POST(request: Request, { params }: Context) {
     if (Math.round(total * 100) > maxOrderCents) return { kind: "changed" as const };
     const phone = `web:table:${table.id}:${requestId.toLowerCase()}`;
     const { rows: [session] } = await client.query<{ id: string }>(
-      `INSERT INTO sessions (business_id, phone, step) VALUES ($1, $2, 'ESPERANDO_PAGO') RETURNING id`,
+      `INSERT INTO sessions (business_id, phone, step) VALUES ($1, $2, 'ESPERANDO_PAGO')
+       ON CONFLICT (business_id, phone) DO NOTHING RETURNING id`,
       [table.business_id, phone]
     );
+    if (!session) return { kind: "removed" as const };
     const { rows: [order] } = await client.query<{ id: string }>(
       `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, total,
                            items, fulfillment_mode, restaurant_table_id, table_request_id, currency, panel_alert_at, observations)
@@ -115,6 +117,9 @@ export async function POST(request: Request, { params }: Context) {
   });
 
   if (result.kind === "unavailable") return unavailable();
+  if (result.kind === "removed") {
+    return NextResponse.json({ error: "El negocio eliminó este pedido. Revisa el carrito para hacer uno nuevo." }, { status: 410 });
+  }
   if (result.kind === "changed") {
     return NextResponse.json({ error: "Cambió el precio, las opciones o la disponibilidad. Revisa el carrito actualizado y vuelve a enviarlo." }, { status: 409 });
   }

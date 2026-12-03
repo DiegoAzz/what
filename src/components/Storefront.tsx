@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, Download, Eye, MessageCircle, Paperclip, RotateCcw, Send, ShoppingBag, Smile, Volume2, VolumeX, X } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, Download, Eye, Headset, LogIn, LogOut, MessageCircle, Paperclip, ReceiptText, RotateCcw, Send, Settings, ShoppingBag, Smile, UserPlus, UserRound, Volume2, VolumeX, X } from "lucide-react";
 import { useChatSounds } from "@/lib/chat-sounds";
 import { formatMoney } from "@/lib/currency";
 import { orderProductNames, type OrderItem } from "@/lib/order-items";
@@ -14,6 +14,7 @@ import { ChatVoiceNote, VoiceNoteComposer } from "@/components/ChatVoiceNote";
 import OrderReviewDialog from "@/components/OrderReviewDialog";
 import InvoicePreviewDialog from "@/components/InvoicePreviewDialog";
 import ProductOrderPicker from "@/components/ProductOrderPicker";
+import StorefrontDialog from "@/components/StorefrontDialog";
 import { orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import type { StorefrontMessageUi } from "@/lib/storefront-channel";
@@ -63,6 +64,12 @@ const emojis = [
   ["👋", "Saludo"], ["🤔", "Pensando"], ["😋", "Delicioso"], ["✅", "Confirmado"],
   ["🌭", "Perro caliente"], ["🍔", "Hamburguesa"], ["🍟", "Papas fritas"], ["🥤", "Bebida"],
 ] as const;
+const storeTabs = [
+  { id: "chat", label: "Chat", icon: MessageCircle, section: "store-chat-panel" },
+  { id: "orders", label: "Mis pedidos", icon: ReceiptText, section: "store-orders-panel" },
+] as const;
+const settingsAction = "flex min-h-12 w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left text-sm font-semibold hover:bg-stone-100 disabled:opacity-50";
+const quickAction = "grid size-11 shrink-0 place-items-center rounded-xl text-[#244357] hover:bg-stone-100 disabled:opacity-45";
 
 function MessageText({ text }: { text: string }) {
   return text.split(/(https?:\/\/[^\s*]+|\*[^*\n]+\*)/g).map((part, index) => {
@@ -96,6 +103,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   const [installPrompt, setInstallPrompt] = useState<InstallPrompt | null>(null);
   const [installHelp, setInstallHelp] = useState(false);
   const [installed, setInstalled] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [accountMode, setAccountMode] = useState<AccountMode | null>(null);
   const [accountError, setAccountError] = useState("");
   const [accountNotice, setAccountNotice] = useState("");
@@ -109,13 +117,28 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   const receiptInput = useRef<HTMLInputElement>(null);
   const messageInput = useRef<HTMLInputElement>(null);
   const previousMessages = useRef<Set<string> | null>(null);
+  const storefront = useRef<HTMLElement>(null);
   const { enabled: soundsEnabled, toggle: toggleSounds, unlock: unlockSounds, play: playSound } = useChatSounds();
 
   useEffect(() => {
     if (accountMode) accountForm.current?.querySelector("input")?.focus();
   }, [accountMode]);
 
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const page = storefront.current;
+    if (!viewport || !page) return;
+    const fit = () => {
+      if (viewport.scale === 1) page.style.setProperty("--store-height", `${viewport.height}px`);
+      else page.style.removeProperty("--store-height");
+    };
+    fit();
+    viewport.addEventListener("resize", fit);
+    return () => viewport.removeEventListener("resize", fit);
+  }, []);
+
   function showAccount(mode: AccountMode, notice = "") {
+    setSettingsOpen(false);
     setAccountError("");
     setAccountNotice(notice);
     setAccountMode(mode);
@@ -286,9 +309,14 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   }
 
   async function changeAccount(fields?: {
-    mode: Exclude<AccountMode, "recover">; name: string; email: string; password: string; birth_date: string; phone: string;
+    mode: Exclude<AccountMode, "recover">; name: string; email: string; emailConfirmation: string; password: string; birth_date: string; phone: string;
   }) {
     if (sending.current) return;
+    if (fields?.mode === "register" && fields.email.trim().toLowerCase() !== fields.emailConfirmation.trim().toLowerCase()) {
+      setAccountError("El correo y su confirmación deben coincidir.");
+      accountForm.current?.querySelector<HTMLInputElement>('[name="emailConfirmation"]')?.focus();
+      return;
+    }
     sending.current = true;
     sendRevision.current++;
     setBusy(true);
@@ -313,6 +341,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
       setReceipt(null);
       setDismissedReview("");
       setInvoiceOrderId(null);
+      setSettingsOpen(false);
       if (!fields) setObservations(null);
       setError("");
       setAccountMode(null);
@@ -381,57 +410,76 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   );
 
   const pendingDemoOrder = demo && chat?.orders.find((order) => order.status === "pending" && !order.paid_at);
+  const reservationHref = reservationsEnabled ? `/tienda/${encodeURIComponent(slug)}/reservar` : null;
 
   return (
-    <main className="min-h-dvh bg-[#f4f2ee] text-[#172c3a]">
-      <header className="bg-[#172c3a] text-white">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-7">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="rounded-xl bg-amber-300 p-2 text-[#172c3a]"><ShoppingBag className="size-5" /></div>
-            <h1 className="truncate text-lg font-bold">{name}</h1>
+    <main ref={storefront} className="flex h-[min(var(--store-height,100dvh),100dvh)] flex-col overflow-hidden bg-[#f4f2ee] font-sans text-[#172c3a]">
+      <header className="shrink-0 bg-[#172c3a] pt-[env(safe-area-inset-top)] text-white">
+        <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-3 sm:px-6">
+          <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-300 text-[#172c3a]">
+            <ShoppingBag className="size-5" aria-hidden="true" />
           </div>
-          <div className="flex flex-wrap gap-2">
-            {reservationsEnabled && <Link href={`/tienda/${encodeURIComponent(slug)}/reservar`} className="inline-flex min-h-10 items-center rounded-lg bg-amber-300 px-3 py-2 text-sm font-bold text-slate-950 hover:bg-amber-200">Reservar mesa</Link>}
-            {!installed && !demo && (
-              <button type="button" onClick={install} className="flex shrink-0 items-center gap-2 rounded-lg border border-slate-400/50 px-3 py-2 text-sm hover:bg-white/10">
-                <Download className="size-4" /> Instalar
-              </button>
-            )}
-          </div>
+          <h1 className="min-w-0 flex-1 truncate text-lg font-bold sm:text-xl" title={name}>{name}</h1>
+          {reservationHref && <Link href={reservationHref} className="hidden min-h-11 shrink-0 items-center gap-2 rounded-xl px-3 text-sm font-semibold text-amber-200 hover:bg-white/10 lg:inline-flex">
+            <CalendarDays className="size-5" aria-hidden="true" /> Reservar mesa
+          </Link>}
+          <button type="button" aria-label="Ajustes" title="Ajustes" aria-haspopup="dialog" aria-expanded={settingsOpen}
+            onClick={() => { setAccountError(""); setSettingsOpen(true); }}
+            className="grid size-11 shrink-0 place-items-center rounded-xl border border-white/15 text-white hover:bg-white/10">
+            <Settings className="size-5" aria-hidden="true" />
+          </button>
         </div>
       </header>
 
-      <div className="mx-auto max-w-5xl space-y-3 px-3 py-4 sm:px-7 sm:py-6">
-        {installHelp && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">Abre el menú del navegador y elige <strong>Instalar app</strong> o <strong>Agregar a pantalla de inicio</strong>.</p>}
-        {demo && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm"><strong>Modo demo.</strong> Usa datos ficticios. Los pagos son simulados.</p>}
-        {chat && !demo && (
-          <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${chat.account ? "border-stone-200 bg-white" : "border-amber-300 bg-amber-50"}`}>
-            {chat.account ? (
-              <>
-                <div className="min-w-0 break-words">
-                  <p className="font-semibold">{chat.account.name}</p>
+      {settingsOpen && (
+        <StorefrontDialog title="Ajustes" onClose={() => setSettingsOpen(false)}>
+          <div className="space-y-1 p-2.5">
+            {!demo && chat?.account && (
+              <div className="mb-2 flex items-center gap-3 rounded-xl bg-stone-100 p-3">
+                <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-200 text-[#172c3a]"><UserRound className="size-5" aria-hidden="true" /></span>
+                <div className="min-w-0 [overflow-wrap:anywhere]">
+                  <p className="text-sm font-bold">{chat.account.name}</p>
                   <p className="text-xs text-slate-600">{chat.account.email}</p>
                 </div>
-                <button type="button" disabled={busy} onClick={() => void changeAccount()} className="rounded-lg border border-stone-300 px-3 py-1.5 hover:bg-stone-50 disabled:opacity-50">Cerrar sesión</button>
-              </>
-            ) : (
+              </div>
+            )}
+            {!demo && chat && !chat.account && (
               <>
-                <div className="max-w-lg">
-                  <p className="font-bold text-slate-900">Con tu cuenta, tus pedidos quedan guardados</p>
-                  <p className="mt-0.5 text-xs leading-relaxed text-slate-700">Puedes explorar el menú y armar tu carrito. Al confirmar, entra o crea una cuenta para ver tus pedidos y facturas, y volver a pedir lo que te gustó.</p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button type="button" disabled={busy} onClick={() => showAccount("register")}
-                    className={`min-h-11 rounded-lg bg-amber-300 px-4 py-2 font-bold text-slate-950 shadow-sm hover:bg-amber-200 disabled:opacity-50 ${!accountMode ? "motion-safe:animate-[pulse_1.6s_ease-in-out_3]" : ""}`}>
-                    Crear mi cuenta
-                  </button>
-                  <button type="button" disabled={busy} onClick={() => showAccount("login")} className="min-h-11 rounded-lg border border-amber-400/70 bg-white px-3 py-2 font-medium hover:bg-amber-50 disabled:opacity-50">Iniciar sesión</button>
-                </div>
+                <button type="button" disabled={busy} className={settingsAction} onClick={() => showAccount("login")}>
+                  <LogIn className="size-5 shrink-0" aria-hidden="true" /> Iniciar sesión
+                </button>
+                <button type="button" disabled={busy} className={settingsAction} onClick={() => showAccount("register")}>
+                  <UserPlus className="size-5 shrink-0" aria-hidden="true" /> Crear cuenta
+                </button>
               </>
             )}
+            <button type="button" role="switch" aria-checked={soundsEnabled} className={settingsAction} onClick={toggleSounds}>
+              {soundsEnabled ? <Volume2 className="size-5 shrink-0" aria-hidden="true" /> : <VolumeX className="size-5 shrink-0" aria-hidden="true" />}
+              <span className="flex-1">Sonido de mensajes</span>
+              <span className={`flex h-6 w-10 shrink-0 items-center rounded-full px-1 ${soundsEnabled ? "justify-end bg-amber-400" : "bg-slate-300"}`} aria-hidden="true">
+                <span className="size-4 rounded-full bg-white shadow-sm" />
+              </span>
+            </button>
+            {!installed && !demo && (
+              <>
+                <button type="button" className={settingsAction} onClick={() => void install()}>
+                  <Download className="size-5 shrink-0" aria-hidden="true" /> Instalar aplicación
+                </button>
+                {installHelp && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-slate-700">Abre el menú del navegador y elige <strong>Instalar app</strong> o <strong>Agregar a pantalla de inicio</strong>.</p>}
+              </>
+            )}
+            {!demo && chat?.account && (
+              <button type="button" disabled={busy} className={`${settingsAction} text-rose-800`} onClick={() => void changeAccount()}>
+                <LogOut className="size-5 shrink-0" aria-hidden="true" /> Cerrar sesión
+              </button>
+            )}
+            {accountError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{accountError}</p>}
           </div>
-        )}
-        {accountMode && !chat?.account && (
+        </StorefrontDialog>
+      )}
+      {accountMode && !chat?.account && (
+        <StorefrontDialog title={accountMode === "register" ? "Crear cuenta" : accountMode === "recover" ? "Recuperar acceso" : "Iniciar sesión"} busy={busy}
+          onClose={() => { setAccountMode(null); setAccountNotice(""); setAccountError(""); }}>
           <form
             key={accountMode}
             ref={accountForm}
@@ -446,17 +494,15 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                 mode: accountMode,
                 name: String(data.get("name") ?? ""),
                 email: String(data.get("email") ?? ""),
+                emailConfirmation: String(data.get("emailConfirmation") ?? ""),
                 password: String(data.get("password") ?? ""),
                 birth_date: String(data.get("birth_date") ?? ""),
                 phone: String(data.get("phone") ?? ""),
               });
             }}
-            className="grid gap-3 rounded-xl border border-stone-200 bg-white p-3 sm:max-w-lg"
+            className="grid gap-3 p-4"
           >
-            <div className="flex items-center justify-between">
-              <h2 className="font-bold">{accountMode === "register" ? "Crear cuenta" : accountMode === "recover" ? "Recuperar acceso" : "Iniciar sesión"}</h2>
-              <button type="button" aria-label="Cerrar formulario" disabled={busy} onClick={() => { setAccountMode(null); setAccountNotice(""); setAccountError(""); }}><X className="size-4" /></button>
-            </div>
+            {accountNotice && <p role="status" className="rounded-lg bg-amber-50 p-2 text-sm text-slate-800">{accountNotice}</p>}
             {accountMode === "register" && (
               <label className="grid gap-1 text-sm font-medium">
                 Nombre
@@ -468,6 +514,13 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
               <input name="email" type="email" required maxLength={254} autoComplete="username" value={accountEmail}
                 onChange={(event) => setAccountEmail(event.target.value)} className="rounded-lg border border-stone-300 px-3 py-2 text-base" />
             </label>
+            {accountMode === "register" && (
+              <label className="grid gap-1 text-sm font-medium">
+                Confirma tu correo
+                <input name="emailConfirmation" type="email" required maxLength={254} autoComplete="off"
+                  className="rounded-lg border border-stone-300 px-3 py-2 text-base" />
+              </label>
+            )}
             {accountMode !== "recover" && <label className="grid gap-1 text-sm font-medium">
               Contraseña
               <input name="password" type="password" required minLength={8} maxLength={72} autoComplete={accountMode === "register" ? "new-password" : "current-password"} className="rounded-lg border border-stone-300 px-3 py-2 text-base" />
@@ -489,39 +542,44 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
               </>
             )}
             {accountMode === "recover" && <p className="text-sm text-slate-600">Tu usuario es el correo que usaste al registrarte.</p>}
-            {accountNotice && <p role="status" className="rounded-lg bg-sky-50 p-2 text-sm text-sky-900">{accountNotice}</p>}
-            <button type="submit" disabled={busy} className="justify-self-start rounded-lg bg-[#172c3a] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            {accountError && <p role="alert" className="rounded-lg bg-rose-50 p-2 text-sm text-rose-800">{accountError}</p>}
+            <button type="submit" disabled={busy} className="min-h-11 rounded-lg bg-[#172c3a] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
               {accountMode === "register" ? "Registrar cuenta" : accountMode === "recover" ? "Enviar enlace" : "Entrar"}
             </button>
-            {accountMode === "login" && <button type="button" disabled={busy} onClick={() => showAccount("recover")} className="justify-self-start text-sm font-semibold text-sky-900 underline">¿Olvidaste tu acceso?</button>}
-            {accountMode === "recover" && <button type="button" disabled={busy} onClick={() => showAccount("login")} className="justify-self-start text-sm font-semibold text-sky-900 underline">Volver a iniciar sesión</button>}
-          </form>
-        )}
-        {accountError && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-800">{accountError}</p>}
-        <nav aria-label="Tienda" className="flex gap-2 lg:hidden">
-          <button type="button" aria-pressed={panel === "chat"} onClick={() => setPanel("chat")} className="rounded-lg px-4 py-2 text-sm font-semibold aria-pressed:bg-[#172c3a] aria-pressed:text-white">Chat</button>
-          <button type="button" aria-pressed={panel === "orders"} onClick={() => setPanel("orders")} className="rounded-lg px-4 py-2 text-sm font-semibold aria-pressed:bg-[#172c3a] aria-pressed:text-white">Mis pedidos</button>
-        </nav>
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_17rem]">
-          <section aria-labelledby="store-chat" className={`${panel === "chat" ? "flex" : "hidden lg:flex"} h-[min(780px,calc(100dvh-15rem))] min-h-96 flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm lg:h-[min(780px,calc(100dvh-12rem))]`}>
-            <div className="flex items-center gap-3 border-b border-stone-200 px-4 py-3">
-              <MessageCircle className="size-5 text-sky-800" />
-              <div><h2 id="store-chat" className="font-bold">Chat con la tienda</h2><p className="text-xs text-slate-600">{chat?.paused ? "Atención por un asesor" : "Asistente de pedidos"}</p></div>
-              <button type="button" aria-label={soundsEnabled ? "Silenciar mensajes" : "Activar sonido de mensajes"} onClick={toggleSounds} className="ml-auto shrink-0 rounded-lg p-2 text-slate-600 hover:bg-stone-100">
-                {soundsEnabled ? <Volume2 className="size-5" /> : <VolumeX className="size-5" />}
-              </button>
-              {chat?.advisorReady && <ChatCallControl key={mediaIdentity} endpoint={media} participant="customer" />}
+            <div className="flex flex-wrap items-center justify-between gap-x-3 text-sm font-semibold text-sky-900">
+              {accountMode === "login" ? (
+                <>
+                  <button type="button" disabled={busy} onClick={() => showAccount("recover")} className="min-h-11 underline">¿Olvidaste tu acceso?</button>
+                  <button type="button" disabled={busy} onClick={() => showAccount("register")} className="min-h-11 underline">Crear cuenta</button>
+                </>
+              ) : (
+                <button type="button" disabled={busy} onClick={() => showAccount("login")} className="min-h-11 underline">Volver a iniciar sesión</button>
+              )}
             </div>
-            {chat && (
-              <div className="flex flex-wrap items-center justify-between gap-1 border-b border-stone-200 px-4 py-1.5 text-xs">
-                {chat.advisorReady || chat.advisorWaiting ? (
-                  <>
-                    <span role="status" className="text-slate-600">{chat.advisorReady ? "Atención con asesor" : "Esperando que un asesor acepte"}</span>
-                    <button type="button" className="min-h-8 font-semibold text-sky-900 underline underline-offset-2" disabled={busy || changingHandoff} onClick={() => void endHandoff()}>
-                      {chat.advisorReady ? "Finalizar atención" : "Cancelar solicitud"}
-                    </button>
-                  </>
-                ) : <button type="button" className="ml-auto min-h-8 font-semibold text-sky-900 underline underline-offset-2" disabled={busy || changingHandoff} onClick={() => void send({ text: "Hablar con un asesor" })}>Hablar con un asesor</button>}
+          </form>
+        </StorefrontDialog>
+      )}
+      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col lg:gap-3 lg:px-6 lg:py-4">
+        {demo && <p className="shrink-0 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs lg:rounded-xl lg:border"><strong>Modo demo.</strong> Usa datos ficticios. Los pagos son simulados.</p>}
+        <div className="flex min-h-0 flex-1 lg:grid lg:grid-cols-[minmax(0,1fr)_19rem] lg:gap-4">
+          <section id="store-chat-panel" aria-labelledby="store-chat" className={`${panel === "chat" ? "flex" : "hidden lg:flex"} min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white lg:rounded-2xl lg:border lg:border-stone-200 lg:shadow-sm`}>
+            <div className="flex shrink-0 items-center gap-2.5 border-b border-stone-200 px-3 py-2 sm:px-4">
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#e8eff2] text-[#244357]"><MessageCircle className="size-5" aria-hidden="true" /></span>
+              <div className="min-w-0 flex-1"><h2 id="store-chat" className="font-bold">Chat con la tienda</h2><p className="text-xs text-slate-600">{chat?.paused ? "Atención por un asesor" : "Asistente de pedidos"}</p></div>
+              {chat?.advisorReady && <ChatCallControl key={mediaIdentity} endpoint={media} participant="customer" />}
+              {chat && !chat.advisorReady && !chat.advisorWaiting && (
+                <button type="button" aria-label="Hablar con un asesor" title="Hablar con un asesor" disabled={busy || changingHandoff}
+                  onClick={() => void send({ text: "Hablar con un asesor" })} className={quickAction}>
+                  <Headset className="size-5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            {(chat?.advisorReady || chat?.advisorWaiting) && (
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 border-b border-stone-200 bg-sky-50 px-3 py-1 text-xs sm:px-4">
+                <span role="status" className="text-slate-700">{chat.advisorReady ? "Atención con asesor" : "Esperando que un asesor acepte"}</span>
+                <button type="button" className="min-h-9 font-semibold text-sky-900 underline underline-offset-2" disabled={busy || changingHandoff} onClick={() => void endHandoff()}>
+                  {chat.advisorReady ? "Finalizar atención" : "Cancelar solicitud"}
+                </button>
               </div>
             )}
             {pendingDemoOrder && (
@@ -533,11 +591,23 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                 </button>
               </div>
             )}
-            <div ref={scroll} aria-live="polite" className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#faf9f7] p-3 sm:p-5">
+            <div ref={scroll} aria-live="polite" className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[#faf9f7] p-3 sm:p-5">
               {chat && !chat.messages.length && (
-                <div className="mx-auto max-w-sm space-y-3 py-8 text-center">
-                  <p>Hola. Consulta el menú, arma tu pedido o conversa con el negocio.</p>
-                  <button type="button" disabled={busy} onClick={() => void send({ text: "Hola" })} className="rounded-xl bg-[#172c3a] px-4 py-2 text-sm font-semibold text-white">Empezar pedido</button>
+                <div className="mx-auto max-w-md space-y-4 py-4 sm:py-8">
+                  <div className="space-y-3 text-center">
+                    <p>Consulta el menú y arma tu pedido.</p>
+                    <button type="button" disabled={busy} onClick={() => void send({ text: "Hola" })} className="min-h-11 rounded-xl bg-[#172c3a] px-4 py-2 text-sm font-semibold text-white hover:bg-[#244357] disabled:opacity-50">Empezar pedido</button>
+                  </div>
+                  {!demo && !chat.account && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">
+                      <p className="font-bold text-slate-900">Tus pedidos, en una sola cuenta</p>
+                      <p className="mt-1 text-xs leading-relaxed text-slate-700">Usa tu cuenta para confirmar pedidos, consultar tus facturas y repetir lo que te gustó.</p>
+                      <button type="button" disabled={busy} onClick={() => showAccount("register")}
+                        className="mt-2 inline-flex min-h-11 items-center gap-2 rounded-lg bg-amber-300 px-3 font-bold text-slate-950 hover:bg-amber-200 disabled:opacity-50 motion-safe:animate-[pulse_1.6s_ease-in-out_3]">
+                        <UserPlus className="size-4" aria-hidden="true" /> Crear mi cuenta
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
               {chat?.messages.map((message) => {
@@ -585,15 +655,15 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
             )}
             <form onSubmit={submitMessage} onKeyDown={(event) => {
               if (event.key === "Escape" && emojiOpen) setEmojiOpen(false);
-            }} className="relative space-y-2 border-t border-stone-200 p-2 sm:p-3">
+            }} className="relative shrink-0 space-y-2 border-t border-stone-200 bg-white p-2 sm:p-3">
               {error && <p role="alert" className="text-sm text-rose-800">{error}</p>}
               {receipt && chat?.step === "ESPERANDO_COMPROBANTE" && <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 p-2 text-sm"><span className="truncate">{receipt.name}</span><button type="button" aria-label="Quitar comprobante" onClick={() => setReceipt(null)}><X className="size-4" /></button></div>}
-              <div className="flex gap-1.5 sm:gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 <button type="button" aria-label="Abrir emojis" aria-expanded={emojiOpen} aria-controls="store-emoji-picker" disabled={busy} onClick={() => {
                   unlockSounds();
                   setEmojiOpen((open) => !open);
-                }} className="shrink-0 rounded-lg border border-stone-300 px-2.5 text-slate-600 hover:bg-amber-50">
-                  <Smile className="size-5" />
+                }} className={quickAction}>
+                  <Smile className="size-5" aria-hidden="true" />
                 </button>
                 {emojiOpen && (
                   <div id="store-emoji-picker" role="group" aria-label="Emojis" className="absolute bottom-full left-2 z-10 mb-2 grid grid-cols-8 gap-0.5 rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg sm:left-3">
@@ -611,18 +681,27 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                     if (selected && selected.size > 5 * 1024 * 1024) setError("El comprobante puede pesar hasta 5 MB.");
                     else if (selected) { setError(""); setReceipt(selected); }
                   }} />
-                  <button type="button" disabled={busy} onClick={() => receiptInput.current?.click()} aria-label="Adjuntar comprobante" className="rounded-lg border border-stone-300 px-2.5"><Paperclip className="size-4" /></button>
+                  <button type="button" disabled={busy} onClick={() => receiptInput.current?.click()} aria-label="Adjuntar comprobante" className={quickAction}><Paperclip className="size-5" aria-hidden="true" /></button>
                 </>}
-                <input ref={messageInput} aria-label="Mensaje" value={draft} maxLength={2000} onClick={unlockSounds} onChange={(event) => setDraft(event.target.value)} placeholder={chat?.step === "CARRITO_CANTIDAD" ? "Escribe la cantidad" : "Escribe un mensaje"} className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base" />
+                <input ref={messageInput} aria-label="Mensaje" value={draft} maxLength={2000} onClick={unlockSounds} onChange={(event) => setDraft(event.target.value)} placeholder={chat?.step === "CARRITO_CANTIDAD" ? "Escribe la cantidad" : "Escribe un mensaje"} className="min-h-11 min-w-0 flex-1 rounded-xl border border-stone-300 bg-stone-50 px-3 py-2 text-base" />
                 {chat?.advisorReady && <VoiceNoteComposer key={mediaIdentity} endpoint={media} disabled={busy || changingHandoff} onSent={() => { void refreshMediaChat(); }} />}
-                <button type="submit" aria-label="Enviar" disabled={busy || (!draft.trim() && !(receipt && chat?.step === "ESPERANDO_COMPROBANTE"))} className="rounded-lg bg-[#172c3a] px-3 text-white disabled:opacity-50"><Send className="size-4" /></button>
+                <button type="submit" aria-label="Enviar" disabled={busy || (!draft.trim() && !(receipt && chat?.step === "ESPERANDO_COMPROBANTE"))} className="grid size-11 shrink-0 place-items-center rounded-xl bg-[#172c3a] text-white hover:bg-[#244357] disabled:opacity-45"><Send className="size-4" aria-hidden="true" /></button>
               </div>
             </form>
           </section>
 
-          <section aria-labelledby="store-orders" aria-busy={loadingOrders} className={`${panel === "orders" ? "block" : "hidden lg:block"} self-start rounded-2xl border border-stone-200 bg-white p-4 shadow-sm`}>
-            <h2 id="store-orders" className="mb-3 flex items-center gap-2 font-bold"><ShoppingBag className="size-4" /> Mis pedidos</h2>
-            {!chat?.orders.length && <p className="text-sm text-slate-600">Tus pedidos aparecerán aquí.</p>}
+          <section id="store-orders-panel" aria-labelledby="store-orders" aria-busy={loadingOrders} className={`${panel === "orders" ? "block" : "hidden lg:block"} min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-white p-4 lg:rounded-2xl lg:border lg:border-stone-200 lg:shadow-sm`}>
+            <h2 id="store-orders" className="mb-3 flex items-center gap-2.5 font-bold"><ReceiptText className="size-5 text-[#244357]" aria-hidden="true" /> Mis pedidos</h2>
+            {chat && !chat.orders.length && (
+              !demo && !chat.account ? (
+                <div className="space-y-2 py-3">
+                  <p className="text-sm text-slate-600">Inicia sesión para consultar tus pedidos y facturas.</p>
+                  <button type="button" disabled={busy} onClick={() => showAccount("login")} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-amber-300 px-3 text-sm font-semibold hover:bg-amber-200 disabled:opacity-50">
+                    <LogIn className="size-4" aria-hidden="true" /> Iniciar sesión
+                  </button>
+                </div>
+              ) : <p className="text-sm text-slate-600">Tus pedidos aparecerán aquí.</p>
+            )}
             <ul className="divide-y divide-stone-200">
               {chat?.orders.map((order) => (
                 <li key={order.id} className="space-y-1 py-3 text-sm">
@@ -709,6 +788,21 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
           </section>
         </div>
       </div>
+      <nav aria-label="Tienda" className="grid shrink-0 auto-cols-fr grid-flow-col gap-1 border-t border-stone-200 bg-white px-2 pt-1.5 pb-[max(.375rem,env(safe-area-inset-bottom))] lg:hidden">
+        {storeTabs.map(({ id, label, icon: Icon, section }) => (
+          <button key={id} type="button" aria-pressed={panel === id} aria-controls={section} onClick={() => setPanel(id)}
+            className="group flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg px-1 text-xs font-semibold text-slate-600 hover:bg-stone-50 aria-pressed:text-[#172c3a]">
+            <span className="grid h-7 w-12 place-items-center rounded-full group-aria-pressed:bg-amber-200">
+              <Icon className="size-5" aria-hidden="true" />
+            </span>
+            <span className="text-center">{label}</span>
+          </button>
+        ))}
+        {reservationHref && <Link href={reservationHref} className="flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg px-1 text-center text-xs font-semibold text-slate-600 hover:bg-stone-50">
+          <span className="grid h-7 w-12 place-items-center"><CalendarDays className="size-5" aria-hidden="true" /></span>
+          Reservar mesa
+        </Link>}
+      </nav>
       {invoiceOrderId && (
         <InvoicePreviewDialog key={invoiceOrderId} orderId={invoiceOrderId}
           src={`/tienda/${encodeURIComponent(slug)}/facturas/${invoiceOrderId}`} onClose={() => setInvoiceOrderId(null)} />

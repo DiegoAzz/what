@@ -26,6 +26,8 @@ import OrderAlertBanner from "@/components/OrderAlertBanner";
 import OrderAttentionList from "@/components/OrderAttentionList";
 import OrderObservations from "@/components/OrderObservations";
 import InvoicePreviewDialog from "@/components/InvoicePreviewDialog";
+import DeleteOrdersDialog from "@/components/DeleteOrdersDialog";
+import type { OrderDeletionTarget } from "@/lib/order-deletion";
 import type { DashboardOrder as Order, OrderAttentionCounts, OrderAttentionGroup, OrderPagination, OrderPanelAlerts } from "@/lib/order-attention";
 import OrderListFilterForm from "@/components/OrderListFilterForm";
 import { defaultOrderListFilters, type OrderListFilters } from "@/lib/order-list-filters";
@@ -515,6 +517,7 @@ export default function ClientDashboard({
   const [mapOrder, setMapOrder] = useState<Order | null>(null);
   const [receiptOrderId, setReceiptOrderId] = useState<string | null>(null);
   const [invoiceOrderId, setInvoiceOrderId] = useState<string | null>(null);
+  const [orderDeletion, setOrderDeletion] = useState<OrderDeletionTarget | null>(null);
   const receiptOrder = orders.find((order) => order.id === receiptOrderId);
   const [toast, setToast] = useState("");
   const [storeLinkToCopy, setStoreLinkToCopy] = useState<{ businessId: string; url: string } | null>(null);
@@ -680,6 +683,28 @@ export default function ClientDashboard({
     setOrders([]);
     setOrderPagination(firstOrderPage);
     void loadOrders({ page: 1, group });
+  }
+
+  function ordersDeleted(count: number) {
+    if (!orderDeletion) return;
+    const removed = orderDeletion.scope === "all"
+      ? () => true
+      : (id: string | null) => id === orderDeletion.id;
+    setOrders((current) => current.filter((order) => !removed(order.id)));
+    setReceiptOrderId((id) => removed(id) ? null : id);
+    setInvoiceOrderId((id) => removed(id) ? null : id);
+    setMapOrder((order) => order && removed(order.id) ? null : order);
+    setSimThreads((current) => Object.fromEntries(Object.entries(current).map(([phone, thread]) => [
+      phone, thread.pendingOrderId && removed(thread.pendingOrderId) ? { ...thread, pendingOrderId: null, step: "INICIO" } : thread,
+    ])));
+    setOrderDeletion(null);
+    if (orderDeletion.scope === "all") {
+      setOrderFilterDraft(defaultOrderListFilters);
+      void loadOrders({ page: 1, filters: defaultOrderListFilters });
+    } else {
+      void loadOrders();
+    }
+    notify(count === 1 ? "Pedido eliminado" : `${count} pedidos eliminados`);
   }
 
   function openOrderAlert(orderId: string) {
@@ -3765,6 +3790,10 @@ export default function ClientDashboard({
                 className="min-h-11 rounded-xl border border-slate-800 bg-slate-900 px-4 text-sm font-semibold text-slate-200 hover:bg-slate-800 aria-pressed:border-emerald-600 aria-pressed:bg-emerald-950 aria-pressed:text-emerald-200">
                 Todos los pedidos
               </button>
+              <button type="button" disabled={totalOrders === 0} onClick={() => setOrderDeletion({ scope: "all", count: totalOrders })}
+                className="ml-auto inline-flex min-h-11 items-center gap-2 rounded-xl border border-rose-500/40 bg-slate-900 px-3 text-sm font-semibold text-rose-300 hover:bg-rose-950 disabled:opacity-40">
+                <Trash2 className="size-4" aria-hidden="true" /> Vaciar pedidos
+              </button>
             </nav>
             {biz.enable_physical && <DeliveryDrivers key={biz.id} businessId={biz.id} drivers={drivers} onChange={setDrivers} />}
 
@@ -3791,6 +3820,7 @@ export default function ClientDashboard({
                 <OrderAttentionList orders={orders} group={attentionGroup} counts={attention?.counts ?? null}
                   asOf={attention?.asOf ?? ""} loading={ordersLoading || (!attention && !ordersError)} hasError={Boolean(ordersError)}
                   currency={biz.currency} drivers={activeDrivers} onGroupChange={selectAttentionGroup} onReceipt={setReceiptOrderId}
+                  onDelete={(id) => setOrderDeletion({ scope: "order", id })}
                   onAdvance={(order, status, driverId) => updateOrderStatus(order.id, status, driverId, status === "paid" ? undefined : order.status)}
                 />
               ) : (
@@ -3882,6 +3912,11 @@ export default function ClientDashboard({
                             )}
                           </td>
                           <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                            <button type="button" aria-label={`Eliminar pedido #${o.id.slice(0, 8).toUpperCase()}`} title="Eliminar pedido"
+                              onClick={() => setOrderDeletion({ scope: "order", id: o.id })}
+                              className="inline-grid min-h-9 w-9 place-items-center rounded-lg border border-slate-700 align-middle text-rose-300 hover:bg-rose-950">
+                              <Trash2 className="size-4" aria-hidden="true" />
+                            </button>
                             {o.type === "fisico" && (
                               <Link
                                 href={`/pedido/${o.id}`}
@@ -4685,6 +4720,9 @@ export default function ClientDashboard({
         <InvoicePreviewDialog key={invoiceOrderId} orderId={invoiceOrderId}
           src={`/dashboard/facturas/${invoiceOrderId}?${new URLSearchParams({ businessId: biz.id, vista: "modal" })}`}
           onClose={() => setInvoiceOrderId(null)} />
+      )}
+      {tab === "orders" && orderDeletion && (
+        <DeleteOrdersDialog business={biz} target={orderDeletion} onClose={() => setOrderDeletion(null)} onDeleted={ordersDeleted} />
       )}
       {mapOrder && mapOrder.customer_data?.customer_lat && mapOrder.customer_data?.customer_lng && (
         <OsmRouteModal

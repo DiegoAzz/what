@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, CheckCircle2, Clock3, CookingPot, CreditCard, Truck } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, Clock3, CookingPot, CreditCard, Trash2, Truck } from "lucide-react";
 import { formatMoney } from "@/lib/currency";
 import {
   orderAttentionGroups, type DashboardOrder, type OrderAttentionAction, type OrderAttentionCounts, type OrderAttentionGroup,
@@ -37,10 +37,11 @@ function waitingTime(since: string | undefined, asOf: string) {
 type OrderActions = {
   drivers: DeliveryDriver[];
   onReceipt: (id: string) => void;
+  onDelete: (id: string) => void;
   onAdvance: (order: DashboardOrder, status: string, driverId?: string) => Promise<boolean>;
 };
 
-function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onReceipt, onAdvance }: OrderActions & {
+function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onReceipt, onDelete, onAdvance }: OrderActions & {
   order: DashboardOrder;
   next: OrderAttentionAction;
   kitchen: boolean;
@@ -57,6 +58,12 @@ function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onRecei
   const stepLabel = next === "complete" ? `Por marcar ${completion}` : action.label;
   const modality = order.type === "fisico" ? orderFulfillmentLabels[order.fulfillment_mode ?? "delivery"] : "Pedido digital";
   const name = order.table_name || order.customer_data?.nombre || (order.customer_phone.startsWith("web:") ? "Cliente web" : order.customer_phone);
+  const deleteAction = (
+    <button type="button" disabled={working} aria-label={`Eliminar pedido #${order.id.slice(0, 8).toUpperCase()}`} title="Eliminar pedido"
+      onClick={() => onDelete(order.id)} className="grid size-10 shrink-0 place-items-center rounded-lg border border-slate-700 text-rose-300 hover:bg-rose-950 disabled:opacity-50">
+      <Trash2 className="size-4" aria-hidden="true" />
+    </button>
+  );
 
   async function proceed() {
     if (canReviewReceipt) {
@@ -101,6 +108,7 @@ function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onRecei
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 px-3 py-3 sm:px-4">
           {time && <time dateTime={order.attention_since} aria-label={`En este estado: ${time}`} className="inline-flex items-center gap-1.5 text-xs text-slate-400"><Clock3 className="size-3.5" aria-hidden="true" />{time}</time>}
+          {deleteAction}
           <button type="button" disabled={working} onClick={() => void proceed()}
             className="ml-auto min-h-11 rounded-lg bg-emerald-500 px-4 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50">
             {working ? "Guardando…" : actionLabel}
@@ -140,6 +148,7 @@ function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onRecei
       </div>
 
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+        {deleteAction}
         {order.type === "fisico" && (
           <Link href={`/pedido/${order.id}`} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-slate-700 px-2.5 text-xs text-slate-200 hover:bg-slate-800">
             Rastreo <ArrowUpRight className="size-3.5" aria-hidden="true" />
@@ -158,7 +167,7 @@ function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onRecei
   );
 }
 
-export default function OrderAttentionList({ orders, group, counts, asOf, currency, loading, hasError, drivers, onGroupChange, onReceipt, onAdvance }: OrderActions & {
+export default function OrderAttentionList({ orders, group, counts, asOf, currency, loading, hasError, drivers, onGroupChange, onReceipt, onDelete, onAdvance }: OrderActions & {
   orders: DashboardOrder[];
   group: OrderAttentionGroup;
   counts: OrderAttentionCounts | null;
@@ -188,7 +197,7 @@ export default function OrderAttentionList({ orders, group, counts, asOf, curren
         className={group === "kitchen" ? "grid gap-3 bg-slate-900 p-3 md:grid-cols-2 xl:grid-cols-3" : "divide-y divide-slate-800"}>
         {orders.map((order) => order.next_action && (
           <AttentionOrder key={`${order.id}:${order.next_action}`} order={order} next={order.next_action} kitchen={group === "kitchen"} asOf={asOf} currency={currency}
-            drivers={drivers} onReceipt={onReceipt} onAdvance={onAdvance} />
+            drivers={drivers} onReceipt={onReceipt} onDelete={onDelete} onAdvance={onAdvance} />
         ))}
       </ul>
     </>

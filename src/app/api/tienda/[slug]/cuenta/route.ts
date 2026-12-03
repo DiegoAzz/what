@@ -36,6 +36,9 @@ export async function POST(request: Request, { params }: Context) {
     if (!name || name.length > 120 || !email || !validStorefrontPassword(password)) {
       return NextResponse.json({ error: "Ingresa tu nombre, un correo válido y una contraseña de al menos 8 caracteres (hasta 72 bytes)." }, { status: 400 });
     }
+    if (storefrontEmail(body.emailConfirmation) !== email) {
+      return NextResponse.json({ error: "El correo y su confirmación deben coincidir." }, { status: 400 });
+    }
     const identity = await storefrontIdentity(business.id);
     if (identity?.account) return NextResponse.json({ error: "Ya tienes una sesión abierta en esta tienda." }, { status: 409 });
     const phone = identity?.phone ?? newStorefrontPhone();
