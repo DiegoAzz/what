@@ -478,7 +478,8 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   const reservationHref = reservationsEnabled ? `/tienda/${encodeURIComponent(slug)}/reservar` : null;
 
   return (
-    <main ref={storefront} className="fixed inset-x-0 top-0 flex h-[var(--store-height,100dvh)] flex-col overflow-hidden bg-[#f4f2ee] font-sans text-[#172c3a] lg:h-dvh">
+    // Browser-injected styles can reset the display of every <main> outside the utility layer.
+    <main ref={storefront} style={{ display: "flex" }} className="fixed inset-x-0 top-0 h-[var(--store-height,100dvh)] flex-col overflow-hidden bg-[#f4f2ee] font-sans text-[#172c3a] lg:h-dvh">
       <header className="shrink-0 bg-[#172c3a] pt-[env(safe-area-inset-top)] text-white">
         <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-3 sm:px-6">
           <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-300 text-[#172c3a]">
