@@ -88,6 +88,8 @@ export default function TableBillsPanel({ businessId, focusId, focusClosed, show
         <button type="button" className={`${control} aria-pressed:border-emerald-500 aria-pressed:text-emerald-300`} aria-pressed={!closed} onClick={() => selectView(false)}>En curso</button>
         <button type="button" className={`${control} aria-pressed:border-emerald-500 aria-pressed:text-emerald-300`} aria-pressed={closed} onClick={() => selectView(true)}>Cerradas recientes</button>
         {showTakeOrder && <Link href={`/mesero?businessId=${businessId}`} prefetch={false} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-emerald-400 px-3 text-sm font-bold text-slate-950 hover:bg-emerald-300"><ClipboardPlus className="size-4" /> Tomar pedido</Link>}
+        {showTakeOrder && <Link href={`/mesero?businessId=${businessId}&vista=historial`} prefetch={false}
+          className={`${control} inline-flex items-center`}>Historial de atención</Link>}
       </div>
       {error && <p role="alert" className="rounded-xl bg-rose-950/60 p-3 text-sm text-rose-200">{error}</p>}
       {!bills && !error && <p role="status" className="text-sm text-slate-400">Cargando comandas…</p>}

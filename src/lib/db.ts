@@ -305,6 +305,14 @@ CREATE TABLE IF NOT EXISTS restaurant_tables (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurant_table_name ON restaurant_tables (business_id, lower(name));
 
+CREATE TABLE IF NOT EXISTS staff_table_drafts (
+  table_id UUID NOT NULL REFERENCES restaurant_tables(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  version BIGINT NOT NULL,
+  payload JSONB,
+  PRIMARY KEY (table_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS restaurant_staff (
   user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
@@ -433,6 +441,8 @@ CREATE TABLE IF NOT EXISTS table_bill_rounds (
 );
 CREATE INDEX IF NOT EXISTS idx_table_bill_rounds_order ON table_bill_rounds (order_id, created_at, id);
 ALTER TABLE table_bill_rounds ADD COLUMN IF NOT EXISTS staff_user_id UUID REFERENCES users(id);
+CREATE INDEX IF NOT EXISTS idx_table_bill_rounds_staff ON table_bill_rounds (staff_user_id, order_id, created_at DESC)
+  WHERE staff_user_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_table_bill_rounds_session ON table_bill_rounds (session_id, created_at DESC, id DESC)
   WHERE session_id IS NOT NULL;
 

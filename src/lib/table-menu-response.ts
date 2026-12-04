@@ -2,6 +2,7 @@ import { after, NextResponse } from "next/server";
 import { tableOrderCancellationCookie, tableOrderCancellationCookieOptions } from "./order-customer-cancellation";
 import { notifyOrderCreated } from "./panel-push";
 import { tableIdPattern } from "./restaurant-table";
+import { readStaffOpenBill } from "./staff-table-draft-server";
 import { readTableMenu, submitTableMenuRound, type StaffOrder } from "./table-menu-server";
 
 const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
@@ -14,7 +15,8 @@ function failure(error: string, status: number, code?: string) {
 export async function tableMenuGet(tableId: string, businessId?: string) {
   if (!tableIdPattern.test(tableId)) return unavailable();
   const menu = await readTableMenu(tableId, businessId);
-  return menu ? NextResponse.json(menu, privateResponse) : unavailable();
+  if (!menu) return unavailable();
+  return NextResponse.json(businessId ? { ...menu, openBill: await readStaffOpenBill(tableId, businessId) } : menu, privateResponse);
 }
 
 export async function tableMenuPost(tableId: string, request: Request, staff?: StaffOrder) {
@@ -26,6 +28,7 @@ export async function tableMenuPost(tableId: string, request: Request, staff?: S
     return failure("La comanda ya se cerró. Revisa la cuenta antes de empezar otra.", 409, "BILL_CLOSED");
   }
   if (result.kind === "conflict") return failure("Vuelve a revisar el pedido antes de enviarlo.", 409);
+  if (result.kind === "draft_changed") return failure("El borrador cambió o ya se envió. Actualiza la mesa para ver el pedido.", 409, "DRAFT_CHANGED");
   if (result.kind === "changed") {
     return failure("Cambió el precio, las opciones o la disponibilidad. Revisa el carrito actualizado y vuelve a enviarlo.", 409);
   }

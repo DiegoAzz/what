@@ -8,6 +8,8 @@ import { getMenuCategory, menuCategories, menuCategoryKey } from "@/lib/menu-cat
 import { cartItemKey, itemSubtotal, orderItemKey, orderItemLabel, resolveOrderItem, type CartItem } from "@/lib/order-items";
 import type { OrderReviewSummary } from "@/lib/order-review";
 import { orderableQuantity, type ProductOption } from "@/lib/product-options";
+import type { StaffDraftState, StaffOpenBill } from "@/lib/staff-table-draft";
+import type { TableRoundStatus } from "@/lib/table-bills";
 import OrderReviewDialog from "@/components/OrderReviewDialog";
 import ProductOrderPicker from "@/components/ProductOrderPicker";
 import SessionIdentity, { type SessionIdentityDetails } from "@/components/SessionIdentity";
@@ -18,20 +20,38 @@ type Menu = {
   tableName: string;
   businessName: string;
   currency: string;
+  openBill?: StaffOpenBill | null;
   products: { id: string; name: string; price: string; stock: number; track_stock: boolean; short_desc: string; image_url: string | null; menu_category?: string | null; order_options?: ProductOption[] }[];
 };
-type Submission = { requestId: string; currency?: string; tableBillId?: string; items: (CartItem & { price: number; optionNames?: string[] })[]; observations: string };
+type Submission = { requestId: string; currency?: string; tableBillId?: string; draftVersion?: number; items: (CartItem & { price: number; optionNames?: string[] })[]; observations: string };
+type LocalDraft = StaffDraftState & { pending?: Submission };
+const roundLabels: Record<TableRoundStatus, string> = {
+  pending: "Pendiente en cocina", preparing: "En preparación", ready: "Lista", delivered: "Servida", cancelled: "Cancelada",
+};
 const categoryOrder = new Map<string, number>(menuCategories.map((category, index) => [menuCategoryKey(category), index]));
+
+function writeLocalDraft(key: string, state: LocalDraft) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw || (JSON.parse(raw) as LocalDraft).version <= state.version) window.localStorage.setItem(key, JSON.stringify(state));
+  } catch { /* El borrador también se guarda en el servidor. */ }
+}
+
+function nextDraftVersion(previous: number) {
+  return Math.max(Date.now(), previous + 1);
+}
 
 export default function TableMenu({ tableId, initialBillId, startFresh, staff }: {
   tableId: string; initialBillId: string; startFresh: boolean;
-  staff?: { businessId: string; tableName: string; canManageBills: boolean; identity: SessionIdentityDetails };
+  staff?: { businessId: string; userId: string; tableName: string; canManageBills: boolean; identity: SessionIdentityDetails; initialDraft: StaffDraftState | null };
 }) {
   const staffMode = Boolean(staff);
   const tablesHref = staff ? `/mesero?businessId=${staff.businessId}` : "";
   const api = staff ? `/api/client/comandas/tandas/${tableId}?businessId=${staff.businessId}` : `/api/mesa/${encodeURIComponent(tableId)}`;
+  const draftKey = staff ? `pedido-mesero:${staff.businessId}:${staff.userId}:${tableId}` : "";
+  const initialDraft = staff?.initialDraft;
   const [menu, setMenu] = useState<Menu | null>(null);
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cart, setCart] = useState<CartItem[]>(() => initialDraft?.draft?.items ?? []);
   const [confirmClear, setConfirmClear] = useState(false);
   const [cartReset, setCartReset] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState("");
@@ -41,7 +61,11 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
   const [billClosed, setBillClosed] = useState(false);
   const storageKey = `comanda-mesa:${tableId}`;
   const [review, setReview] = useState<OrderReviewSummary | null>(null);
-  const [observations, setObservations] = useState("");
+  const [observations, setObservations] = useState(() => initialDraft?.draft?.observations ?? "");
+  const [draftBillId, setDraftBillId] = useState(() => initialDraft?.draft?.billId ?? null);
+  const [draftStatus, setDraftStatus] = useState(initialDraft?.draft ? "Borrador guardado" : "");
+  const draftRef = useRef<StaffDraftState>(initialDraft ?? { version: 0, draft: null });
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(false);
   const [error, setError] = useState("");
@@ -54,6 +78,55 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
   const revision = useRef(0);
   const menuSection = useRef<HTMLElement>(null);
   const markUnread = useCallback(() => setUnreadReply(true), []);
+
+  const syncDraft = useCallback(async (state: StaffDraftState) => {
+    try {
+      const response = await fetch(api, {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(state), keepalive: true,
+      });
+      if (draftRef.current !== state) return;
+      setDraftStatus(response.ok ? (state.draft ? "Borrador guardado" : "Carrito vacío")
+        : response.status === 409 ? "Hay un borrador más reciente. Actualiza para retomarlo." : "Borrador pendiente de sincronizar.");
+    } catch {
+      if (draftRef.current === state) setDraftStatus("Borrador pendiente de sincronizar.");
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (!draftKey) return;
+    const hydrate = window.setTimeout(() => {
+      try {
+        const stored = window.localStorage.getItem(draftKey);
+        if (!stored) return;
+        const local = JSON.parse(stored) as LocalDraft;
+        const serverVersion = initialDraft?.version ?? 0;
+        if (!Number.isSafeInteger(local.version) || local.version < serverVersion ||
+            (local.version === serverVersion && !initialDraft?.draft)) return;
+        const { pending: inFlight, ...state } = local;
+        if (local.version > serverVersion) {
+          draftRef.current = state;
+          setDraftBillId(state.draft?.billId ?? null);
+          setCart(state.draft?.items ?? []);
+          setObservations(state.draft?.observations ?? "");
+          setDraftStatus("Retomando borrador…");
+          void syncDraft(state);
+        }
+        if (inFlight) {
+          pending.current = inFlight;
+          setRetry(true);
+          setError("Reintenta el envío para recuperar el resultado de la tanda.");
+        }
+      } catch { /* Si este navegador no permite guardar, se usa la copia del servidor. */ }
+    }, 0);
+    return () => {
+      window.clearTimeout(hydrate);
+      if (draftTimer.current !== undefined) {
+        clearTimeout(draftTimer.current);
+        draftTimer.current = undefined;
+        void syncDraft(draftRef.current);
+      }
+    };
+  }, [draftKey, initialDraft, syncDraft]);
 
   useEffect(() => {
     if (staffMode) return;
@@ -144,9 +217,28 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
   const count = lines.reduce((sum, item) => sum + item.quantity, 0);
   const total = itemSubtotal(lines);
   const changed = count !== cart.reduce((sum, item) => sum + item.quantity, 0);
+  const expectedBillId = tableBillId || menu?.openBill?.id || "";
+  const staleDraft = Boolean(staff && menu && draftBillId && menu.openBill?.id !== draftBillId);
+
+  function saveDraft(items: CartItem[], note: string) {
+    if (!draftKey) return;
+    const state: StaffDraftState = {
+      version: nextDraftVersion(draftRef.current.version),
+      draft: items.length ? { billId: draftBillId || expectedBillId || null, items, observations: note } : null,
+    };
+    draftRef.current = state;
+    setDraftBillId(state.draft?.billId ?? null);
+    writeLocalDraft(draftKey, state);
+    setDraftStatus("Guardando borrador…");
+    clearTimeout(draftTimer.current);
+    draftTimer.current = setTimeout(() => {
+      draftTimer.current = undefined;
+      void syncDraft(state);
+    }, 220);
+  }
 
   function addToCart(productId: string, quantity: number, optionIds: string[]) {
-    if (quantity > (remaining.get(productId) ?? 0)) return false;
+    if (staleDraft || quantity > (remaining.get(productId) ?? 0)) return false;
     const next = { productId, quantity, optionIds };
     const key = cartItemKey(next);
     const existing = cart.find((item) => cartItemKey(item) === key);
@@ -155,17 +247,25 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
       return false;
     }
     setError("");
-    setCart(current => existing
-      ? current.map((item) => cartItemKey(item) === key ? { ...item, quantity: item.quantity + quantity } : item)
-      : [...current, next]);
+    const items = existing
+      ? cart.map((item) => cartItemKey(item) === key ? { ...item, quantity: item.quantity + quantity } : item)
+      : [...cart, next];
+    setCart(items);
+    saveDraft(items, observations);
     return true;
   }
 
   function removeFromCart(key: string, all = false) {
-    setCart(current => current.flatMap((item) => {
+    const items = cart.flatMap((item) => {
       if (cartItemKey(item) !== key) return [item];
       return all || item.quantity === 1 ? [] : [{ ...item, quantity: item.quantity - 1 }];
-    }));
+    });
+    setCart(items);
+    saveDraft(items, items.length ? observations : "");
+    if (!items.length) {
+      setObservations("");
+      if (staleDraft) rememberBill(menu?.openBill?.id ?? "");
+    }
     setError("");
   }
 
@@ -174,6 +274,8 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
     setCart([]);
     setCartReset((current) => current + 1);
     setObservations("");
+    saveDraft([], "");
+    if (staleDraft) rememberBill(menu?.openBill?.id ?? "");
     setError("");
     setConfirmClear(false);
   }
@@ -192,7 +294,8 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
     const submission = pending.current ?? {
       requestId: crypto.randomUUID(),
       currency: review?.currency,
-      ...(tableBillId ? { tableBillId } : {}),
+      ...(expectedBillId ? { tableBillId: expectedBillId } : {}),
+      ...(staff && draftRef.current.version ? { draftVersion: draftRef.current.version } : {}),
       items: (review?.items ?? []).map(({ productId, quantity, unitPrice, options }) => ({
         productId, quantity, price: Math.round(unitPrice * 100),
         ...(options ? { optionIds: options.map(({ id }) => id), optionNames: options.map(({ name }) => name) } : {}),
@@ -200,6 +303,7 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
       observations,
     };
     pending.current = submission;
+    if (draftKey) writeLocalDraft(draftKey, { ...draftRef.current, pending: submission });
     try {
       const response = await fetch(api, {
         method: "POST",
@@ -210,6 +314,7 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
       if (!response.ok) {
         if (response.status >= 500) throw new Error("Resultado no confirmado");
         pending.current = null;
+        if (draftKey) writeLocalDraft(draftKey, draftRef.current);
         setRetry(false);
         setReview(null);
         setError(data.error || "No se pudo enviar el pedido.");
@@ -222,6 +327,14 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
       setReview(null);
       setCart([]);
       setObservations("");
+      if (draftKey && submission.draftVersion === draftRef.current.version) {
+        clearTimeout(draftTimer.current);
+        draftTimer.current = undefined;
+        draftRef.current = { version: submission.draftVersion, draft: null };
+        setDraftBillId(null);
+        writeLocalDraft(draftKey, draftRef.current);
+        setDraftStatus("");
+      }
       pending.current = null;
       setRetry(false);
       await refresh();
@@ -239,7 +352,7 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
       void sendOrder();
       return;
     }
-    if (!lines.length) return;
+    if (staleDraft || !lines.length) return;
     setError("");
     setReview({ items: lines, currency: menu?.currency || "COP", subtotal: total, total, shipping: 0, shippingPending: false, fulfillment: menu?.tableName ?? "Pedido en mesa" });
   }
@@ -274,6 +387,25 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
       )}
       {chatOpened && <TableChat api={`${api}/chat`} open={showChat && Boolean(menu)} onUnread={markUnread} />}
       <section hidden={showChat && Boolean(menu)} ref={menuSection} className="mx-auto max-w-4xl px-3 py-4 sm:px-5 sm:py-5">
+        {staff && menu?.openBill && <details open className="mb-4 rounded-2xl border border-emerald-200 bg-white">
+          <summary className="cursor-pointer rounded-2xl px-4 py-3 text-sm font-bold text-emerald-950">
+            Comanda abierta #{menu.openBill.id.slice(0, 8).toUpperCase()} · {menu.openBill.rounds.length} {menu.openBill.rounds.length === 1 ? "tanda" : "tandas"}
+          </summary>
+          <div className="space-y-2 px-4 pb-4">
+            {menu.openBill.requested && <p className="text-sm font-medium text-amber-900">La mesa pidió la cuenta.</p>}
+            <ol aria-label="Tandas enviadas" className="grid max-h-56 gap-2 overflow-y-auto sm:grid-cols-2">
+              {menu.openBill.rounds.map((round, index) => (
+                <li key={round.id} className="rounded-lg bg-stone-100 p-2.5 text-sm">
+                  <div className="flex flex-wrap justify-between gap-1 font-semibold">
+                    <span>Tanda {index + 1}</span><span className="text-xs text-emerald-900">{roundLabels[round.status]}</span>
+                  </div>
+                  <ul className="mt-1 space-y-0.5">{round.items.map((item, i) => <li key={i}>{item}</li>)}</ul>
+                  {round.observations && <p className="mt-1 whitespace-pre-wrap text-xs text-amber-900">{round.observations}</p>}
+                </li>
+              ))}
+            </ol>
+          </div>
+        </details>}
         {orderId ? (
           <div className="mx-auto my-8 max-w-md space-y-4 rounded-2xl border border-emerald-200 bg-white p-6">
             <CheckCircle2 className="size-7 text-emerald-700" />
@@ -334,14 +466,14 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
                             {!product.order_options?.length && <div className="flex items-center gap-1" aria-label={`Cantidad de ${product.name}`}>
                               <button type="button" aria-label={`Quitar una unidad de ${product.name}`} disabled={!quantity || busy || retry} onClick={() => removeFromCart(product.id)} className="grid size-11 place-items-center rounded-lg border border-stone-200 disabled:opacity-35"><Minus className="size-4" /></button>
                               <span className="w-6 text-center text-sm font-semibold">{quantity}</span>
-                              <button type="button" aria-label={`Agregar una unidad de ${product.name}`} disabled={!remaining.get(product.id) || busy || retry} onClick={() => addToCart(product.id, 1, [])} className="grid size-11 place-items-center rounded-lg bg-emerald-900 text-white disabled:opacity-35"><Plus className="size-4" /></button>
+                              <button type="button" aria-label={`Agregar una unidad de ${product.name}`} disabled={!remaining.get(product.id) || busy || retry || staleDraft} onClick={() => addToCart(product.id, 1, [])} className="grid size-11 place-items-center rounded-lg bg-emerald-900 text-white disabled:opacity-35"><Plus className="size-4" /></button>
                             </div>}
                           </div>
                           {product.order_options?.length ? (
                             <details className="mt-2">
                               <summary className="cursor-pointer py-2 text-sm font-semibold text-emerald-900">Elegir opciones {quantity > 0 ? `· ${quantity} en el carrito` : ""}</summary>
                               <ProductOrderPicker options={product.order_options} basePrice={product.price} currency={menu.currency}
-                                busy={busy || retry} available={remaining.get(product.id)} label="Agregar al carrito"
+                                busy={busy || retry || staleDraft} available={remaining.get(product.id)} label="Agregar al carrito"
                                 onAdd={(count, ids) => addToCart(product.id, count, ids)} />
                             </details>
                           ) : null}
@@ -378,6 +510,8 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
         <footer className="sticky bottom-0 z-20 border-t border-stone-200 bg-white px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_20px_#0000000a] sm:px-5">
           <div className="mx-auto max-w-4xl space-y-2">
             {error && <p className="text-sm text-red-800" role="alert">{error}</p>}
+            {staleDraft && !retry && <p className="text-sm text-amber-900" role="status">La comanda de este borrador se cerró. Vacía el carrito para empezar otro pedido.</p>}
+            {draftStatus && <p className="text-xs font-medium text-emerald-900" role="status">{draftStatus}</p>}
             {changed && !retry && <p className="text-sm text-amber-900" role="status">El menú cambió. El total refleja las unidades y opciones disponibles.</p>}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p role="status" className="text-sm"><span className="block text-stone-600">{count} {count === 1 ? "unidad" : "unidades"}</span><strong>{formatMoney(total, menu?.currency)}</strong></p>
@@ -389,9 +523,9 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
                 {billClosed ? (staff
                   ? <Link href={tablesHref} className="inline-flex min-h-11 items-center rounded-lg border border-emerald-800 px-3 font-semibold">Elegir mesa</Link>
                   : <button type="button" onClick={() => { rememberBill(""); setError(""); }} className="min-h-11 rounded-lg border border-emerald-800 px-3 font-semibold">Empezar nueva comanda</button>
-                ) : <button type="button" onClick={reviewOrder} disabled={busy || (!retry && !count)} className="flex min-h-11 items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-45">
+                ) : <button type="button" onClick={reviewOrder} disabled={busy || (!retry && (staleDraft || !count))} className="flex min-h-11 items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-45">
                   <ShoppingBag className="size-4" />
-                  {busy ? "Enviando…" : retry ? "Reintentar envío" : tableBillId ? "Revisar productos para agregar" : "Revisar pedido"}
+                  {busy ? "Enviando…" : retry ? "Reintentar envío" : expectedBillId ? "Revisar productos para agregar" : "Revisar pedido"}
                 </button>}
               </div>
             </div>
@@ -414,7 +548,7 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
           review={review}
           observations={observations}
           observationsReadOnly={retry}
-          onObservationsChange={setObservations}
+          onObservationsChange={(note) => { setObservations(note); saveDraft(cart, note); }}
           busy={busy}
           error={error}
           onBack={() => setReview(null)}

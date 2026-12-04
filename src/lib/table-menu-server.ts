@@ -3,6 +3,7 @@ import { cartItemKey, resolveOrderItem, type CartItem, type OrderItem } from "./
 import { invalidOrderObservations, parseOrderObservations } from "./order-observations";
 import { maxOptionNameLength, orderableQuantity, readOptionIds, type ProductOption } from "./product-options";
 import { activeTableQuery, tableIdPattern as uuid, type ActiveTable } from "./restaurant-table";
+import { validDraftVersion, writeStaffDraft } from "./staff-table-draft-server";
 import { appendTableBillRound, lockOpenTableBill } from "./table-bills-server";
 
 type Product = { id: string; name: string; price: string; stock: number; track_stock: boolean; order_options: ProductOption[] };
@@ -40,10 +41,11 @@ export async function submitTableMenuRound(tableId: string, request: Request, st
   const observations = parseOrderObservations(body?.observations);
   if (observations === undefined) return { kind: "invalid", status: 400, error: invalidOrderObservations } as const;
   const requestId: unknown = body?.requestId;
+  const draftVersion: unknown = staff ? body?.draftVersion : undefined;
   const expectedBill: unknown = body?.tableBillId;
   const requested: unknown = body?.items;
   const selections = Array.isArray(requested) && requested.length <= 50 ? requested.map(readSelection) : [];
-  if (typeof requestId !== "string" || !uuid.test(requestId) ||
+  if (typeof requestId !== "string" || !uuid.test(requestId) || (draftVersion !== undefined && !validDraftVersion(draftVersion)) ||
       (expectedBill !== undefined && (typeof expectedBill !== "string" || !uuid.test(expectedBill))) ||
       !selections.length || selections.some((item) => item === null)) {
     return { kind: "invalid", status: 400, error: "Revisa la cantidad de los productos del pedido." } as const;
@@ -71,6 +73,14 @@ export async function submitTableMenuRound(tableId: string, request: Request, st
     if (existing) return existing.owned ? {
       kind: "existing", orderId: existing.id, total: Number(existing.total), isBill: existing.is_table_bill, requestId: roundRequestId,
     } as const : { kind: "conflict" } as const;
+    if (staff && typeof draftVersion === "number") {
+      const newer = await client.query(
+        `SELECT 1 FROM staff_table_drafts WHERE table_id = $1 AND user_id = $2
+           AND (version > $3 OR (version = $3 AND payload IS NULL))`,
+        [table.id, staff.id, draftVersion],
+      );
+      if (newer.rowCount) return { kind: "draft_changed" } as const;
+    }
     const openBill = await lockOpenTableBill(client, table.id);
     if (expectedBill && openBill?.id !== expectedBill.toLowerCase()) return { kind: "closed" } as const;
     const currency = openBill?.currency ?? (table.currency || "COP");
@@ -99,6 +109,9 @@ export async function submitTableMenuRound(tableId: string, request: Request, st
       observations, notifyPanel: !table.demo_profile, staff,
     });
     if (round.kind !== "added") return { kind: "changed" } as const;
+    if (staff && typeof draftVersion === "number") {
+      await writeStaffDraft(client, table.id, staff.id, { version: draftVersion, draft: null }, true);
+    }
     return { ...round, kind: "created", table, isBill: true, requestId: roundRequestId } as const;
   });
 }

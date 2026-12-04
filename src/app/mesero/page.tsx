@@ -1,15 +1,19 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ArrowRight, ClipboardList, LogOut } from "lucide-react";
+import { ClipboardList, LogOut } from "lucide-react";
+import DiningRoom from "@/components/DiningRoom";
 import LoginForm from "@/components/LoginForm";
 import SessionIdentity from "@/components/SessionIdentity";
+import StaffTableHistory from "@/components/StaffTableHistory";
 import TableBillsPanel from "@/components/TableBillsPanel";
 import TableMenu from "@/components/TableMenu";
 import { clearSessionCookie, getSessionUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { tableIdPattern } from "@/lib/restaurant-table";
 import { staffModules } from "@/lib/staff-modules";
+import type { StaffDiningTable } from "@/lib/staff-table-draft";
+import { readStaffDraft } from "@/lib/staff-table-draft-server";
 import { requireTableOrderingBusiness, staffDestination } from "@/lib/tenant";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +33,7 @@ async function signOut() {
 }
 
 export default async function StaffPage({ searchParams }: {
-  searchParams: Promise<{ mesa?: string; comanda?: string; businessId?: string }>;
+  searchParams: Promise<{ mesa?: string; comanda?: string; businessId?: string; vista?: string; actor?: string; pagina?: string }>;
 }) {
   const params = await searchParams;
   const businessId = idParam(params.businessId);
@@ -67,20 +71,26 @@ export default async function StaffPage({ searchParams }: {
   const canManageBills = user.role !== "staff";
   const identity = { name: user.name || user.email, role: user.role === "staff" ? staffModules.waiter.label
     : user.role === "superadmin" ? "Superadministrador" : "Administrador" };
-  const { rows: tables } = await query<{ id: string; name: string; billId: string | null }>(
-    `SELECT t.id, t.name, o.id AS "billId"
+  const showHistory = params.vista === "historial";
+  const requestedPage = Number(params.pagina);
+  const historyPage = Number.isSafeInteger(requestedPage) && Number.isSafeInteger(requestedPage * 20) && requestedPage > 0 ? requestedPage - 1 : 0;
+  const tables = showHistory ? [] : (await query<StaffDiningTable>(
+    `SELECT t.id, t.name, o.id AS "billId", o.bill_requested_at IS NOT NULL AS requested, d.payload IS NOT NULL AS "hasDraft",
+       EXISTS (SELECT 1 FROM table_bill_rounds r WHERE r.order_id = o.id AND r.staff_user_id = $2 AND r.status <> 'cancelled') AS attended
      FROM restaurant_tables t LEFT JOIN orders o ON o.restaurant_table_id = t.id
        AND o.is_table_bill AND o.paid_at IS NULL AND o.status <> 'cancelled'
-     WHERE t.business_id = $1 AND t.active`, [business.id],
-  );
+     LEFT JOIN staff_table_drafts d ON d.table_id = t.id AND d.user_id = $2
+     WHERE t.business_id = $1 AND t.active`, [business.id, user.userId],
+  )).rows;
   tables.sort((a, b) => a.name.localeCompare(b.name, "es", { numeric: true }));
   const tableId = idParam(params.mesa);
   const focusId = idParam(params.comanda);
   const selected = tables.find((table) => table.id === tableId);
   if (selected) {
     const expectedBill = focusId || selected.billId || "";
+    const initialDraft = await readStaffDraft(selected.id, user.userId);
     return <TableMenu key={`${selected.id}:${expectedBill}`} tableId={selected.id} initialBillId={expectedBill} startFresh={false}
-      staff={{ businessId: business.id, tableName: selected.name, canManageBills, identity }} />;
+      staff={{ businessId: business.id, userId: user.userId, tableName: selected.name, canManageBills, identity, initialDraft }} />;
   }
 
   const staffHome = `/mesero?businessId=${business.id}`;
@@ -98,24 +108,16 @@ export default async function StaffPage({ searchParams }: {
             <form action={signOut}><button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-700 px-3 text-sm font-semibold"><LogOut className="size-4" /> Salir</button></form>
           </div>
         </header>
-        <section aria-labelledby="staff-tables" className="space-y-3">
-          <h2 id="staff-tables" className="text-lg font-bold">Elige una mesa</h2>
+        <nav aria-label="Vistas de atención" className="flex flex-wrap gap-2">
+          <Link href={staffHome} aria-current={showHistory ? undefined : "page"} className="inline-flex min-h-11 items-center rounded-lg border border-slate-700 px-3 text-sm font-semibold aria-[current=page]:border-emerald-500 aria-[current=page]:text-emerald-200">Salón</Link>
+          <Link href={`${staffHome}&vista=historial`} aria-current={showHistory ? "page" : undefined} className="inline-flex min-h-11 items-center rounded-lg border border-slate-700 px-3 text-sm font-semibold aria-[current=page]:border-emerald-500 aria-[current=page]:text-emerald-200">Historial de atención</Link>
+        </nav>
+        {showHistory ? <StaffTableHistory businessId={business.id} userId={canManageBills ? null : user.userId}
+          actor={canManageBills ? idParam(params.actor) : ""} page={historyPage} /> : <section aria-labelledby="staff-tables" className="space-y-3">
           {params.mesa && <p role="status" className="rounded-lg border border-amber-900 p-3 text-sm text-amber-200">Esta mesa ya no está disponible. Elige otra mesa.</p>}
-          {tables.length === 0 && <p className="text-sm text-slate-400">El restaurante todavía no tiene mesas activas.</p>}
-          <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-            {tables.map((table) => (
-              <li key={table.id} className="min-w-0">
-                <Link prefetch={false} href={`${staffHome}&mesa=${table.id}${table.billId ? `&comanda=${table.billId}` : ""}`}
-                  className="flex h-full min-h-20 items-center justify-between gap-2 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 hover:border-emerald-500">
-                  <span className="min-w-0"><span className="block font-bold [overflow-wrap:anywhere]">{table.name}</span>
-                    <span className="text-xs text-emerald-300">{table.billId ? "Agregar tanda" : "Tomar pedido"}</span></span>
-                  <ArrowRight className="size-4 shrink-0 text-emerald-300" aria-hidden="true" />
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </section>
-        {canManageBills && <div className="space-y-3 border-t border-slate-800 pt-5">
+          <DiningRoom tables={tables} home={staffHome} />
+        </section>}
+        {canManageBills && !showHistory && <div className="space-y-3 border-t border-slate-800 pt-5">
           <h2 className="text-lg font-bold">Comandas y cobros</h2>
           <TableBillsPanel key={focusId} businessId={business.id} focusId={focusId} showTakeOrder={false} />
         </div>}

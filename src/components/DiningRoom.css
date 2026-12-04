@@ -1,0 +1,78 @@
+.staff-room {
+  overflow: hidden;
+  border: 1px solid #254439;
+  border-radius: 1.25rem;
+  background:
+    radial-gradient(ellipse at 8% 0%, #163d30, transparent 52%),
+    radial-gradient(circle, #365449 1px, transparent 1px) 0 0 / 21px 21px,
+    #101e1a;
+}
+
+.staff-room-card {
+  --surface: #233b32;
+  --edge: #55776a;
+  --ink: #bbd2c9;
+  position: relative;
+  display: block;
+  height: 100%;
+  border: 1px solid #354e43;
+  border-radius: .95rem;
+  background: linear-gradient(180deg, #1b3229, #16241f);
+  outline-offset: 3px;
+}
+
+.staff-room-card[data-state="occupied"] {
+  --surface: #174b38;
+  --edge: #479b76;
+  --ink: #a2efc5;
+}
+
+.staff-room-card[data-state="attention"] {
+  --surface: #50422c;
+  --edge: #a58b59;
+  --ink: #f6db9e;
+}
+
+.staff-room-card:focus-visible { outline: 2px solid #99e3c5; }
+.staff-room-card:hover { border-color: var(--edge); }
+
+.staff-room-table {
+  position: relative;
+  display: block;
+  width: min(88px, 70%);
+  height: 69px;
+  margin: .6rem auto .25rem;
+  color: var(--edge);
+}
+
+.staff-room-top {
+  position: absolute;
+  inset: 12px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  border: 1px solid currentColor;
+  border-radius: 11px;
+  background: linear-gradient(135deg, var(--surface), #172820);
+  box-shadow: 0 3px 0 #0c1a14, inset 0 0 0 3px #ffffff0c;
+}
+
+.staff-room-top span { width: 11px; height: 11px; border: 1px solid currentColor; border-radius: 50%; opacity: .48; }
+.staff-room-table i { position: absolute; border: 1px solid currentColor; border-radius: 3px; background: var(--surface); }
+.staff-room-chair-top, .staff-room-chair-bottom { left: calc(50% - 11px); width: 22px; height: 8px; }
+.staff-room-chair-top { top: 0; }
+.staff-room-chair-bottom { bottom: 0; }
+.staff-room-chair-left, .staff-room-chair-right { top: calc(50% - 11px); width: 8px; height: 22px; }
+.staff-room-chair-left { left: 0; }
+.staff-room-chair-right { right: 0; }
+
+.staff-room-status { display: flex; align-items: center; gap: .375rem; color: var(--ink); font-size: .75rem; line-height: 1.25; min-height: 1.25rem; }
+.staff-room-status > span { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .staff-room-card { transition: transform 180ms ease, border-color 180ms ease; animation: staff-room-arrive 320ms ease both; animation-delay: var(--entrance); }
+  .staff-room-card:hover { transform: translateY(-3px); }
+  .staff-room-table { transition: transform 220ms ease; }
+  .staff-room-card:hover .staff-room-table, .staff-room-card:focus-visible .staff-room-table { transform: translateY(-2px) scale(1.05); }
+  @keyframes staff-room-arrive { from { opacity: 0; translate: 0 8px; } to { opacity: 1; translate: 0 0; } }
+}
