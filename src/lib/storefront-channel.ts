@@ -1,4 +1,5 @@
 import type { OutboundUiMessage } from "./whatsapp";
+import type { StorefrontCatalogView } from "./storefront-catalog";
 
 export const tableChatPrefix = "web:mesa-chat:";
 
@@ -24,7 +25,7 @@ export function storefrontCheckoutAction(action?: string) {
 
 export type StorefrontMessageUi = Partial<Pick<
   OutboundUiMessage, "text" | "imageUrl" | "buttons" | "list" | "ctaUrl" | "documentUrl" | "documentFilename"
->> & { receiptId?: string };
+>> & { receiptId?: string; catalog?: StorefrontCatalogView };
 
 export type StorefrontCatalogPhoto = {
   imageUrl: string | null;

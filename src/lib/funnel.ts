@@ -21,6 +21,7 @@ import {
   type TransferProvider,
 } from "./payment-methods";
 import { isStorefrontPhone, storefrontCheckoutAction, storefrontReply, type StorefrontMessageUi } from "./storefront-channel";
+import { groupStorefrontProducts, readStorefrontCategoryAction, storefrontCategoryAction, type StorefrontCatalogView } from "./storefront-catalog";
 import {
   calculateDeliveryRoute,
   calculateDistanceShippingCost,
@@ -634,7 +635,8 @@ export async function processInboundMessage(
   const replies: OutboundUiMessage[] = [];
   const emit = async (
     promise: Promise<OutboundUiMessage & { waMessageId?: string }>,
-    persistMenu = true
+    persistMenu = true,
+    catalog?: StorefrontCatalogView,
   ) => {
     const out = await promise;
     const optionItems = out.buttons?.length
@@ -671,7 +673,7 @@ export async function processInboundMessage(
       msgType: out.msgType,
       content: `${out.text}${optionSummary}${errorNote}`,
       waMessageId: out.waMessageId,
-      ui: input.storefront ? storefrontReply(out) : undefined,
+      ui: input.storefront ? { ...storefrontReply(out), ...(catalog ? { catalog } : {}) } : undefined,
     });
     if (persistMenu) {
       await query(
@@ -1595,7 +1597,54 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
-  // 2. Categoría elegida -> Lista de productos desde PostgreSQL
+  // 2. Carta agrupada en la tienda web. WhatsApp conserva sus listas nativas.
+  const categoryAction = input.storefront ? readStorefrontCategoryAction(input.interactiveId) : null;
+  if (input.storefront && (input.interactiveId === "CAT_FISICO" || categoryAction)) {
+    if (business.enable_physical === false) {
+      await sendWelcome();
+      return { session, replies };
+    }
+
+    const { rows: products } = await query<Pick<ProductRow, "id" | "name" | "price" | "short_desc" | "image_url"> & { menu_category: string | null }>(
+      `SELECT id, name, price, short_desc, image_url, menu_category FROM products
+       WHERE business_id = $1 AND active AND type = 'fisico' AND (NOT track_stock OR stock > 0)
+       ORDER BY created_at, id`, [business.id],
+    );
+    const grouped = groupStorefrontProducts(products);
+    const categories = [...grouped.values()].map(group => group.category);
+    const selected = categoryAction ? grouped.get(categoryAction.key) : undefined;
+    const catalog = { categories, selectedKey: selected?.category.key ?? null };
+    const cart = { id: "CARRITO_VER", title: "Ver carrito" };
+    await updateSession(session.id, { step: "CATALOGO", selectedProductId: null });
+
+    if (!selected) {
+      const text = categories.length === 0 ? "Por ahora no hay productos físicos disponibles."
+        : categoryAction ? "Esa categoría ya no tiene productos disponibles. Elige otra categoría." : "*Carta de la tienda*\nElige una categoría para ver sus productos.";
+      await emit(sendWhatsAppButtons(waConfig, input.fromPhone, text, categories.length === 0
+        ? [{ id: "VOLVER_INICIO", title: "Volver al menú" }]
+        : session.cart_items.length ? [cart] : []), true, catalog);
+      return { session, replies };
+    }
+
+    const pageSize = 7;
+    const pages = Math.ceil(selected.products.length / pageSize);
+    const page = Math.min(categoryAction?.page ?? 0, pages - 1);
+    const { key, name } = selected.category;
+    const rows = selected.products.slice(page * pageSize, (page + 1) * pageSize).map(product => ({
+      id: `PROD_${product.id}`,
+      title: product.name,
+      description: `${formatMoney(product.price, business.currency)} · ${product.short_desc}`,
+    }));
+    if (page > 0) rows.push({ id: storefrontCategoryAction(key, page - 1), title: "Anterior", description: "Ver la página anterior" });
+    if (page + 1 < pages) rows.push({ id: storefrontCategoryAction(key, page + 1), title: "Siguiente", description: "Ver más productos de esta categoría" });
+    if (session.cart_items.length) rows.push({ ...cart, description: "Revisar productos y subtotal" });
+
+    const heading = pages > 1 ? `${name} · Página ${page + 1} de ${pages}` : name;
+    await emit(sendWhatsAppList(waConfig, input.fromPhone, `*${heading}*`, "Ver productos", name, rows), true, catalog);
+    return { session, replies };
+  }
+
+  // Listas de WhatsApp y sesiones web iniciadas con la paginación anterior.
   const physicalCatalog = /^CAT_FISICO(?:_P_(\d{1,6}))?$/.exec(input.interactiveId ?? "");
   if (input.interactiveId === "CAT_DIGITAL" || physicalCatalog) {
     const typeFilter = input.interactiveId === "CAT_DIGITAL" ? "digital" : "fisico";

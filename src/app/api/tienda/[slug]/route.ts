@@ -9,6 +9,7 @@ import { readCheckoutReview, reviewAction } from "@/lib/order-review";
 import { linkOrderReceipt, notifyOrderReceipt } from "@/lib/panel-push";
 import { orderableQuantity, readOptionIds, type ProductOption } from "@/lib/product-options";
 import type { StorefrontCatalogPhoto } from "@/lib/storefront-channel";
+import { canSwitchStorefrontCategory, catalogImageUrl, readStorefrontCategoryAction } from "@/lib/storefront-catalog";
 import { storefrontBusiness, storefrontIdentity, type StorefrontIdentity } from "@/lib/storefront-server";
 
 type Context = { params: Promise<{ slug: string }> };
@@ -30,8 +31,7 @@ async function readCatalogPhotos(businessId: string, step: string, actions: stri
   );
   const photos: Record<string, StorefrontCatalogPhoto> = {};
   for (const row of rows) {
-    const url = row.image_url?.trim();
-    const imageUrl = url && /^(?:https?:\/\/|\/(?![\/\\]))/i.test(url) ? url : null;
+    const imageUrl = catalogImageUrl(row.image_url);
     const fallbackUrl = isProductCatalog ? demoProductImages.get(row.name) ?? null : null;
     if (imageUrl || fallbackUrl) photos[`${prefix}${row.id}`] = { imageUrl, fallbackUrl };
   }
@@ -210,7 +210,10 @@ export async function POST(request: Request, { params }: Context) {
     }
     const review = session && readCheckoutReview(session.step, session.captured_data?._order_review);
     const canReview = review && (interactiveId === reviewAction(review.id, "ENVIAR") || interactiveId === reviewAction(review.id, "VOLVER"));
-    if (interactiveId && !repeat && (session?.bot_paused || (!canReview && !session?.captured_data?._options?.some(({ id }) => id === interactiveId)))) {
+    const canBrowseCatalog = business.enable_physical !== false && canSwitchStorefrontCategory(session?.step) &&
+      (interactiveId === "CAT_FISICO" || readStorefrontCategoryAction(interactiveId)?.page === 0);
+    const isCurrentAction = session?.captured_data?._options?.some(({ id }) => id === interactiveId);
+    if (interactiveId && !repeat && (session?.bot_paused || (!canReview && !canBrowseCatalog && !isCurrentAction))) {
       return NextResponse.json({ error: "Esta opción ya cambió. Vuelve a elegir en el chat." }, { status: 409 });
     }
     if (body?.observations !== undefined) {
