@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, CheckCircle2, MessageSquare, Minus, Plus, Search, ShoppingBag } from "lucide-react";
+import { ArrowLeft, CheckCircle2, MessageSquare, Minus, Plus, Search, ShoppingBag, Trash2 } from "lucide-react";
 import { formatMoney } from "@/lib/currency";
 import { getMenuCategory, menuCategories, menuCategoryKey } from "@/lib/menu-categories";
 import { cartItemKey, itemSubtotal, orderItemKey, orderItemLabel, resolveOrderItem, type CartItem } from "@/lib/order-items";
@@ -11,6 +11,7 @@ import { orderableQuantity, type ProductOption } from "@/lib/product-options";
 import OrderReviewDialog from "@/components/OrderReviewDialog";
 import ProductOrderPicker from "@/components/ProductOrderPicker";
 import SessionIdentity, { type SessionIdentityDetails } from "@/components/SessionIdentity";
+import StorefrontDialog from "@/components/StorefrontDialog";
 import TableChat from "@/components/TableChat";
 
 type Menu = {
@@ -31,6 +32,8 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
   const api = staff ? `/api/client/comandas/tandas/${tableId}?businessId=${staff.businessId}` : `/api/mesa/${encodeURIComponent(tableId)}`;
   const [menu, setMenu] = useState<Menu | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [cartReset, setCartReset] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState("");
   const [search, setSearch] = useState("");
   const [orderId, setOrderId] = useState("");
@@ -164,6 +167,15 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
       return all || item.quantity === 1 ? [] : [{ ...item, quantity: item.quantity - 1 }];
     }));
     setError("");
+  }
+
+  function clearCart() {
+    if (busy || retry) return;
+    setCart([]);
+    setCartReset((current) => current + 1);
+    setObservations("");
+    setError("");
+    setConfirmClear(false);
   }
 
   function selectCategory(key: string) {
@@ -305,7 +317,7 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
                 <h2 className="mb-3 font-serif text-2xl font-semibold [overflow-wrap:anywhere]">{searchKey ? "Resultados de búsqueda" : currentCategory?.label ?? "Menú"}</h2>
                 {!currentCategory && <p className="text-sm text-stone-600">No hay productos disponibles en este momento.</p>}
                 {searchKey && currentCategory && !visibleProducts?.length && <p className="text-sm text-stone-600">No encontramos productos con esa búsqueda.</p>}
-                <ul className="grid gap-3 sm:grid-cols-2">
+                <ul key={cartReset} className="grid gap-3 sm:grid-cols-2">
                   {visibleProducts?.map((product) => {
                     const quantity = lines.filter((line) => line.productId === product.id).reduce((sum, line) => sum + line.quantity, 0);
                     return (
@@ -368,17 +380,34 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
             {error && <p className="text-sm text-red-800" role="alert">{error}</p>}
             {changed && !retry && <p className="text-sm text-amber-900" role="status">El menú cambió. El total refleja las unidades y opciones disponibles.</p>}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-sm"><span className="block text-stone-600">{count} {count === 1 ? "unidad" : "unidades"}</span><strong>{formatMoney(total, menu?.currency)}</strong></p>
-              {billClosed ? (staff
-                ? <Link href={tablesHref} className="inline-flex min-h-11 items-center rounded-lg border border-emerald-800 px-3 font-semibold">Elegir mesa</Link>
-                : <button type="button" onClick={() => { rememberBill(""); setError(""); }} className="min-h-11 rounded-lg border border-emerald-800 px-3 font-semibold">Empezar nueva comanda</button>
-              ) : <button type="button" onClick={reviewOrder} disabled={busy || (!retry && !count)} className="flex min-h-11 items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-45">
-                <ShoppingBag className="size-4" />
-                {busy ? "Enviando…" : retry ? "Reintentar envío" : tableBillId ? "Revisar productos para agregar" : "Revisar pedido"}
-              </button>}
+              <p role="status" className="text-sm"><span className="block text-stone-600">{count} {count === 1 ? "unidad" : "unidades"}</span><strong>{formatMoney(total, menu?.currency)}</strong></p>
+              <div className="flex flex-wrap items-center gap-2">
+                {cart.length > 0 && <button type="button" disabled={busy || retry} onClick={() => setConfirmClear(true)}
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-stone-300 px-3 text-sm font-semibold text-rose-800 hover:bg-rose-50 disabled:opacity-45">
+                  <Trash2 className="size-4" aria-hidden="true" /> Vaciar carrito
+                </button>}
+                {billClosed ? (staff
+                  ? <Link href={tablesHref} className="inline-flex min-h-11 items-center rounded-lg border border-emerald-800 px-3 font-semibold">Elegir mesa</Link>
+                  : <button type="button" onClick={() => { rememberBill(""); setError(""); }} className="min-h-11 rounded-lg border border-emerald-800 px-3 font-semibold">Empezar nueva comanda</button>
+                ) : <button type="button" onClick={reviewOrder} disabled={busy || (!retry && !count)} className="flex min-h-11 items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-45">
+                  <ShoppingBag className="size-4" />
+                  {busy ? "Enviando…" : retry ? "Reintentar envío" : tableBillId ? "Revisar productos para agregar" : "Revisar pedido"}
+                </button>}
+              </div>
             </div>
           </div>
         </footer>
+      )}
+      {confirmClear && (
+        <StorefrontDialog title="¿Vaciar carrito?" onClose={() => setConfirmClear(false)}>
+          <div className="space-y-4 p-4">
+            <p className="text-sm text-slate-700">Se quitarán todos los productos que tienes en el carrito.</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" onClick={() => setConfirmClear(false)} className="min-h-11 rounded-lg border border-stone-300 px-3 text-sm font-semibold">Conservar carrito</button>
+              <button type="button" onClick={clearCart} className="min-h-11 rounded-lg bg-rose-800 px-3 text-sm font-semibold text-white hover:bg-rose-900">Vaciar carrito</button>
+            </div>
+          </div>
+        </StorefrontDialog>
       )}
       {review && (
         <OrderReviewDialog
