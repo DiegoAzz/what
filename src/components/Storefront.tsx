@@ -18,7 +18,7 @@ import InvoicePreviewDialog from "@/components/InvoicePreviewDialog";
 import ProductOrderPicker from "@/components/ProductOrderPicker";
 import StorefrontDialog from "@/components/StorefrontDialog";
 import { StorefrontCategoryGallery, StorefrontCategoryPicker } from "@/components/StorefrontCategories";
-import { orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
+import { checkoutTableStep, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { paymentMethodLabel, type PaymentMethod, type TransferProvider } from "@/lib/payment-methods";
 import type { StorefrontCatalogPhoto, StorefrontMessageUi } from "@/lib/storefront-channel";
 import { canSwitchStorefrontCategory, readStorefrontCategoryAction, storefrontCategoryAction, type StorefrontCategory } from "@/lib/storefront-catalog";
@@ -464,6 +464,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   const typing = pendingChat?.typing ?? false;
   const latestId = messages?.at(-1)?.id;
   const activeMessageId = activeMessage?.id;
+  const tableMenuId = chat?.step === checkoutTableStep ? activeMessageId : undefined;
   const recentCatalog = chat?.messages.findLast(message => message.ui_payload?.catalog);
   const catalog = recentCatalog?.ui_payload?.catalog;
   const categoryPicker = !chat?.paused && canSwitchStorefrontCategory(chat?.step) && catalog?.categories.length ? catalog : null;
@@ -480,13 +481,13 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   useLayoutEffect(() => {
     const viewport = scroll.current;
     if (!viewport) return;
-    const catalog = viewport.querySelector("[data-current-catalog]");
-    if (catalog) {
-      viewport.scrollTop += catalog.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 12;
+    const menu = viewport.querySelector("[data-current-catalog], [data-current-table-menu]");
+    if (menu) {
+      viewport.scrollTop += menu.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 12;
     } else {
       viewport.scrollTop = viewport.scrollHeight;
     }
-  }, [latestId, activeMessageId, catalogMessageId, panel, typing]);
+  }, [latestId, activeMessageId, catalogMessageId, tableMenuId, panel, typing]);
 
   const pendingDemoOrder = demo && chat?.orders.find((order) => order.status === "pending" && !order.paid_at);
   const reservationHref = reservationsEnabled ? `/tienda/${encodeURIComponent(slug)}/reservar` : null;
@@ -703,8 +704,11 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                 const own = message.sender === "customer";
                 const ui = message.ui_payload;
                 const showGallery = message.id === galleryId && categoryPicker;
+                const choosingTable = message.id === tableMenuId;
                 return (
-                  <article key={message.id} data-current-catalog={message.id === catalogMessageId ? "true" : undefined} className={`${showGallery ? "w-full" : "w-fit max-w-[95%] sm:max-w-[83%]"} rounded-xl px-3 py-2.5 text-sm ${own ? "ml-auto bg-[#244357] text-white" : "border border-stone-200 bg-white"}`}>
+                  <article key={message.id} data-current-catalog={message.id === catalogMessageId ? "true" : undefined}
+                    data-current-table-menu={choosingTable ? "true" : undefined}
+                    className={`${showGallery ? "w-full" : choosingTable && ui?.list ? "w-full max-w-lg" : "w-fit max-w-[95%] sm:max-w-[83%]"} rounded-xl px-3 py-2.5 text-sm ${own ? "ml-auto bg-[#244357] text-white" : "border border-stone-200 bg-white"}`}>
                     {message.sender === "human" && <p className="mb-1 text-xs font-semibold text-sky-900">Asesor</p>}
                     {ui?.imageUrl && (
                       /* eslint-disable-next-line @next/next/no-img-element */
@@ -720,7 +724,8 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                     {ui?.documentUrl && /^https?:\/\//.test(ui.documentUrl) && <a href={ui.documentUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block text-sm font-semibold text-sky-800 underline">{ui.documentFilename || "Abrir documento"}</a>}
                     {ui?.ctaUrl && /^https?:\/\//.test(ui.ctaUrl.url) && <a href={ui.ctaUrl.url} className="mt-2 inline-block text-sm font-semibold text-sky-800 underline">{ui.ctaUrl.label}</a>}
                     {message.id === activeMessage?.id && (
-                      <div className="mt-3 grid gap-2">
+                      <div role={choosingTable ? "group" : undefined} aria-label={choosingTable ? "Seleccionar mesa" : undefined}
+                        className={`mt-3 grid gap-2 ${choosingTable && ui?.list ? "grid-cols-2 sm:grid-cols-3" : ""}`}>
                         {ui?.buttons?.filter(({ id }) => activeActionIds.has(id) && !id.startsWith("CARRITO_CANTIDAD_")).map(({ id, title }) => id.startsWith("CARRITO_SUMAR_") ? (
                           <ProductOrderPicker key={id} label={title} busy={busy} currency={currency}
                             options={chat?.selectedProduct?.options} basePrice={chat?.selectedProduct?.price} available={chat?.selectedProduct?.available}

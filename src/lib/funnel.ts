@@ -11,7 +11,8 @@ import { maxOrderCents, orderableQuantity, readOptionIds, type ProductOption } f
 import { inboxReplyMessage } from "./inbox-replies";
 import type { InvoiceDetails } from "./invoice-details";
 import { orderReviewStep, readCheckoutReview, reviewAction, type CheckoutReview } from "./order-review";
-import { isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "./order-fulfillment";
+import { checkoutTableStep, isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "./order-fulfillment";
+import { tableIdPattern } from "./restaurant-table";
 import {
   paymentMethodLabel,
   transferProviderLabels,
@@ -233,7 +234,37 @@ const cartButtons = [
 ];
 
 const withoutTableButton = { id: "CHECKOUT_SIN_MESA", title: "Sin mesa" };
-const dineInTablePrompt = "Escribe el número o nombre de tu mesa. Si todavía no tienes mesa, elige «Sin mesa».";
+const tableActionPrefix = "CHECKOUT_ELEGIR_MESA_";
+const tablePagePrefix = "CHECKOUT_MESAS_PAGINA_";
+const tableNameOrder = new Intl.Collator("es", { numeric: true, sensitivity: "base" });
+
+async function sendCheckoutTables(businessId: string, config: WhatsAppSendConfig, phone: string, page = 0, notice = "") {
+  const { rows: tables } = await query<{ id: string; name: string }>(
+    "SELECT id, name FROM restaurant_tables WHERE business_id = $1 AND active",
+    [businessId],
+  );
+  const prefix = notice ? `${notice}\n\n` : "";
+  if (!tables.length) {
+    return sendWhatsAppButtons(config, phone, `${prefix}Puedes continuar sin mesa.`, [withoutTableButton]);
+  }
+
+  tables.sort((a, b) => tableNameOrder.compare(a.name, b.name) || a.id.localeCompare(b.id));
+  // WhatsApp admite diez opciones. En una lista paginada se reservan tres para navegación y Sin mesa.
+  const pageSize = tables.length <= 9 ? 9 : 7;
+  const pages = Math.ceil(tables.length / pageSize);
+  const currentPage = Math.min(page, pages - 1);
+  const offset = currentPage * pageSize;
+  const showFullDescription = config.provider === "meta" && !isStorefrontPhone(phone);
+  const rows = [withoutTableButton, ...tables.slice(offset, offset + pageSize).map(({ id, name }) => ({
+    id: `${tableActionPrefix}${id}`,
+    title: name,
+    ...(showFullDescription && name.length > 24 ? { description: name } : {}),
+  }))];
+  if (currentPage > 0) rows.push({ id: `${tablePagePrefix}${currentPage - 1}`, title: "Mesas anteriores" });
+  if (currentPage + 1 < pages) rows.push({ id: `${tablePagePrefix}${currentPage + 1}`, title: "Más mesas" });
+  const pagination = pages > 1 ? `\nPágina ${currentPage + 1} de ${pages}.` : "";
+  return sendWhatsAppList(config, phone, `${prefix}Elige tu mesa o selecciona «Sin mesa».${pagination}`, "Ver mesas", "Mesas del local", rows);
+}
 
 async function loadCartLines(businessId: string, items: CartItem[], client?: PoolClient, lockStock = false) {
   if (!items.length) return [];
@@ -470,7 +501,7 @@ export async function processInboundMessage(
     "REGISTRAR_CEDULA_ACTUAL",
     "REGISTRAR_CEDULA_CONFIRMAR",
     "CHECKOUT_NOMBRE",
-    "CHECKOUT_MESA",
+    checkoutTableStep,
     "CHECKOUT_NOMBRE_LOCAL",
     "CHECKOUT_NOMBRE_RECOGIDA",
     "CHECKOUT_CORREO",
@@ -490,7 +521,7 @@ export async function processInboundMessage(
     !input.interactiveId &&
     !input.location &&
     !session.bot_paused &&
-    !FREE_TEXT_STEPS.has(session.step) &&
+    (!FREE_TEXT_STEPS.has(session.step) || (session.step === checkoutTableStep && !input.storefront && business.messaging_provider === "twilio")) &&
     savedOptions.length > 0
   ) {
     const numMatch = trimmedText.match(/^(?:opci[oó]n\s*)?(\d{1,2})[\uFE0F\u20E3.]*$/i);
@@ -1844,10 +1875,10 @@ export async function processInboundMessage(
 
   if (input.interactiveId === "CHECKOUT_COMER_LOCAL" && session.step === "CHECKOUT_ENTREGA" && selectedProduct?.type === "fisico") {
     const moved = await query(
-      "UPDATE sessions SET step = 'CHECKOUT_MESA', last_interaction = NOW() WHERE id = $1 AND step = 'CHECKOUT_ENTREGA'",
-      [session.id],
+      "UPDATE sessions SET step = $2, last_interaction = NOW() WHERE id = $1 AND step = 'CHECKOUT_ENTREGA'",
+      [session.id, checkoutTableStep],
     );
-    if (moved.rowCount) await emit(sendWhatsAppButtons(waConfig, input.fromPhone, dineInTablePrompt, [withoutTableButton]));
+    if (moved.rowCount) await emit(sendCheckoutTables(business.id, waConfig, input.fromPhone));
     return { session, replies };
   }
 
@@ -2517,37 +2548,33 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
-  if (session.step === "CHECKOUT_MESA" && selectedProduct?.type === "fisico") {
-    const mesa = !input.interactiveId && !input.location ? textValue.replace(/\s+/g, " ") : "";
-    const withoutTable = input.interactiveId === withoutTableButton.id || mesa.toLowerCase() === "sin mesa";
-    if (withoutTable || mesa) {
-      const captured: Record<string, string> = {};
-      if (!withoutTable) {
-        if (mesa.length > 40 || /[\u0000-\u001f\u007f]/.test(mesa)) {
-          await emit(sendWhatsAppButtons(waConfig, input.fromPhone, `Usa hasta 40 caracteres para identificar la mesa. ${dineInTablePrompt}`, [withoutTableButton]));
-          return { session, replies };
-        }
-        const { rows: [table] } = await query<{ id: string; name: string; active: boolean }>(
-          `SELECT id, name, active FROM restaurant_tables
-           WHERE business_id = $1 AND lower(name) IN (lower($2), lower('Mesa ' || $2))
-           ORDER BY (lower(name) = lower($2)) DESC LIMIT 1`,
-          [business.id, mesa],
-        );
-        if (table && !table.active) {
-          await emit(sendWhatsAppButtons(waConfig, input.fromPhone, `Esa mesa no está disponible. ${dineInTablePrompt}`, [withoutTableButton]));
-          return { session, replies };
-        }
-        captured.mesa = table?.name ?? (/^\d+$/.test(mesa) ? `Mesa ${mesa}` : mesa);
-        if (table) captured._checkout_table_id = table.id;
-      }
-      const moved = await query(
-        `UPDATE sessions SET step = 'CHECKOUT_NOMBRE_LOCAL', captured_data = $2, last_interaction = NOW()
-         WHERE id = $1 AND step = 'CHECKOUT_MESA'`,
-        [session.id, JSON.stringify(captured)],
-      );
-      if (moved.rowCount) await emit(sendWhatsAppText(waConfig, input.fromPhone, "¿A qué nombre dejamos el pedido para comer en el local?"));
+  if (session.step === checkoutTableStep && selectedProduct?.type === "fisico") {
+    const action = savedOptions.find(({ id }) => id === input.interactiveId)?.id;
+    if (action?.startsWith(tablePagePrefix)) {
+      await emit(sendCheckoutTables(business.id, waConfig, input.fromPhone, Number(action.slice(tablePagePrefix.length))));
       return { session, replies };
     }
+
+    const tableId = action?.startsWith(tableActionPrefix) ? action.slice(tableActionPrefix.length) : "";
+    const table = tableIdPattern.test(tableId) ? (await query<{ name: string }>(
+      "SELECT name FROM restaurant_tables WHERE id = $1 AND business_id = $2 AND active",
+      [tableId, business.id],
+    )).rows[0] : undefined;
+    const withoutTable = action === withoutTableButton.id || (!input.interactiveId && !input.location && lower === "sin mesa");
+    if (!table && !withoutTable) {
+      const notice = tableId ? "Esa mesa ya no está disponible." : "Usa las opciones del chat para continuar.";
+      await emit(sendCheckoutTables(business.id, waConfig, input.fromPhone, 0, notice));
+      return { session, replies };
+    }
+
+    const captured = table ? { mesa: table.name, _checkout_table_id: tableId } : {};
+    const moved = await query(
+      `UPDATE sessions SET step = 'CHECKOUT_NOMBRE_LOCAL', captured_data = $2, last_interaction = NOW()
+       WHERE id = $1 AND step = $3`,
+      [session.id, JSON.stringify(captured), checkoutTableStep],
+    );
+    if (moved.rowCount) await emit(sendWhatsAppText(waConfig, input.fromPhone, "¿A qué nombre dejamos el pedido para comer en el local?"));
+    return { session, replies };
   }
 
   if (["CHECKOUT_NOMBRE_LOCAL", "CHECKOUT_NOMBRE_RECOGIDA"].includes(session.step) &&
@@ -2870,15 +2897,15 @@ async function reviewOrCreateOrder(
     }
     const previous = readCheckoutReview(current.step, current.captured_data?._order_review);
     if (confirmation && previous?.id !== confirmation.id) return { kind: "changed" } as const;
-    if (tableId) {
-      const table = await client.query(
+    if (dineIn && (tableId || finalCaptured.mesa)) {
+      const table = tableId && tableIdPattern.test(tableId) ? await client.query(
         "SELECT id FROM restaurant_tables WHERE id = $1 AND business_id = $2 AND active FOR SHARE",
         [tableId, business.id],
-      );
-      if (!table.rowCount) {
+      ) : null;
+      if (!table?.rowCount) {
         await client.query(
-          "UPDATE sessions SET step = 'CHECKOUT_MESA', captured_data = '{}'::jsonb, last_interaction = NOW() WHERE id = $1",
-          [session.id],
+          "UPDATE sessions SET step = $2, captured_data = '{}'::jsonb, last_interaction = NOW() WHERE id = $1",
+          [session.id, checkoutTableStep],
         );
         return { kind: "table_unavailable" } as const;
       }
@@ -2952,7 +2979,7 @@ async function reviewOrCreateOrder(
   });
   if (created.kind === "changed") return;
   if (created.kind === "table_unavailable") {
-    await emit(sendWhatsAppButtons(waConfig, session.phone, `Esa mesa ya no está disponible. ${dineInTablePrompt}`, [withoutTableButton]));
+    await emit(sendCheckoutTables(business.id, waConfig, session.phone, 0, "Esa mesa ya no está disponible."));
     return;
   }
   if (created.kind === "review") {

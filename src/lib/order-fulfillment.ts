@@ -1,4 +1,5 @@
 export type OrderFulfillment = "delivery" | "dine_in" | "pickup";
+export const checkoutTableStep = "CHECKOUT_MESA";
 
 export const orderFulfillmentLabels: Record<OrderFulfillment, string> = {
   delivery: "Domicilio",
