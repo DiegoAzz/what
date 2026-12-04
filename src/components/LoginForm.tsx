@@ -1,11 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { Bot, Lock, Mail, ArrowRight } from "lucide-react";
 
 export default function LoginForm({ destination, submitLabel = "Ingresar al panel" }: { destination?: string; submitLabel?: string }) {
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -26,8 +24,7 @@ export default function LoginForm({ destination, submitLabel = "Ingresar al pane
         setError(data.error || "Error al iniciar sesión");
         return;
       }
-      router.push(data.staffHome || destination || (data.user?.role === "superadmin" ? "/admin" : "/dashboard"));
-      router.refresh();
+      window.location.replace(data.staffHome || destination || (data.user?.role === "superadmin" ? "/admin" : "/dashboard"));
     } catch {
       setError("Error de conexión con el servidor");
     } finally {

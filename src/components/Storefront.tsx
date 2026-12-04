@@ -535,6 +535,9 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                 </button>
               </>
             )}
+            {!demo && <Link href="/" className={settingsAction}>
+              <UserRound className="size-5 shrink-0" aria-hidden="true" /> Acceso del equipo
+            </Link>}
             <button type="button" role="switch" aria-checked={soundsEnabled} className={settingsAction} onClick={toggleSounds}>
               {soundsEnabled ? <Volume2 className="size-5 shrink-0" aria-hidden="true" /> : <VolumeX className="size-5 shrink-0" aria-hidden="true" />}
               <span className="flex-1">Sonido de mensajes</span>

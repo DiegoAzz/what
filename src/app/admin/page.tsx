@@ -17,7 +17,7 @@ export default async function AdminPage() {
 
   return (
     <AdminDashboard
-      adminEmail={user.email}
+      identity={{ name: user.name || user.email, role: "Superadministrador" }}
       webhookUrl={webhookUrl}
       twilioWebhookUrl={twilioWebhookUrl}
       verifyToken={verifyToken}

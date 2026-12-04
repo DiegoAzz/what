@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import AdminSalesDemos from "@/components/AdminSalesDemos";
 import BusinessExpirationDialog, { businessExpirationLabel } from "@/components/BusinessExpirationDialog";
+import SessionIdentity, { type SessionIdentityDetails } from "@/components/SessionIdentity";
 import { CURRENCY_OPTIONS } from "@/lib/currency";
 import {
   Building2,
@@ -47,12 +48,12 @@ interface BusinessItem {
 }
 
 export default function AdminDashboard({
-  adminEmail,
+  identity,
   webhookUrl,
   twilioWebhookUrl,
   verifyToken,
 }: {
-  adminEmail: string;
+  identity: SessionIdentityDetails;
   webhookUrl: string;
   twilioWebhookUrl: string;
   verifyToken: string;
@@ -227,14 +228,12 @@ export default function AdminDashboard({
       <div className="max-w-6xl mx-auto space-y-6">
         {/* Header */}
         <header className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
-          <div>
+          <div className="min-w-0 space-y-2">
             <div className="flex items-center gap-2">
               <Building2 className="w-5 h-5 text-emerald-400" />
               <h1 className="text-lg font-bold">Panel Super-Admin · WhatSaaS</h1>
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Sesión: {adminEmail} · Administra los negocios a los que vendes chatbots
-            </p>
+            <SessionIdentity {...identity} />
           </div>
           <div className="flex items-center gap-2">
             <button

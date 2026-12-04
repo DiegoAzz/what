@@ -61,7 +61,7 @@ export default async function HomePage({ searchParams }: {
           <div>
             <h2 className="text-lg font-semibold text-white">Iniciar sesión</h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Accede como Administrador de plataforma o como Negocio cliente.
+              Ingresa con la cuenta de tu negocio o de tu equipo.
             </p>
           </div>
           <LoginForm destination={destination} />

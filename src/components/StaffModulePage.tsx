@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { ClipboardList, LogOut } from "lucide-react";
 import LoginForm from "@/components/LoginForm";
+import SessionIdentity from "@/components/SessionIdentity";
 import StaffWork from "@/components/StaffWork";
 import { clearSessionCookie, getSessionUser } from "@/lib/auth";
 import { staffModules } from "@/lib/staff-modules";
@@ -13,7 +14,7 @@ async function signOut(href: string) {
 }
 
 export default async function StaffModulePage({ module }: { module: "kitchen" | "driver" }) {
-  const { href } = staffModules[module];
+  const { href, label } = staffModules[module];
   const title = module === "kitchen" ? "Cocina" : "Mis entregas";
   const user = await getSessionUser();
   if (!user) return (
@@ -24,7 +25,7 @@ export default async function StaffModulePage({ module }: { module: "kitchen" | 
           <h1 className="text-2xl font-bold">{title}</h1>
           <p className="mt-1 text-sm text-slate-300">Ingresa con tu cuenta del restaurante.</p>
         </div>
-        <LoginForm destination={href} submitLabel="Ingresar" />
+        <LoginForm submitLabel="Ingresar" />
       </section>
     </main>
   );
@@ -39,10 +40,10 @@ export default async function StaffModulePage({ module }: { module: "kitchen" | 
     <main className="min-h-dvh bg-slate-950 px-4 py-5 text-slate-100 sm:px-6 sm:py-8">
       <div className="mx-auto max-w-5xl space-y-5">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
-          <div>
+          <div className="min-w-0 space-y-1.5">
             <p className="text-sm font-semibold text-emerald-300">{ctx.business.name}</p>
             <h1 className="text-2xl font-bold">{title}</h1>
-            <p className="text-sm text-slate-400">{user.name}</p>
+            <SessionIdentity name={user.name || user.email} role={label} />
           </div>
           <form action={signOut.bind(null, href)}><button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-700 px-3 text-sm font-semibold"><LogOut className="size-4" /> Salir</button></form>
         </header>

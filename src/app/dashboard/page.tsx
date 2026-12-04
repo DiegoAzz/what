@@ -36,6 +36,7 @@ export default async function DashboardPage({
     <ClientDashboard
       businessId={user.role === "superadmin" ? params.businessId : undefined}
       isSuperAdmin={user.role === "superadmin"}
+      identity={{ name: user.name || user.email, role: user.role === "superadmin" ? "Superadministrador" : "Administrador" }}
       initialTab={initialTab}
       initialInboxSession={inboxSession}
       initialOrderId={orderId}

@@ -10,6 +10,7 @@ import type { OrderReviewSummary } from "@/lib/order-review";
 import { orderableQuantity, type ProductOption } from "@/lib/product-options";
 import OrderReviewDialog from "@/components/OrderReviewDialog";
 import ProductOrderPicker from "@/components/ProductOrderPicker";
+import SessionIdentity, { type SessionIdentityDetails } from "@/components/SessionIdentity";
 import TableChat from "@/components/TableChat";
 
 type Menu = {
@@ -22,7 +23,8 @@ type Submission = { requestId: string; currency?: string; tableBillId?: string; 
 const categoryOrder = new Map<string, number>(menuCategories.map((category, index) => [menuCategoryKey(category), index]));
 
 export default function TableMenu({ tableId, initialBillId, startFresh, staff }: {
-  tableId: string; initialBillId: string; startFresh: boolean; staff?: { businessId: string; tableName: string; canManageBills: boolean };
+  tableId: string; initialBillId: string; startFresh: boolean;
+  staff?: { businessId: string; tableName: string; canManageBills: boolean; identity: SessionIdentityDetails };
 }) {
   const staffMode = Boolean(staff);
   const tablesHref = staff ? `/mesero?businessId=${staff.businessId}` : "";
@@ -237,6 +239,9 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
           {staff && <Link href={tablesHref} className="mb-3 inline-flex min-h-11 items-center gap-2 rounded-lg border border-emerald-600 px-3 text-sm font-semibold"><ArrowLeft className="size-4" /> Volver a mesas</Link>}
           {menu && <p className="mb-1 text-sm font-medium text-emerald-200">{staff ? menu.businessName : menu.tableName}</p>}
           <h1 className="font-serif text-2xl font-semibold [overflow-wrap:anywhere] sm:text-4xl">{staff?.tableName ?? menu?.businessName ?? "Menú de mesa"}</h1>
+          <div className="mt-3">
+            {staff ? <SessionIdentity {...staff.identity} /> : <Link href="/" className="inline-flex min-h-11 items-center rounded-lg border border-emerald-600 px-3 text-sm font-semibold">Acceso del equipo</Link>}
+          </div>
         </div>
       </header>
       {menu && !staff && (

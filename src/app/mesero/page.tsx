@@ -3,11 +3,13 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ArrowRight, ClipboardList, LogOut } from "lucide-react";
 import LoginForm from "@/components/LoginForm";
+import SessionIdentity from "@/components/SessionIdentity";
 import TableBillsPanel from "@/components/TableBillsPanel";
 import TableMenu from "@/components/TableMenu";
 import { clearSessionCookie, getSessionUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { tableIdPattern } from "@/lib/restaurant-table";
+import { staffModules } from "@/lib/staff-modules";
 import { requireTableOrderingBusiness, staffDestination } from "@/lib/tenant";
 
 export const dynamic = "force-dynamic";
@@ -63,6 +65,8 @@ export default async function StaffPage({ searchParams }: {
 
   const { business } = ctx;
   const canManageBills = user.role !== "staff";
+  const identity = { name: user.name || user.email, role: user.role === "staff" ? staffModules.waiter.label
+    : user.role === "superadmin" ? "Superadministrador" : "Administrador" };
   const { rows: tables } = await query<{ id: string; name: string; billId: string | null }>(
     `SELECT t.id, t.name, o.id AS "billId"
      FROM restaurant_tables t LEFT JOIN orders o ON o.restaurant_table_id = t.id
@@ -76,7 +80,7 @@ export default async function StaffPage({ searchParams }: {
   if (selected) {
     const expectedBill = focusId || selected.billId || "";
     return <TableMenu key={`${selected.id}:${expectedBill}`} tableId={selected.id} initialBillId={expectedBill} startFresh={false}
-      staff={{ businessId: business.id, tableName: selected.name, canManageBills }} />;
+      staff={{ businessId: business.id, tableName: selected.name, canManageBills, identity }} />;
   }
 
   const staffHome = `/mesero?businessId=${business.id}`;
@@ -84,10 +88,10 @@ export default async function StaffPage({ searchParams }: {
     <main className="min-h-dvh bg-slate-950 px-4 py-5 text-slate-100 sm:px-6 sm:py-8">
       <div className="mx-auto max-w-5xl space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
-          <div>
+          <div className="min-w-0 space-y-1.5">
             <p className="text-sm font-semibold text-emerald-300">{business.name}</p>
             <h1 className="text-2xl font-bold">Tomar pedidos</h1>
-            <p className="text-sm text-slate-400">{user.name}</p>
+            <SessionIdentity {...identity} />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {canManageBills && <Link href={`/dashboard?businessId=${business.id}&tab=orders&view=comandas`} className="inline-flex min-h-11 items-center rounded-lg border border-slate-700 px-3 text-sm font-semibold">Volver al panel</Link>}

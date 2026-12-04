@@ -38,6 +38,7 @@ import OsmRouteModal from "@/components/OsmRouteModal";
 import PanelPushControl from "@/components/PanelPushControl";
 import RestaurantTables from "@/components/RestaurantTables";
 import TableBillsPanel from "@/components/TableBillsPanel";
+import SessionIdentity, { type SessionIdentityDetails } from "@/components/SessionIdentity";
 import ReservationDashboard from "@/components/ReservationDashboard";
 import InvoiceDetailsSettings from "@/components/InvoiceDetailsSettings";
 import DeliveryDrivers, { DeliveryDispatch } from "@/components/DeliveryDrivers";
@@ -496,6 +497,7 @@ function SettingsSaveControls({ form, save, label }: { form: SettingsForm; save:
 export default function ClientDashboard({
   businessId,
   isSuperAdmin,
+  identity,
   initialTab,
   initialInboxSession,
   initialOrderId,
@@ -503,6 +505,7 @@ export default function ClientDashboard({
 }: {
   businessId?: string;
   isSuperAdmin: boolean;
+  identity: SessionIdentityDetails;
   initialTab: "products" | "orders" | "inbox";
   initialInboxSession: string;
   initialOrderId: string;
@@ -2060,6 +2063,7 @@ export default function ClientDashboard({
                 ? `WhatsApp Cloud API conectado (${biz.phone_number_id})`
                 : "Modo prueba local (sin credenciales WhatsApp cargadas aún)"}
             </div>
+            <SessionIdentity {...identity} />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
