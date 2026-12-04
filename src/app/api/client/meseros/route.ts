@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import { NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
+import { driverPhone } from "@/lib/delivery-drivers";
 import { requireClientBusiness } from "@/lib/tenant";
 import { tableIdPattern } from "@/lib/restaurant-table";
 import { storefrontEmail, validStorefrontPassword } from "@/lib/storefront-credentials";
@@ -8,6 +9,8 @@ import { isStaffModule } from "@/lib/staff-modules";
 
 const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 const denied = () => NextResponse.json({ error: "No tienes permiso para gestionar el equipo." }, { status: 403, ...privateResponse });
+
+class StaffAccessConflict extends Error {}
 
 async function businessFor(request: Request) {
   const requested = new URL(request.url).searchParams.get("businessId");
@@ -37,32 +40,54 @@ export async function POST(request: Request) {
   const password: unknown = body?.password;
   const selectedModule: unknown = body?.module ?? "waiter";
   const driverId: unknown = body?.driverId;
+  const phone = typeof body?.phone === "string" ? driverPhone(body.phone) : null;
   if (!name || name.length > 80 || /\p{Cc}/u.test(name) || !email || !validStorefrontPassword(password)) {
     return NextResponse.json({ error: "Ingresa un nombre, un correo válido y una contraseña de al menos 8 caracteres." }, { status: 400, ...privateResponse });
   }
-  if (!isStaffModule(selectedModule) || (selectedModule === "driver" && (typeof driverId !== "string" || !tableIdPattern.test(driverId)))) {
-    return NextResponse.json({ error: "Elige el módulo y, para reparto, un domiciliario registrado." }, { status: 400, ...privateResponse });
+  if (!isStaffModule(selectedModule)) {
+    return NextResponse.json({ error: "Elige el módulo del acceso." }, { status: 400, ...privateResponse });
+  }
+  const existingDriverId = selectedModule === "driver" && typeof driverId === "string" && tableIdPattern.test(driverId) ? driverId : null;
+  if (selectedModule === "driver" && !existingDriverId && !phone) {
+    return NextResponse.json({ error: "Escribe un número de celular válido para el domiciliario." }, { status: 400, ...privateResponse });
   }
   const hash = await bcrypt.hash(password, 12);
-  const created = await withTransaction(async (client) => {
-    const assignedDriver = selectedModule === "driver" ? driverId : null;
-    if (assignedDriver) {
-      const driver = await client.query(
-        "SELECT id FROM delivery_drivers WHERE id = $1 AND business_id = $2 AND active FOR NO KEY UPDATE", [assignedDriver, business.id],
+  try {
+    const staff = await withTransaction(async (client) => {
+      let assignedDriver: string | null = null;
+      if (selectedModule === "driver") {
+        const newDriver = existingDriverId ? undefined : (await client.query<{ id: string }>(
+          `INSERT INTO delivery_drivers (business_id, name, phone) VALUES ($1, $2, $3)
+           ON CONFLICT (business_id, replace(phone, '+', '')) DO NOTHING RETURNING id`, [business.id, name, phone],
+        )).rows[0];
+        if (newDriver) {
+          assignedDriver = newDriver.id;
+        } else {
+          const { rows: [driver] } = await client.query<{ id: string; active: boolean }>(
+            `SELECT id, active FROM delivery_drivers
+             WHERE business_id = $1 AND ($2::uuid = id OR ($2 IS NULL AND replace(phone, '+', '') = replace($3, '+', '')))
+             FOR NO KEY UPDATE`, [business.id, existingDriverId, phone],
+          );
+          if (!driver?.active) throw new StaffAccessConflict("Ese domiciliario está pausado o dejó de estar disponible.");
+          const member = await client.query("SELECT 1 FROM restaurant_staff WHERE driver_id = $1", [driver.id]);
+          if (member.rowCount) throw new StaffAccessConflict("Ese domiciliario ya tiene un acceso vinculado.");
+          assignedDriver = driver.id;
+        }
+      }
+      const { rows: [user] } = await client.query<{ id: string }>(
+        `INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, 'staff')
+         ON CONFLICT (email) DO NOTHING RETURNING id`, [name, email, hash],
       );
-      const member = await client.query("SELECT 1 FROM restaurant_staff WHERE driver_id = $1", [assignedDriver]);
-      if (!driver.rowCount || member.rowCount) return { error: "Ese domiciliario ya tiene acceso o dejó de estar disponible." } as const;
-    }
-    const { rows: [user] } = await client.query<{ id: string }>(
-      `INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, 'staff')
-       ON CONFLICT (email) DO NOTHING RETURNING id`, [name, email, hash],
-    );
-    if (!user) return { error: "Ese correo ya tiene una cuenta. Usa el correo de otra persona del equipo." } as const;
-    await client.query("INSERT INTO restaurant_staff (user_id, business_id, module, driver_id) VALUES ($1, $2, $3, $4)",
-      [user.id, business.id, selectedModule, assignedDriver]);
-    return { staff: { id: user.id, name, email, module: selectedModule, active: true } } as const;
-  });
-  return NextResponse.json(created, { status: created.error ? 409 : 201, ...privateResponse });
+      if (!user) throw new StaffAccessConflict("Ese correo ya tiene una cuenta. Usa el correo de otra persona del equipo.");
+      await client.query("INSERT INTO restaurant_staff (user_id, business_id, module, driver_id) VALUES ($1, $2, $3, $4)",
+        [user.id, business.id, selectedModule, assignedDriver]);
+      return { id: user.id, name, email, module: selectedModule, active: true };
+    });
+    return NextResponse.json({ staff }, { status: 201, ...privateResponse });
+  } catch (error) {
+    if (!(error instanceof StaffAccessConflict)) throw error;
+    return NextResponse.json({ error: error.message }, { status: 409, ...privateResponse });
+  }
 }
 
 export async function PATCH(request: Request) {

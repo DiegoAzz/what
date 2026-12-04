@@ -9,7 +9,6 @@ const field = "min-h-11 min-w-0 rounded-lg border border-slate-700 bg-slate-950 
 
 export default function RestaurantStaff({ businessId }: { businessId?: string }) {
   const [members, setMembers] = useState<StaffMember[] | null>(null);
-  const [drivers, setDrivers] = useState<{ id: string; name: string }[]>([]);
   const [module, setModule] = useState<StaffModule>("waiter");
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -23,7 +22,6 @@ export default function RestaurantStaff({ businessId }: { businessId?: string })
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "No se pudo cargar el equipo.");
       setMembers(data.staff);
-      setDrivers(data.drivers);
     }).catch((error) => {
       if (!abort.signal.aborted) setFeedback({ text: error instanceof Error ? error.message : "No se pudo cargar el equipo.", error: true });
     });
@@ -39,7 +37,6 @@ export default function RestaurantStaff({ businessId }: { businessId?: string })
       if (!response.ok) throw new Error(data.error || "No se pudo guardar el acceso.");
       if (method === "POST") {
         setMembers((current) => [...(current ?? []), data.staff].sort((a, b) => a.name.localeCompare(b.name, "es")));
-        if (body.module === "driver") setDrivers((current) => current.filter((driver) => driver.id !== body.driverId));
         setShowForm(false);
         setFeedback({ text: `Acceso creado para ${data.staff.name}.` });
       } else {
@@ -87,17 +84,12 @@ export default function RestaurantStaff({ businessId }: { businessId?: string })
               {Object.entries(staffModules).map(([value, { label }]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </div>
-          {module === "driver" && <div className="grid gap-1 text-sm">
-            <label htmlFor="restaurant-staff-driver">Domiciliario registrado</label>
-            <select id="restaurant-staff-driver" name="driverId" className={field} defaultValue="" required>
-              <option value="" disabled>Elige un domiciliario</option>
-              {drivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}
-            </select>
-          </div>}
         </div>
-        {module === "driver" && drivers.length === 0 && <p className="text-sm text-slate-400">Agrega un domiciliario desde Pedidos → Domiciliarios para vincular su cuenta.</p>}
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="grid gap-1 text-sm">Nombre<input className={field} required name="name" maxLength={80} autoComplete="off" /></label>
+          {module === "driver" && <label className="grid gap-1 text-sm">Celular del domiciliario
+            <input className={field} required type="tel" name="phone" maxLength={32} autoComplete="off" placeholder="Ej. +57 300 123 4567" />
+          </label>}
           <label className="grid gap-1 text-sm">Correo del personal<input className={field} required type="email" name="email" maxLength={254} autoComplete="off" /></label>
           <label className="grid gap-1 text-sm">Contraseña inicial<input className={field} required type="password" name="password" minLength={8} maxLength={72} autoComplete="new-password" /></label>
         </div>
