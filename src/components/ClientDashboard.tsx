@@ -41,6 +41,7 @@ import ReservationDashboard from "@/components/ReservationDashboard";
 import InvoiceDetailsSettings from "@/components/InvoiceDetailsSettings";
 import DeliveryDrivers, { DeliveryDispatch } from "@/components/DeliveryDrivers";
 import DigitalProductFields, { emptyDigitalProduct } from "@/components/DigitalProductFields";
+import ProductImport from "@/components/ProductImport";
 import type { DeliveryDriver } from "@/lib/delivery-drivers";
 import type { InvoiceDetails } from "@/lib/invoice-details";
 import {
@@ -462,6 +463,7 @@ export default function ClientDashboard({
   >(initialTab);
   const [biz, setBiz] = useState<BusinessData | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const [showProductImport, setShowProductImport] = useState(false);
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
   const [queueInfo, setQueueInfo] = useState<
@@ -2050,7 +2052,13 @@ export default function ClientDashboard({
                   ? "Catálogo de Productos"
                   : "Catálogo de Productos Digitales"}
               </h2>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {biz.enable_physical && (
+                  <button type="button" aria-expanded={showProductImport} onClick={() => setShowProductImport(value => !value)}
+                    className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-200 font-medium text-xs cursor-pointer">
+                    Importar productos
+                  </button>
+                )}
                 {biz.enable_physical && (
                   <button
                     onClick={loadFastFoodDemo}
@@ -2083,6 +2091,10 @@ export default function ClientDashboard({
                 </button>
               </div>
             </div>
+
+            {biz.enable_physical && showProductImport && (
+              <ProductImport key={biz.id} businessId={biz.id} currency={biz.currency} onImported={() => void loadProducts()} />
+            )}
 
             {showAddProd && (
               <form
