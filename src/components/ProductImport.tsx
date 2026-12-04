@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
+import { Download } from "lucide-react";
 import type { SheetData } from "read-excel-file/universal";
 import { formatMoney } from "@/lib/currency";
 import { maxProductImportBytes, maxProductImportRows, type ProductImportReport } from "@/lib/product-import";
@@ -65,8 +66,17 @@ export default function ProductImport({ businessId, currency, onImported }: {
 
   return (
     <section aria-label="Importar productos físicos" className="space-y-3 rounded-2xl border border-slate-700 bg-slate-900 p-4 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-1">
+          <h3 className="text-sm font-semibold text-slate-100">Importar productos físicos</h3>
+          <p className="text-slate-300">Llena la hoja <strong>Carga</strong> y revisa el archivo antes de importar.</p>
+        </div>
+        <a href="/plantillas/productos.xlsx" download="Plantilla-productos.xlsx"
+          className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 font-semibold text-emerald-200 hover:bg-emerald-500/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-300">
+          <Download aria-hidden="true" className="size-4" /> Descargar plantilla de Excel
+        </a>
+      </div>
       <div className="space-y-1">
-        <h3 className="text-sm font-semibold text-slate-100">Importar productos físicos</h3>
         <p className="text-slate-300">Sube un Excel con <strong>Nombre</strong> y <strong>Precio</strong>. Puedes incluir <strong>Stock</strong>, <strong>Categoría</strong>, <strong>Descripción corta</strong> y <strong>Descripción completa</strong>.</p>
         <p className="text-slate-400">Hasta {maxProductImportRows} productos por carga. Una celda de stock vacía equivale a 0. Para adicionales, usa columnas como «Adicional: Extra de queso» con su precio.</p>
         <p className="text-slate-400">Usa la columna «Disponibilidad» con «Por preparación» o «Con inventario».</p>
