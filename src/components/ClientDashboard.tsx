@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { CURRENCY_OPTIONS, formatMoney, getCurrencyMeta } from "@/lib/currency";
@@ -57,6 +57,9 @@ import {
   Send,
   ArrowLeft,
   CheckCircle2,
+  CircleAlert,
+  LoaderCircle,
+  Save,
   Upload,
   FileText,
   Image as ImageIcon,
@@ -170,6 +173,12 @@ interface Product {
   active: boolean;
   menu_category?: string | null;
   order_options?: ProductOption[];
+}
+
+type ProductActivation = { kind: "saving"; active: boolean } | { kind: "error"; message: string };
+
+function productSearchText(value: string) {
+  return menuCategoryKey(value.replace(/['’]/g, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, " "));
 }
 
 interface ChatSession {
@@ -445,6 +454,44 @@ function CartQuantityAction({ title, disabled, onAdd }: {
   );
 }
 
+type SettingsForm = "funnel" | "schedule";
+type SettingsSave = { form: SettingsForm } & (
+  { kind: "saving" } | { kind: "saved"; edited: boolean } | { kind: "error"; message: string }
+);
+
+function SettingsSaveControls({ form, save, label }: { form: SettingsForm; save: SettingsSave | null; label: string }) {
+  const feedback = save?.form === form ? save : null;
+  const saving = feedback?.kind === "saving";
+  const Icon = saving ? LoaderCircle : Save;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <button
+        type="submit"
+        disabled={save?.kind === "saving"}
+        className="inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-lg bg-emerald-400 px-4 py-2 font-semibold text-slate-950 shadow-sm shadow-emerald-950/50 outline-offset-4 transition-colors hover:bg-emerald-300 focus-visible:outline-2 focus-visible:outline-emerald-300 disabled:cursor-wait disabled:bg-emerald-900 disabled:text-emerald-100"
+      >
+        <Icon aria-hidden="true" className={`size-4 ${saving ? "motion-safe:animate-spin" : ""}`} />
+        {saving ? "Guardando…" : label}
+      </button>
+      <div role="status" aria-atomic="true">
+        {saving && <span className="sr-only">Guardando la configuración.</span>}
+        {feedback?.kind === "saved" && (
+          <span className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-950/60 px-3 py-2 font-semibold text-emerald-200 motion-safe:animate-[settings-save-enter_220ms_ease-out_both]">
+            <CheckCircle2 aria-hidden="true" className="size-4 shrink-0 text-emerald-400" />
+            {feedback.edited ? "Guardado. Tienes cambios nuevos por guardar." : form === "schedule" ? "Horario guardado" : "Configuración guardada"}
+          </span>
+        )}
+      </div>
+      {feedback?.kind === "error" && (
+        <p role="alert" className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-950/55 px-3 py-2 font-medium text-rose-200 motion-safe:animate-[settings-save-enter_220ms_ease-out_both]">
+          <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-rose-300" />
+          {feedback.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function ClientDashboard({
   businessId,
   isSuperAdmin,
@@ -464,6 +511,24 @@ export default function ClientDashboard({
   >(initialTab);
   const [biz, setBiz] = useState<BusinessData | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const productListRequest = useRef(0);
+  const activationRequests = useRef(new Set<string>());
+  const [productActivations, setProductActivations] = useState<Record<string, ProductActivation>>({});
+  const [productSearch, setProductSearch] = useState("");
+  const [productCategory, setProductCategory] = useState("");
+  const productSearchInput = useRef<HTMLInputElement>(null);
+  const physicalCatalog = Boolean(biz?.enable_physical);
+  const digitalCatalog = Boolean(biz?.enable_digital);
+  const { catalogProducts, catalogCategories } = useMemo(() => {
+    const categories = new Map<string, string>();
+    const entries = products.filter((product) => product.type === "digital" ? digitalCatalog : physicalCatalog).map((product) => {
+      const category = product.type === "digital" ? "Productos digitales" : getMenuCategory(product);
+      const categoryKey = product.type === "digital" ? "digital" : `fisico:${menuCategoryKey(category)}`;
+      if (!categories.has(categoryKey)) categories.set(categoryKey, category);
+      return { product, category, categoryKey, searchText: ` ${productSearchText(`${product.name} ${product.short_desc} ${category}`)} ` };
+    });
+    return { catalogProducts: entries, catalogCategories: [...categories].sort((a, b) => a[1].localeCompare(b[1], "es")) };
+  }, [products, digitalCatalog, physicalCatalog]);
   const [showProductImport, setShowProductImport] = useState(false);
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
@@ -536,6 +601,8 @@ export default function ClientDashboard({
   const inboxSendingRef = useRef(false);
   const [wompiIntegrityInput, setWompiIntegrityInput] = useState("");
   const [wompiEventsInput, setWompiEventsInput] = useState("");
+  const [settingsSave, setSettingsSave] = useState<SettingsSave | null>(null);
+  const settingsRequest = useRef<{ edited: boolean } | null>(null);
   const [drivers, setDrivers] = useState<DeliveryDriver[]>([]);
 
   // Add / Edit service form
@@ -586,11 +653,11 @@ export default function ClientDashboard({
   }, []);
 
   const loadProducts = useCallback(async () => {
-    const res = await fetch(`/api/client/products${qSuffix}`);
-    if (res.ok) {
-      const data = await res.json();
-      setProducts(data.products || []);
-    }
+    const request = ++productListRequest.current;
+    const res = await fetch(`/api/client/products${qSuffix}`).catch(() => null);
+    if (!res?.ok) return;
+    const data = await res.json().catch(() => null);
+    if (request === productListRequest.current && data) setProducts(data.products || []);
   }, [qSuffix]);
 
   const loadInbox = useCallback(async (summary = false) => {
@@ -1095,13 +1162,37 @@ export default function ClientDashboard({
     }
   }
 
-  async function toggleProduct(p: Product) {
-    await fetch("/api/client/products", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ businessId, id: p.id, active: !p.active }),
-    });
-    loadProducts();
+  async function toggleProduct(id: string, active: boolean) {
+    if (activationRequests.current.has(id)) return;
+    activationRequests.current.add(id);
+    setProductActivations((current) => ({ ...current, [id]: { kind: "saving", active } }));
+    try {
+      const response = await fetch("/api/client/products", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ businessId, id, active }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result?.ok !== true) {
+        const message = response.status === 401 ? "Inicia sesión de nuevo para cambiar el estado."
+          : typeof result?.error === "string" && response.status < 500 ? result.error : "No se cambió el estado. Vuelve a intentarlo.";
+        setProductActivations((current) => ({ ...current, [id]: { kind: "error", message } }));
+        return;
+      }
+      setProducts((current) => current.map((product) => product.id === id ? { ...product, active } : product));
+      setProductActivations((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+      void loadProducts();
+    } catch {
+      const message = "No pudimos confirmar el cambio. Revisa tu conexión e inténtalo de nuevo.";
+      setProductActivations((current) => ({ ...current, [id]: { kind: "error", message } }));
+    } finally {
+      activationRequests.current.delete(id);
+    }
   }
 
   async function deleteProduct(id: string) {
@@ -1111,66 +1202,93 @@ export default function ClientDashboard({
     loadProducts();
   }
 
-  async function saveFunnel(e: React.FormEvent) {
+  function settingsEdited() {
+    if (settingsRequest.current) settingsRequest.current.edited = true;
+    setSettingsSave((current) => current?.kind === "saving" ? current : null);
+  }
+
+  function showInvalidSettings(form: SettingsForm) {
+    if (!settingsRequest.current) {
+      setSettingsSave({ form, kind: "error", message: "Corrige el campo resaltado y vuelve a guardar." });
+    }
+  }
+
+  async function saveFunnel(e: React.FormEvent, form: SettingsForm) {
     e.preventDefault();
-    if (!biz) return;
-    const response = await fetch("/api/client/business", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        businessId,
-        name: biz.name,
-        welcome_message: biz.welcome_message,
-        faq_text: biz.faq_text,
-        human_handoff_text: biz.human_handoff_text,
-        shipping_mode: biz.shipping_mode,
-        shipping_cost: biz.shipping_cost,
-        shipping_zones: biz.shipping_zones,
-        store_lat: biz.store_lat,
-        store_lng: biz.store_lng,
-        store_address: biz.store_address,
-        price_per_km: biz.price_per_km,
-        min_shipping_cost: biz.min_shipping_cost,
-        currency: biz.currency,
-        alert_phone: biz.alert_phone,
-        payment_instructions: biz.payment_instructions,
-        transfer_accounts: biz.transfer_accounts,
-        cash_on_delivery_enabled: biz.cash_on_delivery_enabled,
-        work_start_hour: biz.work_start_hour,
-        work_end_hour: biz.work_end_hour,
-        slot_interval_minutes: biz.slot_interval_minutes,
-        work_days: biz.work_days,
-        appointment_mode: biz.appointment_mode || "queue",
-        shop_status: biz.shop_status || "open",
-        lunch_enabled: Boolean(biz.lunch_enabled),
-        lunch_start: biz.lunch_start || "12:30",
-        lunch_end: biz.lunch_end || "13:30",
-        closed_dates: biz.closed_dates || "",
-        same_day_only: Boolean(biz.same_day_only),
-        barbers_count: Math.min(20, Math.max(1, Number(biz.barbers_count || 1))),
-        wompi_enabled: Boolean(biz.wompi_enabled),
-        wompi_public_key: biz.wompi_public_key || "",
-        ...(wompiIntegrityInput.trim() ? { wompi_integrity_secret: wompiIntegrityInput.trim() } : {}),
-        ...(wompiEventsInput.trim() ? { wompi_events_secret: wompiEventsInput.trim() } : {}),
-        delivery_tracking_enabled: biz.delivery_tracking_enabled ?? true,
-      }),
-    }).catch(() => null);
-    if (!response?.ok) {
-      notify("No se pudo guardar la configuración.");
-      return;
-    }
-    if (wompiIntegrityInput.trim() || wompiEventsInput.trim()) {
-      setBiz({
-        ...biz,
-        has_wompi_integrity_secret:
-          biz.has_wompi_integrity_secret || Boolean(wompiIntegrityInput.trim()),
-        has_wompi_events_secret:
-          biz.has_wompi_events_secret || Boolean(wompiEventsInput.trim()),
+    if (!biz || settingsRequest.current) return;
+    const attempt = { edited: false };
+    settingsRequest.current = attempt;
+    setSettingsSave({ form, kind: "saving" });
+    const integrity = wompiIntegrityInput.trim();
+    const events = wompiEventsInput.trim();
+    try {
+      const response = await fetch("/api/client/business", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(20_000),
+        body: JSON.stringify({
+          businessId,
+          name: biz.name,
+          welcome_message: biz.welcome_message,
+          faq_text: biz.faq_text,
+          human_handoff_text: biz.human_handoff_text,
+          shipping_mode: biz.shipping_mode,
+          shipping_cost: biz.shipping_cost,
+          shipping_zones: biz.shipping_zones,
+          store_lat: biz.store_lat,
+          store_lng: biz.store_lng,
+          store_address: biz.store_address,
+          price_per_km: biz.price_per_km,
+          min_shipping_cost: biz.min_shipping_cost,
+          currency: biz.currency,
+          alert_phone: biz.alert_phone,
+          payment_instructions: biz.payment_instructions,
+          transfer_accounts: biz.transfer_accounts,
+          cash_on_delivery_enabled: biz.cash_on_delivery_enabled,
+          work_start_hour: biz.work_start_hour,
+          work_end_hour: biz.work_end_hour,
+          slot_interval_minutes: biz.slot_interval_minutes,
+          work_days: biz.work_days,
+          appointment_mode: biz.appointment_mode || "queue",
+          shop_status: biz.shop_status || "open",
+          lunch_enabled: Boolean(biz.lunch_enabled),
+          lunch_start: biz.lunch_start || "12:30",
+          lunch_end: biz.lunch_end || "13:30",
+          closed_dates: biz.closed_dates || "",
+          same_day_only: Boolean(biz.same_day_only),
+          barbers_count: Math.min(20, Math.max(1, Number(biz.barbers_count || 1))),
+          wompi_enabled: Boolean(biz.wompi_enabled),
+          wompi_public_key: biz.wompi_public_key || "",
+          ...(integrity ? { wompi_integrity_secret: integrity } : {}),
+          ...(events ? { wompi_events_secret: events } : {}),
+          delivery_tracking_enabled: biz.delivery_tracking_enabled ?? true,
+        }),
       });
-      setWompiIntegrityInput("");
-      setWompiEventsInput("");
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result?.ok !== true) {
+        const message = response.status === 401
+          ? "Tu sesión ya no está activa. Inicia sesión de nuevo para guardar."
+          : response.status >= 400 && response.status < 500 && typeof result?.error === "string"
+            ? result.error
+            : "No se pudo guardar la configuración. Vuelve a intentarlo.";
+        setSettingsSave({ form, kind: "error", message });
+        return;
+      }
+      if (integrity || events) {
+        setBiz((current) => current?.id === biz.id ? {
+          ...current,
+          has_wompi_integrity_secret: current.has_wompi_integrity_secret || Boolean(integrity),
+          has_wompi_events_secret: current.has_wompi_events_secret || Boolean(events),
+        } : current);
+        setWompiIntegrityInput((current) => current === wompiIntegrityInput ? "" : current);
+        setWompiEventsInput((current) => current === wompiEventsInput ? "" : current);
+      }
+      setSettingsSave({ form, kind: "saved", edited: attempt.edited });
+    } catch {
+      setSettingsSave({ form, kind: "error", message: "No pudimos confirmar el guardado. Revisa tu conexión y vuelve a intentarlo." });
+    } finally {
+      settingsRequest.current = null;
     }
-    notify("Configuración guardada");
   }
 
   async function changeShopStatus(status: "open" | "lunch" | "paused" | "closed") {
@@ -1203,6 +1321,7 @@ export default function ClientDashboard({
     if (set.has(dayNum)) set.delete(dayNum);
     else set.add(dayNum);
     const ordered = [1, 2, 3, 4, 5, 6, 0].filter((d) => set.has(d));
+    settingsEdited();
     setBiz({ ...biz, work_days: ordered.join(",") });
   }
 
@@ -1215,6 +1334,7 @@ export default function ClientDashboard({
       .map((l) => l.trim())
       .filter(Boolean);
     if (!existing.includes(dateStr)) {
+      settingsEdited();
       setBiz({ ...biz, closed_dates: [...existing, dateStr].join("\n") });
     }
   }
@@ -1870,6 +1990,18 @@ export default function ClientDashboard({
   const callHref = dialNumber && /^\d{7,15}$/.test(dialNumber) ? `tel:+${dialNumber}` : null;
   const search = inboxSearch.trim().toLocaleLowerCase("es");
   const activeDrivers = drivers.filter(({ active }) => active);
+  const catalogCategory = catalogCategories.some(([key]) => key === productCategory) ? productCategory : "";
+  const productTerms = productSearchText(productSearch).split(" ").filter(Boolean);
+  const filteredCatalog = catalogProducts.filter(({ categoryKey, searchText }) =>
+    (!catalogCategory || categoryKey === catalogCategory) &&
+    productTerms.every((term) => searchText.includes(term.length === 1 ? ` ${term} ` : term))
+  );
+  const hasCatalogFilter = Boolean(catalogCategory || productSearch);
+  const clearCatalogFilters = () => {
+    setProductSearch("");
+    setProductCategory("");
+    productSearchInput.current?.focus();
+  };
   const visibleSessions = sessions.filter((session) => {
     const tableChat = isTableChatPhone(session.phone);
     if (inboxFilter === "pending" && !inboxAttentionLabel(session)) return false;
@@ -1980,10 +2112,7 @@ export default function ClientDashboard({
               ? [
                   {
                     id: "products",
-                    label: `Productos (${
-                      products.filter((p) => (p.type === "digital" ? biz.enable_digital : biz.enable_physical))
-                        .length
-                    })`,
+                    label: `Productos (${catalogProducts.length})`,
                     icon: Package,
                   },
                 ]
@@ -2296,17 +2425,57 @@ export default function ClientDashboard({
               </form>
             )}
 
-            <div className="grid md:grid-cols-2 gap-3">
-              {products
-                .filter((p) => (p.type === "digital" ? biz.enable_digital : biz.enable_physical))
-                .map((p) => (
-                <div
-                  key={p.id}
-                  className={`bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2 text-xs ${
-                    p.active ? "" : "opacity-55"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
+            <div role="search" aria-label="Buscar y filtrar productos" className="sticky top-2 z-10 space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-3 shadow-md shadow-slate-950/30">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="relative min-w-0 flex-1 basis-full sm:basis-44">
+                  <span className="sr-only">Buscar productos</span>
+                  <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-3.5 size-4 text-slate-400" />
+                  <input
+                    ref={productSearchInput}
+                    type="search"
+                    value={productSearch}
+                    onChange={(event) => setProductSearch(event.target.value)}
+                    placeholder="Buscar por nombre o descripción"
+                    className="min-h-11 w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pl-9 pr-3 text-base placeholder:text-slate-400 focus:border-emerald-400 focus:outline-none sm:text-sm"
+                  />
+                </label>
+                {catalogCategories.length > 1 && (
+                  <label className="min-w-0 flex-1 sm:max-w-56">
+                    <span className="sr-only">Categoría de productos</span>
+                    <select
+                      value={catalogCategory}
+                      onChange={(event) => setProductCategory(event.target.value)}
+                      className="min-h-11 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 text-base text-slate-200 focus:border-emerald-400 focus:outline-none sm:text-sm"
+                    >
+                      <option value="">Todas las categorías</option>
+                      {catalogCategories.map(([key, category]) => <option key={key} value={key}>{category}</option>)}
+                    </select>
+                  </label>
+                )}
+                {hasCatalogFilter && (
+                  <button type="button" onClick={clearCatalogFilters}
+                    className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 px-3 text-sm text-slate-200 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-emerald-300">
+                    <X aria-hidden="true" className="size-4" /> Limpiar
+                  </button>
+                )}
+              </div>
+              <p role="status" className="text-xs text-slate-400">
+                {hasCatalogFilter ? `${filteredCatalog.length} de ${catalogProducts.length} productos` : `${catalogProducts.length} ${catalogProducts.length === 1 ? "producto" : "productos"}`}
+              </p>
+            </div>
+
+            <section aria-label="Resultados del catálogo" className="grid gap-3 md:grid-cols-2">
+              {!filteredCatalog.length && (
+                <p className="rounded-xl border border-slate-800 bg-slate-900 p-5 text-sm text-slate-300 md:col-span-2">
+                  {hasCatalogFilter ? "No encontramos productos con esa búsqueda o categoría." : "Aún no hay productos en el catálogo."}
+                </p>
+              )}
+              {filteredCatalog.map(({ product: p, category }) => {
+                const activation = productActivations[p.id];
+                const saving = activation?.kind === "saving";
+                const checked = saving ? activation.active : p.active;
+                return <div key={p.id} className="space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs">
+                  <div className={`flex items-start justify-between gap-3 ${p.active ? "" : "opacity-60"}`}>
                     <div className="flex items-start gap-3 min-w-0">
                       <ProductImage
                         src={p.image_url}
@@ -2334,9 +2503,23 @@ export default function ClientDashboard({
                     <span className="text-slate-400 truncate max-w-[230px]">
                       {p.type === "digital"
                         ? `Entrega: ${p.delivery_kind || p.delivery_url ? digitalDeliveryKinds[p.delivery_kind ?? legacyDigitalDeliveryKind(p.delivery_url)] : "Sin configurar"}`
-                        : `${p.track_stock ? `Stock: ${p.stock}` : "Por preparación"} · ${getMenuCategory(p)}`}
+                        : `${p.track_stock ? `Stock: ${p.stock}` : "Por preparación"} · ${category}`}
                     </span>
                     <div className="flex items-center gap-3">
+                      <label className={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-md font-medium has-[:disabled]:cursor-wait ${checked ? "text-emerald-300" : "text-slate-300"}`}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Producto activo: ${p.name}`}
+                          checked={checked}
+                          disabled={saving}
+                          onChange={(event) => void toggleProduct(p.id, event.currentTarget.checked)}
+                          className="size-4 shrink-0 cursor-pointer accent-emerald-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-300 disabled:cursor-wait"
+                        />
+                        <span aria-live="polite" className="inline-flex items-center gap-1">
+                          {saving && <LoaderCircle aria-hidden="true" className="size-3 motion-safe:animate-spin" />}
+                          {saving ? "Guardando…" : checked ? "Activo" : "Inactivo"}
+                        </span>
+                      </label>
                       <button
                         type="button"
                         disabled={savingProduct}
@@ -2366,12 +2549,6 @@ export default function ClientDashboard({
                         />
                       </label>
                       <button
-                        onClick={() => toggleProduct(p)}
-                        className="text-emerald-400 hover:underline cursor-pointer"
-                      >
-                        {p.active ? "Desactivar" : "Activar"}
-                      </button>
-                      <button
                         onClick={() => deleteProduct(p.id)}
                         className="text-red-400 hover:text-red-300 cursor-pointer"
                       >
@@ -2379,9 +2556,14 @@ export default function ClientDashboard({
                       </button>
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                  {activation?.kind === "error" && (
+                    <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-rose-500/35 bg-rose-950/40 p-2 text-rose-200">
+                      <CircleAlert aria-hidden="true" className="size-4 shrink-0" /> {activation.message}
+                    </p>
+                  )}
+                </div>;
+              })}
+            </section>
           </div>
         )}
 
@@ -2588,7 +2770,9 @@ export default function ClientDashboard({
 
             {/* Schedule Config */}
             <form
-              onSubmit={saveFunnel}
+              onSubmit={(event) => saveFunnel(event, "schedule")}
+              onChange={settingsEdited}
+              onInvalid={() => showInvalidSettings("schedule")}
               className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4 text-xs"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2786,12 +2970,7 @@ export default function ClientDashboard({
                 </div>
               </div>
 
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
-              >
-                Guardar horario de turnos
-              </button>
+              <SettingsSaveControls form="schedule" save={settingsSave} label="Guardar horario de turnos" />
             </form>
 
             {/* Control de Turno en Vivo + Estado + Walk-in */}
@@ -3125,7 +3304,9 @@ export default function ClientDashboard({
         )}
         {tab === "funnel" && (
           <form
-            onSubmit={saveFunnel}
+            onSubmit={(event) => saveFunnel(event, "funnel")}
+            onChange={settingsEdited}
+            onInvalid={() => showInvalidSettings("funnel")}
             className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 text-xs"
           >
             <div className="grid md:grid-cols-2 gap-4">
@@ -3240,14 +3421,15 @@ export default function ClientDashboard({
                   lat={biz.store_lat}
                   lng={biz.store_lng}
                   address={biz.store_address}
-                  onChange={(lat, lng, addr) =>
+                  onChange={(lat, lng, addr) => {
+                    settingsEdited();
                     setBiz({
                       ...biz,
                       store_lat: lat,
                       store_lng: lng,
                       store_address: addr !== undefined ? addr : biz.store_address,
-                    })
-                  }
+                    });
+                  }}
                 />
               </div>
             )}
@@ -3402,9 +3584,10 @@ export default function ClientDashboard({
                     <button
                       key={em}
                       type="button"
-                      onClick={() =>
-                        setBiz({ ...biz, welcome_message: `${biz.welcome_message}${em} ` })
-                      }
+                      onClick={() => {
+                        settingsEdited();
+                        setBiz({ ...biz, welcome_message: `${biz.welcome_message}${em} ` });
+                      }}
                       className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
                       title={`Insertar ${em}`}
                     >
@@ -3414,6 +3597,7 @@ export default function ClientDashboard({
                   <button
                     type="button"
                     onClick={() => {
+                      settingsEdited();
                       const defaults = buildModuleDefaults(biz.name, {
                         enablePhysical: biz.enable_physical,
                         enableDigital: biz.enable_digital,
@@ -3460,12 +3644,7 @@ export default function ClientDashboard({
               />
             </div>
 
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer"
-            >
-              Guardar configuración del embudo
-            </button>
+            <SettingsSaveControls form="funnel" save={settingsSave} label="Guardar configuración del embudo" />
           </form>
         )}
 
