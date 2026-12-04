@@ -13,6 +13,7 @@ import type { InvoiceDetails } from "./invoice-details";
 import { orderReviewStep, readCheckoutReview, reviewAction, type CheckoutReview } from "./order-review";
 import { checkoutTableStep, isLocalFulfillment, orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel, type OrderFulfillment } from "./order-fulfillment";
 import { tableIdPattern } from "./restaurant-table";
+import { appendTableBillRound, lockOpenTableBill, markTableBillRequested } from "./table-bills-server";
 import {
   paymentMethodLabel,
   transferProviderLabels,
@@ -234,6 +235,11 @@ const cartButtons = [
 ];
 
 const withoutTableButton = { id: "CHECKOUT_SIN_MESA", title: "Sin mesa" };
+const fulfillmentButtons = [
+  { id: "CHECKOUT_DOMICILIO", title: "A domicilio" },
+  { id: "CHECKOUT_LOCAL", title: orderFulfillmentLabels.pickup },
+  { id: "CHECKOUT_COMER_LOCAL", title: orderFulfillmentLabels.dine_in },
+];
 const tableActionPrefix = "CHECKOUT_ELEGIR_MESA_";
 const tablePagePrefix = "CHECKOUT_MESAS_PAGINA_";
 const tableNameOrder = new Intl.Collator("es", { numeric: true, sensitivity: "base" });
@@ -865,7 +871,7 @@ export async function processInboundMessage(
     const { rows: [order] } = await query<{ type: "fisico" | "digital"; items: OrderItem[]; product_id: string; product_name: string }>(
       `SELECT o.type, o.items, o.product_id, p.name AS product_name
        FROM orders o JOIN products p ON p.id = o.product_id
-       WHERE o.id = $1 AND o.session_id = $2 AND o.business_id = $3`,
+       WHERE o.id = $1 AND o.session_id = $2 AND o.business_id = $3 AND NOT o.is_table_bill`,
       [repeatOrder[1], session.id, business.id]
     );
     if (!order) {
@@ -1519,6 +1525,26 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
+  const askForBill = input.interactiveId?.startsWith("COMANDA_CUENTA_") && savedOptions.some(({ id }) => id === input.interactiveId)
+    ? input.interactiveId.slice("COMANDA_CUENTA_".length) : "";
+  if (tableIdPattern.test(askForBill)) {
+    const { rows: [bill] } = await query<{ paid_at: Date | null; status: string }>(
+      `SELECT o.paid_at, o.status FROM orders o WHERE o.id = $1 AND o.business_id = $2 AND o.is_table_bill
+       AND EXISTS (SELECT 1 FROM table_bill_rounds r WHERE r.order_id = o.id AND r.session_id = $3)`,
+      [askForBill, business.id, session.id],
+    );
+    if (!bill || bill.paid_at || bill.status === "cancelled") {
+      await emit(sendWhatsAppButtons(waConfig, session.phone, "La comanda ya está cerrada.", [{ id: "CAT_FISICO", title: "Ver menú" }]));
+      return { session, replies };
+    }
+    const notice = await markTableBillRequested(business.id, askForBill);
+    if (notice && !notice.demo_profile) after(async () => {
+      await notifyOrderCreated(business.id, askForBill, notice.table_name, "request").catch(() => undefined);
+    });
+    await emit(sendWhatsAppButtons(waConfig, session.phone, "El negocio recibió tu solicitud de cuenta.", [{ id: "CAT_FISICO", title: "Agregar productos" }]));
+    return { session, replies };
+  }
+
   const paymentChoice = /^PAGO_(cash|transfer|wompi)_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:_(nequi|bancolombia|davivienda))?$/.exec(input.interactiveId ?? "");
   if (paymentChoice && savedOptions.some(({ id }) => id === input.interactiveId)) {
     const method = paymentChoice[1] as PaymentMethod;
@@ -1528,7 +1554,7 @@ export async function processInboundMessage(
       type: "fisico" | "digital"; total: string; payment_method: PaymentMethod | null; fulfillment_mode: OrderFulfillment | null;
     }>(
       `SELECT type, total, payment_method, fulfillment_mode FROM orders
-       WHERE id = $1 AND business_id = $2 AND session_id = $3 AND status = 'pending' AND paid_at IS NULL`,
+       WHERE id = $1 AND business_id = $2 AND session_id = $3 AND status = 'pending' AND paid_at IS NULL AND NOT is_table_bill`,
       [id, business.id, session.id]
     );
     const checkoutUrl = order && method === "wompi" ? orderWompiCheckoutUrl(business, id, Number(order.total)) : null;
@@ -1557,7 +1583,7 @@ export async function processInboundMessage(
     }
     const selected = await query(
       `UPDATE orders SET payment_method = $4, payment_ref = $5, transfer_provider = $6
-       WHERE id = $1 AND business_id = $2 AND session_id = $3 AND status = 'pending' AND paid_at IS NULL
+       WHERE id = $1 AND business_id = $2 AND session_id = $3 AND status = 'pending' AND paid_at IS NULL AND NOT is_table_bill
          AND (payment_method IS NULL OR (payment_method = $4 AND transfer_provider IS NOT DISTINCT FROM $6))`,
       [id, business.id, session.id, method, checkoutUrl ? `ORD_${id}` : null, provider]
     );
@@ -1836,6 +1862,13 @@ export async function processInboundMessage(
       ])
     : null;
   const selectedProduct = prodRes?.rows[0];
+  const ownOpenBill = async (orderId: string | null = null) => (await query<{ id: string; table_id: string; table_name: string; ordered_by: string | null }>(
+    `SELECT o.id, t.id AS table_id, t.name AS table_name, r.ordered_by
+     FROM table_bill_rounds r JOIN orders o ON o.id = r.order_id JOIN restaurant_tables t ON t.id = o.restaurant_table_id
+     WHERE r.session_id = $1 AND o.business_id = $2 AND ($3::uuid IS NULL OR o.id = $3)
+       AND r.status <> 'cancelled' AND o.is_table_bill AND o.paid_at IS NULL AND o.status <> 'cancelled' AND t.active
+     ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, [session.id, business.id, orderId],
+  )).rows[0];
   if (orderReview && selectedProduct && input.interactiveId === reviewAction(orderReview.id, "ENVIAR")) {
     await reviewOrCreateOrder(
       business, session, selectedProduct, session.captured_data, waConfig, emit, orderReview.fulfillmentMode,
@@ -1864,13 +1897,31 @@ export async function processInboundMessage(
       [session.id, selectedProduct.id]
     );
     if (moved.rowCount) {
-      await emit(sendWhatsAppButtons(waConfig, input.fromPhone, "¿Cómo quieres recibir tu pedido?", [
-        { id: "CHECKOUT_DOMICILIO", title: "A domicilio" },
-        { id: "CHECKOUT_LOCAL", title: orderFulfillmentLabels.pickup },
-        { id: "CHECKOUT_COMER_LOCAL", title: orderFulfillmentLabels.dine_in },
-      ]));
+      const bill = await ownOpenBill();
+      await emit(bill ? sendWhatsAppButtons(waConfig, input.fromPhone, `Tu comanda sigue abierta en *${bill.table_name}*.`, [
+        { id: `CHECKOUT_TANDA_${bill.id}`, title: "Sumar a mi mesa" },
+        { id: "CHECKOUT_OTRA_MODALIDAD", title: "Cambiar modalidad" },
+      ]) : sendWhatsAppButtons(waConfig, input.fromPhone, "¿Cómo quieres recibir tu pedido?", fulfillmentButtons));
     }
     return { session, replies };
+  }
+
+  if (session.step === "CHECKOUT_ENTREGA" && selectedProduct?.type === "fisico" && savedOptions.some(({ id }) => id === input.interactiveId)) {
+    const roundTarget = input.interactiveId?.startsWith("CHECKOUT_TANDA_") ? input.interactiveId.slice("CHECKOUT_TANDA_".length) : "";
+    if (tableIdPattern.test(roundTarget)) {
+      const bill = await ownOpenBill(roundTarget);
+      if (bill) {
+        await reviewOrCreateOrder(business, session, selectedProduct, {
+          nombre: bill.ordered_by || session.contact_name || "Cliente en mesa",
+          mesa: bill.table_name, _checkout_table_id: bill.table_id, _checkout_bill_id: bill.id,
+        }, waConfig, emit, "dine_in");
+      } else await emit(sendWhatsAppButtons(waConfig, input.fromPhone, "La comanda ya no está abierta. ¿Cómo quieres recibir tu pedido?", fulfillmentButtons));
+      return { session, replies };
+    }
+    if (input.interactiveId === "CHECKOUT_OTRA_MODALIDAD") {
+      await emit(sendWhatsAppButtons(waConfig, input.fromPhone, "¿Cómo quieres recibir tu pedido?", fulfillmentButtons));
+      return { session, replies };
+    }
   }
 
   if (input.interactiveId === "CHECKOUT_COMER_LOCAL" && session.step === "CHECKOUT_ENTREGA" && selectedProduct?.type === "fisico") {
@@ -2829,7 +2880,7 @@ async function reviewOrCreateOrder(
   product: ProductRow,
   captured: Record<string, string>,
   waConfig: WhatsAppSendConfig,
-  emit: (p: Promise<OutboundUiMessage & { waMessageId?: string }>) => Promise<void>,
+  emit: (p: Promise<OutboundUiMessage & { waMessageId?: string }>, persistMenu?: boolean) => Promise<void>,
   fulfillmentMode: OrderFulfillment = "delivery",
   confirmation?: { id: string; publicDemo?: boolean; observations?: string | null },
 ) {
@@ -2899,7 +2950,7 @@ async function reviewOrCreateOrder(
     if (confirmation && previous?.id !== confirmation.id) return { kind: "changed" } as const;
     if (dineIn && (tableId || finalCaptured.mesa)) {
       const table = tableId && tableIdPattern.test(tableId) ? await client.query(
-        "SELECT id FROM restaurant_tables WHERE id = $1 AND business_id = $2 AND active FOR SHARE",
+        `SELECT id FROM restaurant_tables WHERE id = $1 AND business_id = $2 AND active ${confirmation ? "FOR UPDATE" : "FOR SHARE"}`,
         [tableId, business.id],
       ) : null;
       if (!table?.rowCount) {
@@ -2910,6 +2961,8 @@ async function reviewOrCreateOrder(
         return { kind: "table_unavailable" } as const;
       }
     }
+    const openBill = tableId ? await lockOpenTableBill(client, tableId) : null;
+    if (openBill && openBill.currency !== currency) return { kind: "bill_currency" } as const;
     const observations = confirmation?.observations === undefined ? previous?.observations ?? null : confirmation.observations;
     const hasCart = product.type === "fisico" && current.cart_items.length > 0;
     const requested = hasCart ? current.cart_items : [{ productId: product.id, quantity: 1 }];
@@ -2937,7 +2990,8 @@ async function reviewOrCreateOrder(
     const subtotal = itemSubtotal(items);
     const total = (Math.round(subtotal * 100) + Math.round(shipping * 100)) / 100;
     if (Math.round(total * 100) > maxOrderCents) return { kind: "too_large", hasCart } as const;
-    if (!confirmation || !previous || previous.total !== total || previous.shipping !== shipping ||
+    if (!confirmation || !previous || (captured._checkout_bill_id && captured._checkout_bill_id !== openBill?.id) ||
+        previous.total !== total || previous.shipping !== shipping ||
         previous.currency !== currency ||
         previous.fulfillment !== fulfillment || previous.fulfillmentMode !== fulfillmentMode ||
         previous.shippingPending !== shippingPending || previous.detail !== detail ||
@@ -2948,26 +3002,28 @@ async function reviewOrCreateOrder(
       await client.query(
         "UPDATE sessions SET step = $2, captured_data = $3, last_interaction = NOW() WHERE id = $1",
         [session.id, orderReviewStep, JSON.stringify({
-          ...finalCaptured, ...(tableId ? { _checkout_table_id: tableId } : {}), _order_review: JSON.stringify(review),
+          ...finalCaptured, ...(tableId ? { _checkout_table_id: tableId } : {}),
+          ...(openBill ? { _checkout_bill_id: openBill.id } : {}), _order_review: JSON.stringify(review),
         })]
       );
       return { kind: "review", review } as const;
     }
-    const storedItems = reserveStock ? items.map((item, i) => ({ ...item, reservedStock: lines[i].trackStock })) : items;
-    for (const item of storedItems) {
-      if (item.reservedStock) {
-        await client.query("UPDATE products SET stock = stock - $2 WHERE id = $1 AND business_id = $3",
-          [item.productId, item.quantity, business.id]);
-      }
+    const round = tableId ? await appendTableBillRound(client, openBill, {
+      tableId, businessId: business.id, requestId: confirmation.id, currency,
+      items: items.map((item, index) => ({ ...item, reservedStock: lines[index].trackStock })),
+      session: current, customerData: finalCaptured, observations, notifyPanel,
+    }) : null;
+    if (round && round.kind !== "added") {
+      return round.kind === "currency" ? { kind: "bill_currency" } as const : { kind: "too_large", hasCart } as const;
     }
-    const { rows: [order] } = await client.query<{ id: string }>(
-      `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, shipping, total, status, customer_data, items, fulfillment_mode, currency, panel_alert_at, observations, restaurant_table_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10, $11, $12, CASE WHEN $13 THEN NOW() END, $14, $15)
+    const order = round ? { id: round.orderId } : (await client.query<{ id: string }>(
+      `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, shipping, total, status, customer_data, items, fulfillment_mode, currency, panel_alert_at, observations)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10, $11, $12, CASE WHEN $13 THEN NOW() END, $14)
        RETURNING id`,
       [business.id, session.id, items[0].productId, session.phone, product.type, subtotal, shipping, total,
-        JSON.stringify(finalCaptured), JSON.stringify(storedItems), product.type === "fisico" ? fulfillmentMode : null,
-        currency, notifyPanel, observations, tableId]
-    );
+        JSON.stringify(finalCaptured), JSON.stringify(items), product.type === "fisico" ? fulfillmentMode : null,
+        currency, notifyPanel, observations]
+    )).rows[0];
     if (digitalDelivery) await snapshotDigitalDelivery(client, order.id, digitalDelivery);
     await client.query(
       `UPDATE sessions SET step = 'ESPERANDO_PAGO', captured_data = $2, cart_items = $3,
@@ -2975,11 +3031,15 @@ async function reviewOrCreateOrder(
               last_interaction = NOW() WHERE id = $1`,
       [session.id, JSON.stringify(finalCaptured), JSON.stringify(hasCart ? [] : current.cart_items), finalCaptured.nombre || null]
     );
-    return { kind: "created", order, items, total } as const;
+    return { kind: "created", order, items, total, billTotal: round?.total ?? null } as const;
   });
   if (created.kind === "changed") return;
   if (created.kind === "table_unavailable") {
     await emit(sendCheckoutTables(business.id, waConfig, session.phone, 0, "Esa mesa ya no está disponible."));
+    return;
+  }
+  if (created.kind === "bill_currency") {
+    await emit(sendWhatsAppText(waConfig, session.phone, "El negocio debe cerrar la cuenta anterior de esta mesa antes de agregar productos en otra moneda."), false);
     return;
   }
   if (created.kind === "review") {
@@ -3009,7 +3069,7 @@ async function reviewOrCreateOrder(
   }
   const { order: { id: fullOrderId }, items, total } = created;
   if (notifyPanel) after(async () => {
-    await notifyOrderCreated(business.id, fullOrderId, dineIn ? finalCaptured.mesa : undefined)
+    await notifyOrderCreated(business.id, fullOrderId, dineIn ? finalCaptured.mesa : undefined, created.billTotal !== null ? "round" : undefined)
       .catch(() => console.error("[Aviso de pedido] No se pudo enviar el aviso"));
   });
   const productsLabel = orderProductNames(items, product.name);
@@ -3054,7 +3114,12 @@ async function reviewOrCreateOrder(
       ? `🧾 *Pedido #${orderId}*\nProducto: ${product.name}\nTotal a pagar: *${formatMoney(total, business.currency)}*`
       : `🧾 *Pedido #${orderId}*\nProductos: ${orderSummary}\n${fulfillmentLine}\nTotal productos${shipping > 0 ? " + domicilio" : ""}: *${formatMoney(total, business.currency)}*${trackingLine}`;
 
-  await emit(
+  if (created.billTotal !== null) {
+    await emit(sendWhatsAppButtons(waConfig, session.phone,
+      `Enviamos estos productos a cocina para *${finalCaptured.mesa}*.\n${orderSummary}\n\nTotal de la comanda: *${formatMoney(created.billTotal, currency)}*${trackingLine}`,
+      [{ id: "CAT_FISICO", title: "Agregar productos" }, { id: `COMANDA_CUENTA_${fullOrderId}`, title: "Pedir la cuenta" }],
+    ));
+  } else await emit(
     sendWhatsAppButtons(waConfig, session.phone, `${summary}\n\n¿Cómo quieres pagar?`, [
       ...(product.type === "fisico" && business.cash_on_delivery_enabled !== false
         ? [{ id: `PAGO_cash_${fullOrderId}`, title: local ? paymentMethodLabel("cash", null, fulfillmentMode) : "Efectivo al recibir" }] : []),
@@ -3070,7 +3135,7 @@ async function reviewOrCreateOrder(
     await sendWhatsAppText(
       waConfig,
       business.alert_phone,
-      `🔔 Nuevo pedido #${orderId} en *${business.name}*\nCliente: ${finalCaptured.nombre || session.phone}${fulfillmentNote}\nProductos: ${productsLabel}${distTag}\nTotal: ${formatMoney(total, business.currency)}`
+      `🔔 ${created.billTotal !== null ? "Nueva tanda en comanda" : "Nuevo pedido"} #${orderId} en *${business.name}*\nCliente: ${finalCaptured.nombre || session.phone}${fulfillmentNote}\nProductos: ${productsLabel}${distTag}\nTotal: ${formatMoney(total, business.currency)}`
     );
   }
 }
@@ -3085,6 +3150,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
     type: "digital" | "fisico";
     status: string;
     restaurant_table_id: string | null;
+    is_table_bill: boolean;
     payment_method: PaymentMethod | null;
     fulfillment_mode: OrderFulfillment | null;
     paid_at: string | null;
@@ -3095,6 +3161,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
 
   if (orderRes.rowCount === 0) throw new Error("Pedido no encontrado");
   const order = orderRes.rows[0];
+  if (order.is_table_bill) return { alreadyPaid: Boolean(order.paid_at) };
   const payableAfterPreparation = order.payment_method === "cash" || order.restaurant_table_id !== null;
   if (order.paid_at || (order.status !== "pending" && (!payableAfterPreparation || order.status === "cancelled"))) {
     return { alreadyPaid: true };

@@ -14,7 +14,7 @@ export const metadata: Metadata = {
 export default async function DashboardPage({
   searchParams,
 }: {
-  searchParams: Promise<{ businessId?: string; tab?: string; sessionId?: string; orderId?: string }>;
+  searchParams: Promise<{ businessId?: string; tab?: string; sessionId?: string; orderId?: string; view?: string }>;
 }) {
   const user = await getSessionUser();
   if (!user) redirect("/");
@@ -37,6 +37,7 @@ export default async function DashboardPage({
       initialTab={initialTab}
       initialInboxSession={inboxSession}
       initialOrderId={orderId}
+      initialBillView={initialTab === "orders" && params.view === "comandas"}
     />
   );
 }

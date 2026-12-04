@@ -25,16 +25,23 @@ const orderSort = "ORDER BY o.created_at DESC, o.id DESC";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function recentTableOrders(businessId: string) {
-  return query<{ id: string; table_name: string }>(
-    `SELECT o.id, t.name AS table_name FROM orders o JOIN restaurant_tables t ON t.id = o.restaurant_table_id
-     WHERE o.business_id = $1 ORDER BY o.created_at DESC, o.id DESC LIMIT 100`,
+  return query<{ id: string; table_name: string; is_round: boolean }>(
+    `SELECT id, table_name, is_round FROM (
+       SELECT o.id, t.name AS table_name, o.created_at, FALSE AS is_round
+       FROM orders o JOIN restaurant_tables t ON t.id = o.restaurant_table_id
+       WHERE o.business_id = $1 AND NOT o.is_table_bill
+       UNION ALL
+       SELECT r.id, t.name, r.created_at, TRUE
+       FROM table_bill_rounds r JOIN restaurant_tables t ON t.id = r.table_id
+       WHERE t.business_id = $1
+     ) events ORDER BY created_at DESC, id DESC LIMIT 100`,
     [businessId],
   );
 }
 
 async function readOrderPanelAlerts(businessId: string) {
   const { rows: [row] } = await query<OrderPanelAlert & { pending_count: number }>(
-    `SELECT o.id, COALESCE(t.name, o.customer_data->>'mesa') AS table_name, o.total, COALESCE(o.currency, b.currency, 'COP') AS currency,
+    `SELECT o.id, COALESCE(t.name, o.customer_data->>'mesa') AS table_name, o.total, COALESCE(o.currency, b.currency, 'COP') AS currency, o.is_table_bill,
        COUNT(*) OVER ()::int AS pending_count
      FROM orders o JOIN businesses b ON b.id = o.business_id
      LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
@@ -71,7 +78,7 @@ async function readAttentionOrders(businessId: string, page: number, group: Orde
                OR (o.status IN ('on_the_way', 'shipped') AND COALESCE(o.fulfillment_mode, 'delivery') = 'delivery') THEN 'complete'
            END AS next_action
          FROM orders o LEFT JOIN order_receipt_alerts a ON a.order_id = o.id
-         WHERE o.business_id = $1 AND o.status <> 'cancelled'
+         WHERE o.business_id = $1 AND o.status <> 'cancelled' AND NOT o.is_table_bill
        ), actionable AS MATERIALIZED (
          SELECT *, CASE
            WHEN next_action IN ('verify_payment', 'collect') THEN 'payments'
@@ -231,12 +238,14 @@ export async function PATCH(request: Request) {
     type: "digital" | "fisico";
     fulfillment_mode: OrderFulfillment | null;
     restaurant_table_id: string | null;
+    is_table_bill: boolean;
   }>(
-    "SELECT id, session_id, customer_phone, status, type, fulfillment_mode, restaurant_table_id FROM orders WHERE id = $1 AND business_id = $2",
+    "SELECT id, session_id, customer_phone, status, type, fulfillment_mode, restaurant_table_id, is_table_bill FROM orders WHERE id = $1 AND business_id = $2",
     [orderId, ctx.business.id]
   );
   if (ownRes.rowCount === 0) return NextResponse.json({ error: "Pedido no encontrado" }, { status: 404 });
   const ord = ownRes.rows[0];
+  if (ord.is_table_bill) return NextResponse.json({ error: "Gestiona las tandas y los cobros en Comandas." }, { status: 409 });
   if (expectedStatus !== null && ord.status !== expectedStatus) {
     return NextResponse.json({ error: "El pedido ya cambió. Revisa el paso actualizado." }, { status: 409 });
   }

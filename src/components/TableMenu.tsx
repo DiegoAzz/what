@@ -17,15 +17,18 @@ type Menu = {
   currency: string;
   products: { id: string; name: string; price: string; stock: number; track_stock: boolean; short_desc: string; image_url: string | null; menu_category?: string | null; order_options?: ProductOption[] }[];
 };
-type Submission = { requestId: string; currency?: string; items: (CartItem & { price: number; optionNames?: string[] })[]; observations: string };
+type Submission = { requestId: string; currency?: string; tableBillId?: string; items: (CartItem & { price: number; optionNames?: string[] })[]; observations: string };
 const categoryOrder = new Map<string, number>(menuCategories.map((category, index) => [menuCategoryKey(category), index]));
 
-export default function TableMenu({ tableId }: { tableId: string }) {
+export default function TableMenu({ tableId, initialBillId, startFresh }: { tableId: string; initialBillId: string; startFresh: boolean }) {
   const api = `/api/mesa/${encodeURIComponent(tableId)}`;
   const [menu, setMenu] = useState<Menu | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [selectedCategory, setSelectedCategory] = useState("");
   const [orderId, setOrderId] = useState("");
+  const [tableBillId, setTableBillId] = useState(initialBillId);
+  const [billClosed, setBillClosed] = useState(false);
+  const storageKey = `comanda-mesa:${tableId}`;
   const [review, setReview] = useState<OrderReviewSummary | null>(null);
   const [observations, setObservations] = useState("");
   const [busy, setBusy] = useState(false);
@@ -40,6 +43,26 @@ export default function TableMenu({ tableId }: { tableId: string }) {
   const revision = useRef(0);
   const menuSection = useRef<HTMLElement>(null);
   const markUnread = useCallback(() => setUnreadReply(true), []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        if (startFresh) window.sessionStorage.removeItem(storageKey);
+        else if (initialBillId) window.sessionStorage.setItem(storageKey, initialBillId);
+        else setTableBillId(window.sessionStorage.getItem(storageKey) ?? "");
+      } catch { /* El menú también funciona sin almacenamiento. */ }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [initialBillId, startFresh, storageKey]);
+
+  function rememberBill(id: string) {
+    setTableBillId(id);
+    setBillClosed(false);
+    try {
+      if (id) window.sessionStorage.setItem(storageKey, id);
+      else window.sessionStorage.removeItem(storageKey);
+    } catch { /* La sesión actual conserva el estado. */ }
+  }
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const reading = ++revision.current;
@@ -143,6 +166,7 @@ export default function TableMenu({ tableId }: { tableId: string }) {
     const submission = pending.current ?? {
       requestId: crypto.randomUUID(),
       currency: review?.currency,
+      ...(tableBillId ? { tableBillId } : {}),
       items: (review?.items ?? []).map(({ productId, quantity, unitPrice, options }) => ({
         productId, quantity, price: Math.round(unitPrice * 100),
         ...(options ? { optionIds: options.map(({ id }) => id), optionNames: options.map(({ name }) => name) } : {}),
@@ -163,10 +187,12 @@ export default function TableMenu({ tableId }: { tableId: string }) {
         setRetry(false);
         setReview(null);
         setError(data.error || "No se pudo enviar el pedido.");
+        if (data.code === "BILL_CLOSED") setBillClosed(true);
         await refresh();
         return;
       }
       setOrderId(data.orderId);
+      rememberBill(data.orderId);
       setReview(null);
       setCart([]);
       setObservations("");
@@ -221,12 +247,12 @@ export default function TableMenu({ tableId }: { tableId: string }) {
         {orderId ? (
           <div className="mx-auto my-8 max-w-md space-y-4 rounded-2xl border border-emerald-200 bg-white p-6">
             <CheckCircle2 className="size-7 text-emerald-700" />
-            <h2 className="text-xl font-bold">Pedido enviado</h2>
-            <p className="text-sm">El personal recibió el pedido #{orderId.slice(0, 8).toUpperCase()}.</p>
+            <h2 className="text-xl font-bold">Tanda enviada a cocina</h2>
+            <p className="text-sm">Los productos se sumaron a la comanda #{orderId.slice(0, 8).toUpperCase()}.</p>
             <div className="flex flex-wrap gap-2 text-sm font-semibold">
-              <a href={`/pedido/${orderId}`} className="rounded-lg bg-emerald-900 px-4 py-2.5 text-white">Ver estado y activar aviso</a>
-              <a href={`/pedido/${orderId}#corregir-pedido`} className="rounded-lg border border-stone-300 px-4 py-2.5">Corregir pedido</a>
-              <button type="button" onClick={() => setOrderId("")} className="rounded-lg border border-stone-300 px-4 py-2.5">Hacer otro pedido</button>
+              <a href={`/pedido/${orderId}`} className="rounded-lg bg-emerald-900 px-4 py-2.5 text-white">Ver comanda y pedir la cuenta</a>
+              <a href={`/pedido/${orderId}#corregir-pedido`} className="rounded-lg border border-stone-300 px-4 py-2.5">Corregir tanda</a>
+              <button type="button" onClick={() => setOrderId("")} className="rounded-lg border border-stone-300 px-4 py-2.5">Agregar más productos</button>
             </div>
           </div>
         ) : (
@@ -235,6 +261,7 @@ export default function TableMenu({ tableId }: { tableId: string }) {
             {!menu && !menuError && <p className="text-sm text-stone-600" role="status">Cargando menú…</p>}
             {menu && (
               <>
+                {tableBillId && <a href={`/pedido/${tableBillId}`} className="mb-3 inline-flex min-h-11 items-center rounded-lg border border-emerald-200 bg-white px-3 text-sm font-semibold text-emerald-950">Ver comanda de la mesa</a>}
                 {categories.length > 1 && (
                   <nav aria-label="Categorías del menú" className="sticky top-0 z-10 -mx-3 mb-3 flex max-h-[35dvh] flex-wrap gap-2 overflow-y-auto border-b border-stone-200 bg-stone-50 px-3 py-2 sm:-mx-5 sm:px-5">
                     {categories.map(({ key, label }) => (
@@ -316,10 +343,10 @@ export default function TableMenu({ tableId }: { tableId: string }) {
             {changed && !retry && <p className="text-sm text-amber-900" role="status">El menú cambió. El total refleja las unidades y opciones disponibles.</p>}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm"><span className="block text-stone-600">{count} {count === 1 ? "unidad" : "unidades"}</span><strong>{formatMoney(total, menu?.currency)}</strong></p>
-              <button type="button" onClick={reviewOrder} disabled={busy || (!retry && !count)} className="flex min-h-11 items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-45">
+              {billClosed ? <button type="button" onClick={() => { rememberBill(""); setError(""); }} className="min-h-11 rounded-lg border border-emerald-800 px-3 font-semibold">Empezar nueva comanda</button> : <button type="button" onClick={reviewOrder} disabled={busy || (!retry && !count)} className="flex min-h-11 items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-45">
                 <ShoppingBag className="size-4" />
-                {busy ? "Enviando…" : retry ? "Reintentar envío" : "Revisar pedido"}
-              </button>
+                {busy ? "Enviando…" : retry ? "Reintentar envío" : tableBillId ? "Revisar productos para agregar" : "Revisar pedido"}
+              </button>}
             </div>
           </div>
         </footer>

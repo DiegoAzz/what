@@ -32,11 +32,12 @@ export async function notifyOrderReceipt(businessId: string, orderId: string) {
   });
 }
 
-export async function notifyOrderCreated(businessId: string, orderId: string, tableName?: string) {
+export async function notifyOrderCreated(businessId: string, orderId: string, tableName?: string, billAction?: "round" | "request") {
   const params = new URLSearchParams({ businessId, tab: "orders", orderId });
+  if (billAction) params.set("view", "comandas");
   await sendPanelPush(businessId, {
-    title: tableName ? "Nuevo pedido en mesa" : "Nuevo pedido recibido",
-    body: `Pedido #${orderId.slice(0, 8).toUpperCase()}${tableName ? ` · ${tableName}` : ""} · Toca para revisarlo.`,
+    title: billAction === "request" ? "Una mesa pidió la cuenta" : billAction === "round" ? "Nueva tanda de mesa" : tableName ? "Nuevo pedido en mesa" : "Nuevo pedido recibido",
+    body: `${billAction ? "Comanda" : "Pedido"} #${orderId.slice(0, 8).toUpperCase()}${tableName ? ` · ${tableName}` : ""} · Toca para revisarlo.`,
     url: `/dashboard?${params}`,
     tag: `order-${orderId}`,
   });

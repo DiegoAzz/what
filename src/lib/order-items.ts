@@ -1,6 +1,7 @@
 import { unitPriceWithOptions, type ProductOption } from "./product-options";
 
 export interface OrderItem {
+  lineId?: string;
   productId: string;
   name: string;
   quantity: number;
@@ -16,7 +17,7 @@ export function cartItemKey({ productId, optionIds = [] }: Pick<CartItem, "produ
 }
 
 export function orderItemKey(item: OrderItem) {
-  return cartItemKey({ productId: item.productId, optionIds: item.options?.map(({ id }) => id) });
+  return item.lineId ?? cartItemKey({ productId: item.productId, optionIds: item.options?.map(({ id }) => id) });
 }
 
 export function resolveOrderItem(product: { id: string; name: string; price: string; order_options?: ProductOption[] }, selection: CartItem): OrderItem | null {

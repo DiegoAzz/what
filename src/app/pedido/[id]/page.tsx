@@ -46,6 +46,7 @@ interface TrackOrder {
   transferProvider: TransferProvider | null;
   paidAt: string | null;
   correction: OrderCorrection | null;
+  tableBill: { open: boolean; requested: boolean; canRequest: boolean; paidCents: number; addHref: string } | null;
 }
 
 const STEPS = [
@@ -85,6 +86,27 @@ export default function PublicOrderTrackerPage() {
   const order = tracking?.id === id ? tracking.order : null;
   const errorMsg = tracking?.id === id ? tracking.error : "";
   const refresh = useRef<(() => void) | null>(null);
+  const [requestingBill, setRequestingBill] = useState(false);
+  const [billError, setBillError] = useState("");
+
+  async function askForBill() {
+    if (requestingBill) return;
+    setRequestingBill(true);
+    setBillError("");
+    try {
+      const res = await fetch(`/api/public/pedido/${encodeURIComponent(id)}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "requestBill" }),
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || "No pudimos avisar al personal.");
+      setTracking((current) => current?.order?.tableBill && current.id === id
+        ? { ...current, order: { ...current.order, tableBill: { ...current.order.tableBill, requested: true } } } : current);
+      refresh.current?.();
+    } catch (error) {
+      setBillError(error instanceof Error ? error.message : "No pudimos avisar al personal.");
+    } finally {
+      setRequestingBill(false);
+    }
+  }
 
   useEffect(() => {
     if (!id) return;
@@ -113,7 +135,7 @@ export default function PublicOrderTrackerPage() {
           return;
         }
         const updated: TrackOrder = data.order;
-        terminal = updated.status === "delivered" || updated.status === "cancelled";
+        terminal = !updated.tableBill?.open && (updated.status === "delivered" || updated.status === "cancelled");
         if (updated.status === "preparing") delay = 3000;
         setTracking({ id, order: updated, error: "" });
       } catch {
@@ -173,12 +195,12 @@ export default function PublicOrderTrackerPage() {
         <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5">
           <div className="min-w-0">
             <div className="text-xs uppercase tracking-wider text-emerald-400 font-semibold">
-              {pickup ? "Pedido para recoger" : local ? "Seguimiento del pedido en el local" : "Seguimiento del pedido"}
+              {order.tableBill ? order.tableBill.open ? "Comanda abierta" : "Comanda cerrada" : pickup ? "Pedido para recoger" : local ? "Seguimiento del pedido en el local" : "Seguimiento del pedido"}
             </div>
             <h1 className="mt-1 text-xl font-bold leading-tight text-white [overflow-wrap:anywhere]">
               {order.businessName}
               <span className="hidden sm:inline"> · </span>
-              <span className="mt-1 block text-base sm:mt-0 sm:inline sm:text-xl">Pedido #{order.shortId}</span>
+              <span className="mt-1 block text-base sm:mt-0 sm:inline sm:text-xl">{order.tableBill ? "Comanda" : "Pedido"} #{order.shortId}</span>
             </h1>
             <p className="mt-1.5 text-xs text-slate-400 [overflow-wrap:anywhere]">
               {order.tableName ? order.tableName : `Hola ${order.customerFirstName}`} · El estado se actualiza automáticamente.
@@ -189,6 +211,23 @@ export default function PublicOrderTrackerPage() {
             {errorMsg ? "Reconectando" : "En línea"}
           </span>
         </header>
+
+        {order.tableBill && <section aria-label="Cuenta de la mesa" className="space-y-3 rounded-xl border border-emerald-900 bg-emerald-950/40 p-4 text-sm">
+          {order.tableBill.open ? <p><strong>Saldo pendiente</strong> {formatMoney((Math.round(order.total * 100) - order.tableBill.paidCents) / 100, order.currency)}</p>
+            : <p className="font-semibold">{order.paidAt ? "Cuenta pagada" : "Comanda cancelada"}</p>}
+          <div className="flex flex-wrap gap-2">
+            <a href={order.tableBill.addHref} className="inline-flex min-h-10 items-center rounded-lg border border-emerald-700 px-3 font-semibold hover:bg-emerald-900">
+              {order.tableBill.open ? "Agregar más productos" : "Volver al menú"}
+            </a>
+            {order.tableBill.open && order.tableBill.canRequest && !order.tableBill.requested && (
+              <button type="button" onClick={() => void askForBill()} disabled={requestingBill} className="min-h-10 rounded-lg bg-emerald-400 px-3 font-semibold text-slate-950 disabled:opacity-50">
+                {requestingBill ? "Enviando…" : "Pedir la cuenta"}
+              </button>
+            )}
+          </div>
+          {order.tableBill.open && order.tableBill.requested && <p role="status" className="text-emerald-200">El personal recibió tu solicitud de cuenta.</p>}
+          {billError && <p role="alert" className="text-rose-200">{billError}</p>}
+        </section>}
 
         {/* Wompi quick pay CTA if still pending */}
         {order.status === "pending" && order.wompiCheckoutUrl && (
@@ -251,7 +290,7 @@ export default function PublicOrderTrackerPage() {
           )}
 
           {order.correction && (
-            <CustomerOrderCorrection key={`correction-${order.id}`} orderId={order.id} correction={order.correction} status={order.status}
+            <CustomerOrderCorrection key={`correction-${order.correction.roundId ?? order.id}`} orderId={order.id} correction={order.correction} status={order.status}
               onCancelled={() => refresh.current?.()} />
           )}
 

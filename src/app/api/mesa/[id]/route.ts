@@ -1,11 +1,12 @@
 import { after, NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
-import { cartItemKey, itemSubtotal, resolveOrderItem, type CartItem, type OrderItem } from "@/lib/order-items";
+import { cartItemKey, resolveOrderItem, type CartItem, type OrderItem } from "@/lib/order-items";
 import { tableOrderCancellationCookie, tableOrderCancellationCookieOptions } from "@/lib/order-customer-cancellation";
 import { invalidOrderObservations, parseOrderObservations } from "@/lib/order-observations";
 import { notifyOrderCreated } from "@/lib/panel-push";
-import { maxOptionNameLength, maxOrderCents, orderableQuantity, readOptionIds, type ProductOption } from "@/lib/product-options";
+import { maxOptionNameLength, orderableQuantity, readOptionIds, type ProductOption } from "@/lib/product-options";
 import { activeTableQuery, tableIdPattern as uuid, type ActiveTable } from "@/lib/restaurant-table";
+import { appendTableBillRound, lockOpenTableBill } from "@/lib/table-bills-server";
 
 type Context = { params: Promise<{ id: string }> };
 type Product = { id: string; name: string; price: string; stock: number; track_stock: boolean; order_options: ProductOption[] };
@@ -55,9 +56,11 @@ export async function POST(request: Request, { params }: Context) {
   const observations = parseOrderObservations(body?.observations);
   if (observations === undefined) return NextResponse.json({ error: invalidOrderObservations }, { status: 400 });
   const requestId: unknown = body?.requestId;
+  const expectedBill: unknown = body?.tableBillId;
   const requested: unknown = body?.items;
   const selections = Array.isArray(requested) && requested.length <= 50 ? requested.map(readSelection) : [];
   if (typeof requestId !== "string" || !uuid.test(requestId) ||
+      (expectedBill !== undefined && (typeof expectedBill !== "string" || !uuid.test(expectedBill))) ||
       !selections.length || selections.some((item) => item === null)) {
     return NextResponse.json({ error: "Revisa la cantidad de los productos del pedido." }, { status: 400 });
   }
@@ -70,12 +73,16 @@ export async function POST(request: Request, { params }: Context) {
   const result = await withTransaction(async (client) => {
     const { rows: [table] } = await client.query<ActiveTable>(`${activeTableQuery} FOR UPDATE OF t`, [id]);
     if (!table) return { kind: "unavailable" as const };
-    const { rows: [existing] } = await client.query<{ id: string }>(
-      "SELECT id FROM orders WHERE restaurant_table_id = $1 AND table_request_id = $2",
+    const { rows: [existing] } = await client.query<{ id: string; total: string; is_table_bill: boolean }>(
+      `SELECT o.id, o.total, o.is_table_bill FROM orders o WHERE o.restaurant_table_id = $1 AND
+       (o.table_request_id = $2 OR EXISTS (SELECT 1 FROM table_bill_rounds r WHERE r.order_id = o.id AND r.request_id = $2))`,
       [table.id, requestId]
     );
-    if (existing) return { kind: "existing" as const, orderId: existing.id };
-    if (body.currency !== undefined && body.currency !== (table.currency || "COP")) return { kind: "changed" as const };
+    if (existing) return { kind: "existing" as const, orderId: existing.id, total: Number(existing.total), isBill: existing.is_table_bill };
+    const openBill = await lockOpenTableBill(client, table.id);
+    if (expectedBill && openBill?.id !== expectedBill) return { kind: "closed" as const };
+    const currency = openBill?.currency ?? (table.currency || "COP");
+    if (currency !== (table.currency || "COP") || (body.currency !== undefined && body.currency !== currency)) return { kind: "changed" as const };
 
     const { rows: products } = await client.query<Product>(
       `SELECT id, name, price, stock, track_stock, order_options ${menuProducts} AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
@@ -95,43 +102,30 @@ export async function POST(request: Request, { params }: Context) {
       }
       items.push({ ...item, reservedStock: product.track_stock });
     }
-    const total = itemSubtotal(items);
-    if (Math.round(total * 100) > maxOrderCents) return { kind: "changed" as const };
-    const phone = `web:table:${table.id}:${requestId.toLowerCase()}`;
-    const { rows: [session] } = await client.query<{ id: string }>(
-      `INSERT INTO sessions (business_id, phone, step) VALUES ($1, $2, 'ESPERANDO_PAGO')
-       ON CONFLICT (business_id, phone) DO NOTHING RETURNING id`,
-      [table.business_id, phone]
-    );
-    if (!session) return { kind: "removed" as const };
-    const { rows: [order] } = await client.query<{ id: string }>(
-      `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, total,
-                           items, fulfillment_mode, restaurant_table_id, table_request_id, currency, panel_alert_at, observations)
-       VALUES ($1, $2, $3, $4, 'fisico', $5, $5, $6, 'dine_in', $7, $8, $9, CASE WHEN $10 THEN NOW() END, $11)
-       RETURNING id`,
-      [table.business_id, session.id, items[0].productId, phone, total, JSON.stringify(items), table.id, requestId, table.currency || "COP", !table.demo_profile, observations]
-    );
-    for (const product of products) {
-      if (!product.track_stock) continue;
-      await client.query("UPDATE products SET stock = stock - $2 WHERE id = $1", [product.id, quantities.get(product.id)]);
-    }
-    return { kind: "created" as const, orderId: order.id, table };
+    const round = await appendTableBillRound(client, openBill, {
+      tableId: table.id, businessId: table.business_id, requestId: requestId.toLowerCase(), currency, items,
+      observations, notifyPanel: !table.demo_profile,
+    });
+    if (round.kind !== "added") return { kind: "changed" as const };
+    return { ...round, kind: "created" as const, table, isBill: true };
   });
 
   if (result.kind === "unavailable") return unavailable();
-  if (result.kind === "removed") {
-    return NextResponse.json({ error: "El negocio eliminó este pedido. Revisa el carrito para hacer uno nuevo." }, { status: 410 });
+  if (result.kind === "closed") {
+    return NextResponse.json({ code: "BILL_CLOSED", error: "La comanda ya se cerró. Revisa la cuenta antes de empezar otra." }, { status: 409 });
   }
   if (result.kind === "changed") {
     return NextResponse.json({ error: "Cambió el precio, las opciones o la disponibilidad. Revisa el carrito actualizado y vuelve a enviarlo." }, { status: 409 });
   }
   if (result.kind === "created" && !result.table.demo_profile) {
     after(async () => {
-      await notifyOrderCreated(result.table.business_id, result.orderId, result.table.name)
+      await notifyOrderCreated(result.table.business_id, result.orderId, result.table.name, "round")
         .catch(() => console.error("[Aviso de pedido en mesa] No se pudo enviar el aviso"));
     });
   }
-  const response = NextResponse.json({ orderId: result.orderId }, { status: result.kind === "created" ? 201 : 200 });
-  response.cookies.set(tableOrderCancellationCookie(result.orderId), requestId.toLowerCase(), tableOrderCancellationCookieOptions(result.orderId));
+  const response = NextResponse.json({ orderId: result.orderId, total: result.total }, { status: result.kind === "created" ? 201 : 200 });
+  const cookieOptions = tableOrderCancellationCookieOptions(result.orderId);
+  response.cookies.set(tableOrderCancellationCookie(result.orderId), requestId.toLowerCase(),
+    result.isBill ? { ...cookieOptions, maxAge: 12 * 60 * 60 } : cookieOptions);
   return response;
 }

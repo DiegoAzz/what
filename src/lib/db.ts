@@ -388,10 +388,44 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS table_request_id UUID;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS panel_alert_at TIMESTAMPTZ;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS panel_reviewed_at TIMESTAMPTZ;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS observations TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS is_table_bill BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS table_bill_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS bill_requested_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_orders_open_panel_alerts ON orders (business_id, panel_alert_at DESC, id DESC)
   WHERE panel_alert_at IS NOT NULL AND panel_reviewed_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_table_order_request ON orders (restaurant_table_id, table_request_id)
   WHERE restaurant_table_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_open_table_bill ON orders (restaurant_table_id)
+  WHERE is_table_bill AND paid_at IS NULL AND status <> 'cancelled';
+
+CREATE TABLE IF NOT EXISTS table_bill_rounds (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  table_id UUID NOT NULL REFERENCES restaurant_tables(id),
+  request_id UUID NOT NULL,
+  session_id UUID REFERENCES sessions(id) ON DELETE SET NULL,
+  items JSONB NOT NULL,
+  observations TEXT,
+  ordered_by TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'preparing', 'ready', 'delivered', 'cancelled')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+  UNIQUE (table_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_table_bill_rounds_order ON table_bill_rounds (order_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_table_bill_rounds_session ON table_bill_rounds (session_id, created_at DESC, id DESC)
+  WHERE session_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS table_bill_payments (
+  id UUID NOT NULL,
+  order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  amount_cents BIGINT NOT NULL CHECK (amount_cents >= 0),
+  payer TEXT,
+  method TEXT NOT NULL CHECK (method IN ('cash', 'transfer', 'card')),
+  allocations JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (order_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_table_bill_payments_order ON table_bill_payments (order_id, created_at, id);
 
 CREATE TABLE IF NOT EXISTS digital_order_deliveries (
   order_id UUID PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,

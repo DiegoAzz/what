@@ -37,6 +37,7 @@ import OsmLocationPicker from "@/components/OsmLocationPicker";
 import OsmRouteModal from "@/components/OsmRouteModal";
 import PanelPushControl from "@/components/PanelPushControl";
 import RestaurantTables from "@/components/RestaurantTables";
+import TableBillsPanel from "@/components/TableBillsPanel";
 import ReservationDashboard from "@/components/ReservationDashboard";
 import InvoiceDetailsSettings from "@/components/InvoiceDetailsSettings";
 import DeliveryDrivers, { DeliveryDispatch } from "@/components/DeliveryDrivers";
@@ -498,12 +499,14 @@ export default function ClientDashboard({
   initialTab,
   initialInboxSession,
   initialOrderId,
+  initialBillView,
 }: {
   businessId?: string;
   isSuperAdmin: boolean;
   initialTab: "products" | "orders" | "inbox";
   initialInboxSession: string;
   initialOrderId: string;
+  initialBillView: boolean;
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<
@@ -575,6 +578,8 @@ export default function ClientDashboard({
   const [orderPagination, setOrderPagination] = useState(firstOrderPage);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersView, setOrdersView] = useState<OrdersView>(initialOrderId ? "history" : "attention");
+  const [showBills, setShowBills] = useState(initialBillView);
+  const [billFocus, setBillFocus] = useState({ id: initialBillView ? initialOrderId : "", closed: false });
   const [attentionGroup, setAttentionGroup] = useState<OrderAttentionGroup>("all");
   const [attention, setAttention] = useState<{ counts: OrderAttentionCounts; asOf: string } | null>(null);
   const [ordersError, setOrdersError] = useState("");
@@ -712,7 +717,7 @@ export default function ClientDashboard({
         attention?: { counts: OrderAttentionCounts; asOf: string };
         overallTotal: number;
         orderAlerts: OrderPanelAlerts;
-        recentTables: { id: string; table_name: string }[];
+        recentTables: { id: string; table_name: string; is_round?: boolean }[];
       } = await response.json();
       if (requestId !== orderRequest.current) return;
       orderPage.current = { businessId, page: data.pagination.page, filters, view, group };
@@ -733,7 +738,7 @@ export default function ClientDashboard({
       if (known && known.businessId === businessId) {
         const unseen = latest.filter(({ id }) => !known.ids.has(id));
         if (unseen.length) {
-          notify(unseen.length === 1 ? `Nuevo pedido · ${unseen[0].table_name}` : `${unseen.length} pedidos nuevos en mesa`);
+          notify(unseen.length === 1 ? `${unseen[0].is_round ? "Nueva tanda" : "Nuevo pedido"} · ${unseen[0].table_name}` : `${unseen.length} avisos nuevos de mesas`);
           void loadProducts();
         }
       }
@@ -747,6 +752,7 @@ export default function ClientDashboard({
   }, [businessId, loadProducts, notify]);
 
   function selectOrdersView(view: OrdersView) {
+    setShowBills(false);
     if (view === ordersView) return;
     setOrdersView(view);
     setOrders([]);
@@ -786,8 +792,15 @@ export default function ClientDashboard({
   }
 
   function openOrderAlert(orderId: string) {
+    if (orderAlerts.latest?.id === orderId && orderAlerts.latest.is_table_bill) {
+      setTab("orders");
+      setBillFocus({ id: orderId, closed: false });
+      setShowBills(true);
+      return;
+    }
     const filters = { ...defaultOrderListFilters, search: orderId };
     setTab("orders");
+    setShowBills(false);
     setOrdersView("history");
     setOrders([]);
     setOrderPagination(firstOrderPage);
@@ -3986,19 +3999,28 @@ export default function ClientDashboard({
         {tab === "orders" && (biz.enable_digital || biz.enable_physical) && (
           <div className="space-y-3">
             <nav aria-label="Vistas de pedidos" className="flex flex-wrap gap-2">
-              <button type="button" aria-pressed={ordersView === "attention"} onClick={() => selectOrdersView("attention")}
+              <button type="button" aria-pressed={!showBills && ordersView === "attention"} onClick={() => selectOrdersView("attention")}
                 className="min-h-11 rounded-xl border border-slate-800 bg-slate-900 px-4 text-sm font-semibold text-slate-200 hover:bg-slate-800 aria-pressed:border-emerald-600 aria-pressed:bg-emerald-950 aria-pressed:text-emerald-200">
                 Por atender{attention ? ` (${attention.counts.all})` : ""}
               </button>
-              <button type="button" aria-pressed={ordersView === "history"} onClick={() => selectOrdersView("history")}
+              <button type="button" aria-pressed={!showBills && ordersView === "history"} onClick={() => selectOrdersView("history")}
                 className="min-h-11 rounded-xl border border-slate-800 bg-slate-900 px-4 text-sm font-semibold text-slate-200 hover:bg-slate-800 aria-pressed:border-emerald-600 aria-pressed:bg-emerald-950 aria-pressed:text-emerald-200">
                 Todos los pedidos
               </button>
-              <button type="button" disabled={totalOrders === 0} onClick={() => setOrderDeletion({ scope: "all", count: totalOrders })}
+              {biz.enable_physical && <button type="button" aria-pressed={showBills} onClick={() => {
+                setBillFocus({ id: "", closed: false });
+                setShowBills(true);
+              }} className="min-h-11 rounded-xl border border-slate-800 bg-slate-900 px-4 text-sm font-semibold text-slate-200 hover:bg-slate-800 aria-pressed:border-emerald-600 aria-pressed:bg-emerald-950 aria-pressed:text-emerald-200">
+                Comandas de mesa
+              </button>}
+              {!showBills && <button type="button" disabled={totalOrders === 0} onClick={() => setOrderDeletion({ scope: "all", count: totalOrders })}
                 className="ml-auto inline-flex min-h-11 items-center gap-2 rounded-xl border border-rose-500/40 bg-slate-900 px-3 text-sm font-semibold text-rose-300 hover:bg-rose-950 disabled:opacity-40">
                 <Trash2 className="size-4" aria-hidden="true" /> Vaciar pedidos
-              </button>
+              </button>}
             </nav>
+            {showBills && biz.enable_physical ? (
+              <TableBillsPanel key={`${biz.id}:${billFocus.id}:${billFocus.closed}`} businessId={biz.id} focusId={billFocus.id} focusClosed={billFocus.closed} />
+            ) : <>
             {biz.enable_physical && <DeliveryDrivers key={biz.id} businessId={biz.id} drivers={drivers} onChange={setDrivers} />}
 
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden" aria-busy={ordersLoading}>
@@ -4073,7 +4095,7 @@ export default function ClientDashboard({
                               )) : o.product_name}
                             </div>
                             <div className="text-slate-400 font-mono">
-                              #{o.id.slice(0, 8).toUpperCase()} · {o.table_request_id ? "Pedido por QR" : modality}
+                              #{o.id.slice(0, 8).toUpperCase()} · {o.is_table_bill ? "Comanda de mesa" : o.table_request_id ? "Pedido por QR" : modality}
                               {!o.table_request_id && isStorefrontPhone(o.customer_phone) ? " · Tienda web" : ""}
                               {o.fulfillment_mode === "dine_in" && !o.table_name ? " · Sin mesa" : ""}
                             </div>
@@ -4120,6 +4142,12 @@ export default function ClientDashboard({
                             )}
                           </td>
                           <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                            {o.is_table_bill ? <button type="button" onClick={() => {
+                              setBillFocus({ id: o.id, closed: Boolean(o.paid_at) || o.status === "cancelled" });
+                              setShowBills(true);
+                            }} className="min-h-9 rounded-lg border border-emerald-500/40 px-2.5 font-semibold text-emerald-200">
+                              Ver comanda
+                            </button> : <>
                             <button type="button" aria-label={`Eliminar pedido #${o.id.slice(0, 8).toUpperCase()}`} title="Eliminar pedido"
                               onClick={() => setOrderDeletion({ scope: "order", id: o.id })}
                               className="inline-grid min-h-9 w-9 place-items-center rounded-lg border border-slate-700 align-middle text-rose-300 hover:bg-rose-950">
@@ -4213,6 +4241,7 @@ export default function ClientDashboard({
                                 />
                               </div>
                             )}
+                            </>}
                           </td>
                         </tr>
                       );
@@ -4222,6 +4251,7 @@ export default function ClientDashboard({
               </div>
               )}
             </div>
+            </>}
           </div>
         )}
 

@@ -52,12 +52,14 @@ export async function DELETE(request: Request) {
       [ctx.user.userId],
     );
 
-    const { rows: orders } = await client.query<{ id: string }>(
-      "SELECT id FROM orders WHERE business_id = $1 AND ($2::uuid IS NULL OR id = $2) ORDER BY id FOR UPDATE",
+    const { rows: orders } = await client.query<{ id: string; active_bill: boolean }>(
+      `SELECT id, is_table_bill AND status <> 'cancelled' AND (paid_at IS NULL OR status <> 'delivered') AS active_bill
+       FROM orders WHERE business_id = $1 AND ($2::uuid IS NULL OR id = $2) ORDER BY id FOR UPDATE`,
       [ctx.business.id, orderId],
     );
     if (all && orders.length !== body.expectedCount) return { kind: "changed", count: orders.length } as const;
     if (orders.length === 0) return { kind: "missing" } as const;
+    if (orders.some(({ active_bill }) => active_bill)) return { kind: "active_bill" } as const;
     const deleted = await client.query<{ session_id: string }>(
       "DELETE FROM orders WHERE business_id = $1 AND id = ANY($2::uuid[]) RETURNING session_id",
       [ctx.business.id, orders.map(({ id }) => id)],
@@ -78,5 +80,6 @@ export async function DELETE(request: Request) {
   if (result.kind === "locked") return NextResponse.json({ error: "Demasiados intentos. Vuelve a intentarlo en 15 minutos." }, { status: 429 });
   if (result.kind === "missing") return NextResponse.json({ error: "El pedido ya no está disponible." }, { status: 404 });
   if (result.kind === "changed") return NextResponse.json({ error: "Cambió la cantidad de pedidos. Revisa el nuevo total.", count: result.count }, { status: 409 });
+  if (result.kind === "active_bill") return NextResponse.json({ error: "Termina las comandas en curso antes de eliminar estos pedidos." }, { status: 409 });
   return NextResponse.json({ deleted: result.count });
 }

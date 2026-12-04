@@ -52,20 +52,21 @@ async function storefrontSession(businessId: string, phone: string | null) {
 async function readOrderHistory(businessId: string, sessionId: string, requestedPage: string | null) {
   const limit = requestedPage === null ? 25 : ordersPerPage;
   const requested = Number(requestedPage);
+  const owned = `(o.session_id = $2 OR EXISTS (SELECT 1 FROM table_bill_rounds r WHERE r.order_id = o.id AND r.session_id = $2))`;
   const { rows: [count] } = await query<{ total: number }>(
-    "SELECT COUNT(*)::integer AS total FROM orders WHERE business_id = $1 AND session_id = $2",
+    `SELECT COUNT(*)::integer AS total FROM orders o WHERE o.business_id = $1 AND ${owned}`,
     [businessId, sessionId]
   );
   const pages = Math.max(1, Math.ceil(count.total / limit));
   const page = Number.isSafeInteger(requested) && requested > 0 ? Math.min(requested, pages) : 1;
   const orders = await query(
-    `SELECT o.id, o.items, p.name AS product_name, o.total, o.status, o.fulfillment_mode,
+    `SELECT o.id, o.items, p.name AS product_name, o.total, o.status, o.fulfillment_mode, o.is_table_bill,
             o.payment_method, o.transfer_provider, o.paid_at, o.created_at,
             (${customerCancellationAllowed}) AS can_cancel,
             CASE WHEN d.token IS NOT NULL THEN jsonb_build_object('token', d.token, 'kind', d.kind) END AS digital_access
      FROM orders o JOIN products p ON p.id = o.product_id
      LEFT JOIN digital_order_deliveries d ON d.order_id = o.id AND o.paid_at IS NOT NULL AND o.status <> 'cancelled'
-     WHERE o.business_id = $1 AND o.session_id = $2
+     WHERE o.business_id = $1 AND ${owned}
      ORDER BY o.created_at DESC, o.id DESC LIMIT $3 OFFSET $4`,
     [businessId, sessionId, limit, (page - 1) * limit]
   );
@@ -185,7 +186,7 @@ export async function POST(request: Request, { params }: Context) {
         return NextResponse.json({ error: "Pedido de prueba inválido." }, { status: 400 });
       }
       const { rowCount } = await query(
-        "SELECT id FROM orders WHERE business_id = $1 AND session_id = $2 AND id = $3 AND status = 'pending'",
+        "SELECT id FROM orders WHERE business_id = $1 AND session_id = $2 AND id = $3 AND status = 'pending' AND NOT is_table_bill",
         [business.id, session.id, orderId],
       );
       if (!rowCount) return NextResponse.json({ error: "No encontramos un pedido pendiente en tu demo." }, { status: 404 });

@@ -3,6 +3,7 @@ import { query, withTransaction } from "@/lib/db";
 import { customerCancellationAllowed, customerOwnsTrackedOrder, restoreReservedTableStock } from "@/lib/order-customer-cancellation";
 import type { OrderItem } from "@/lib/order-items";
 import { orderTrackingIdPattern } from "@/lib/order-ready";
+import { advanceTableRound, lockTableBill, tableBillParticipant } from "@/lib/table-bills-server";
 
 const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
 const unavailable = () => NextResponse.json({ error: "Pedido no disponible." }, { status: 404, ...privateResponse });
@@ -13,13 +14,25 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   if (!request.headers.get("content-type")?.startsWith("application/json")) {
     return NextResponse.json({ error: "Formato de confirmación inválido." }, { status: 415, ...privateResponse });
   }
-  const { rows: [owner] } = await query<{ id: string; business_id: string; customer_phone: string; table_request_id: string | null }>(
-    `SELECT o.id, o.business_id, o.customer_phone, o.table_request_id
+  const { rows: [owner] } = await query<{ id: string; business_id: string; customer_phone: string; table_request_id: string | null; is_table_bill: boolean }>(
+    `SELECT o.id, o.business_id, o.customer_phone, o.table_request_id, o.is_table_bill
      FROM orders o JOIN businesses b ON b.id = o.business_id
      WHERE o.id = $1 AND o.type = 'fisico'
        AND (b.demo_profile IS NULL OR (b.subscription_status = 'trial' AND b.expires_at > NOW()))`, [id],
   );
-  if (!owner || !await customerOwnsTrackedOrder(owner)) return unavailable();
+  if (!owner) return unavailable();
+  if (owner.is_table_bill) {
+    const body = await request.json().catch(() => null);
+    const roundId = await tableBillParticipant(id, owner.business_id);
+    if (!roundId || (body?.roundId !== undefined && body.roundId !== roundId)) return unavailable();
+    const cancelled = await withTransaction(async (client) => {
+      const bill = await lockTableBill(client, owner.business_id, id);
+      return bill && advanceTableRound(client, owner.business_id, bill, roundId, "cancelled", true);
+    });
+    return cancelled ? NextResponse.json({ ok: true }, privateResponse)
+      : NextResponse.json({ error: "Ya no puedes cancelar esta tanda desde aquí. Contacta al negocio." }, { status: 409, ...privateResponse });
+  }
+  if (!await customerOwnsTrackedOrder(owner)) return unavailable();
 
   const cancelled = await withTransaction(async (client) => {
     const { rows: [current] } = await client.query<{ status: string }>(

@@ -7,7 +7,7 @@ export const customerCancellationMinutes = 2;
 const cancellationWindow = `INTERVAL '${customerCancellationMinutes} minutes'`;
 
 export const customerCancellationDeadline = `o.created_at + ${cancellationWindow}`;
-export const customerCancellationAllowed = `o.type = 'fisico' AND o.status = 'pending' AND o.paid_at IS NULL
+export const customerCancellationAllowed = `o.type = 'fisico' AND NOT o.is_table_bill AND o.status = 'pending' AND o.paid_at IS NULL
   AND (o.payment_method IS NULL OR o.payment_method = 'cash')
   AND (${customerCancellationDeadline}) > clock_timestamp()
   AND NOT EXISTS (SELECT 1 FROM order_receipt_alerts a WHERE a.order_id = o.id)`;

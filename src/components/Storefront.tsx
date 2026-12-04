@@ -44,6 +44,7 @@ type ChatOrder = {
   paid_at: string | null;
   digital_access: DigitalAccess | null;
   can_cancel: boolean;
+  is_table_bill?: boolean;
 };
 type ChatState = {
   account: { name: string; email: string } | null;
@@ -818,7 +819,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
             <ul className="divide-y divide-stone-200">
               {chat?.orders.map((order) => (
                 <li key={order.id} className="space-y-1 py-3 text-sm">
-                  <a className="font-bold text-sky-900 underline" href={`/pedido/${order.id}`}>Pedido #{order.id.slice(0, 8).toUpperCase()}</a>
+                  <a className="font-bold text-sky-900 underline" href={`/pedido/${order.id}`}>{order.is_table_bill ? "Comanda" : "Pedido"} #{order.id.slice(0, 8).toUpperCase()}</a>
                   <p>{orderProductNames(order.items, order.product_name)}</p>
                   <p className="font-semibold">{formatMoney(order.total, currency)}</p>
                   {order.fulfillment_mode && (
@@ -851,7 +852,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                         <Download className="size-4" aria-hidden="true" /> {digitalAccessLabel(order.digital_access.kind)}
                       </a>
                     )}
-                    {demo && order.status === "pending" && !order.paid_at && (
+                    {demo && !order.is_table_bill && order.status === "pending" && !order.paid_at && (
                       <button type="button" disabled={busy || loadingOrders} onClick={() => {
                         setPanel("chat");
                         void send({ simulatePayment: order.id });
@@ -859,7 +860,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                         Simular pago
                       </button>
                     )}
-                    {order.paid_at && (
+                    {order.paid_at && !order.is_table_bill && (
                       <button
                         type="button"
                         onClick={() => setInvoiceOrderId(order.id)}
@@ -869,7 +870,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                         <Eye className="size-4" aria-hidden="true" /> Ver factura
                       </button>
                     )}
-                    <button
+                    {!order.is_table_bill && <button
                       type="button"
                       disabled={busy || loadingOrders}
                       onClick={() => {
@@ -880,7 +881,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                       className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-stone-300 px-2.5 text-xs font-semibold text-sky-900 hover:bg-stone-100 disabled:opacity-45"
                     >
                       <RotateCcw className="size-3.5" aria-hidden="true" /> Repetir pedido
-                    </button>
+                    </button>}
                   </div>
                 </li>
               ))}

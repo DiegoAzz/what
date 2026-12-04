@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-export type OrderCorrection = { until: string | null; reorderHref: string };
+export type OrderCorrection = { until: string | null; reorderHref: string; roundId?: string };
 
 const linkStyle = "inline-flex min-h-11 items-center rounded-lg border border-slate-600 px-3 text-xs font-semibold hover:bg-slate-800";
 
@@ -16,6 +16,7 @@ export default function CustomerOrderCorrection({ orderId, correction, status, o
   const [error, setError] = useState("");
   const remaining = correction.until ? Math.max(0, Math.ceil((Date.parse(correction.until) - now) / 1000)) : 0;
   const allowed = status === "pending" && remaining > 0 && !cancelled;
+  const subject = correction.roundId ? "tanda" : "pedido";
 
   useEffect(() => {
     if (!allowed) return;
@@ -29,11 +30,11 @@ export default function CustomerOrderCorrection({ orderId, correction, status, o
     setError("");
     try {
       const response = await fetch(`/api/public/pedido/${orderId}/cancelar`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roundId: correction.roundId }),
       });
       if (!response.ok) {
         const data = await response.json().catch(() => null);
-        setError(data?.error || "No se pudo cancelar el pedido.");
+        setError(data?.error || "No se pudo completar la cancelación.");
         setConfirming(false);
         onCancelled();
         return;
@@ -54,7 +55,7 @@ export default function CustomerOrderCorrection({ orderId, correction, status, o
 
   return (
     <div id="corregir-pedido" className="space-y-2 rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs">
-      <h3 className="font-semibold text-slate-100">¿Te equivocaste en el pedido?</h3>
+      <h3 className="font-semibold text-slate-100">{correction.roundId ? "¿Te equivocaste en esta tanda?" : "¿Te equivocaste en el pedido?"}</h3>
       {allowed ? (
         <>
           <p className="text-slate-300">
@@ -62,14 +63,14 @@ export default function CustomerOrderCorrection({ orderId, correction, status, o
           </p>
           {confirming ? (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="w-full text-slate-200">Confirma la cancelación para poder hacer un pedido nuevo.</span>
-              <button type="button" disabled={busy} onClick={() => setConfirming(false)} className={linkStyle}>Conservar pedido</button>
+              <span className="w-full text-slate-200">{correction.roundId ? "Solo se quitarán los productos de esta tanda." : "Confirma la cancelación para poder hacer un pedido nuevo."}</span>
+              <button type="button" disabled={busy} onClick={() => setConfirming(false)} className={linkStyle}>Conservar {subject}</button>
               <button type="button" disabled={busy} onClick={() => void cancel()}
                 className="min-h-11 rounded-lg bg-rose-700 px-3 font-semibold text-white hover:bg-rose-600 disabled:opacity-60">
                 {busy ? "Cancelando…" : "Confirmar cancelación"}
               </button>
             </div>
-          ) : <button type="button" onClick={() => setConfirming(true)} className={linkStyle}>Cancelar pedido</button>}
+          ) : <button type="button" onClick={() => setConfirming(true)} className={linkStyle}>Cancelar {subject}</button>}
         </>
       ) : (
         <>
