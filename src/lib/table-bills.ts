@@ -10,7 +10,7 @@ export type TableBillRound = {
   id: string; items: OrderItem[]; observations: string | null; orderedBy: string | null; status: TableRoundStatus; createdAt: string;
 };
 export type TableBill = {
-  id: string; tableName: string; currency: string; total: number; revision: number;
+  id: string; tableId: string; tableName: string; currency: string; total: number; revision: number;
   paidAt: string | null; requestedAt: string | null; status: string;
   rounds: TableBillRound[]; payments: TableBillPayment[];
 };

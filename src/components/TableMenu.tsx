@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, MessageSquare, Minus, Plus, ShoppingBag } from "lucide-react";
+import Link from "next/link";
+import { ArrowLeft, CheckCircle2, MessageSquare, Minus, Plus, Search, ShoppingBag } from "lucide-react";
 import { formatMoney } from "@/lib/currency";
 import { getMenuCategory, menuCategories, menuCategoryKey } from "@/lib/menu-categories";
 import { cartItemKey, itemSubtotal, orderItemKey, orderItemLabel, resolveOrderItem, type CartItem } from "@/lib/order-items";
@@ -20,11 +21,16 @@ type Menu = {
 type Submission = { requestId: string; currency?: string; tableBillId?: string; items: (CartItem & { price: number; optionNames?: string[] })[]; observations: string };
 const categoryOrder = new Map<string, number>(menuCategories.map((category, index) => [menuCategoryKey(category), index]));
 
-export default function TableMenu({ tableId, initialBillId, startFresh }: { tableId: string; initialBillId: string; startFresh: boolean }) {
-  const api = `/api/mesa/${encodeURIComponent(tableId)}`;
+export default function TableMenu({ tableId, initialBillId, startFresh, staff }: {
+  tableId: string; initialBillId: string; startFresh: boolean; staff?: { businessId: string; tableName: string };
+}) {
+  const staffMode = Boolean(staff);
+  const tablesHref = staff ? `/mesero?businessId=${staff.businessId}` : "";
+  const api = staff ? `/api/client/comandas/tandas/${tableId}?businessId=${staff.businessId}` : `/api/mesa/${encodeURIComponent(tableId)}`;
   const [menu, setMenu] = useState<Menu | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [selectedCategory, setSelectedCategory] = useState("");
+  const [search, setSearch] = useState("");
   const [orderId, setOrderId] = useState("");
   const [tableBillId, setTableBillId] = useState(initialBillId);
   const [billClosed, setBillClosed] = useState(false);
@@ -45,6 +51,7 @@ export default function TableMenu({ tableId, initialBillId, startFresh }: { tabl
   const markUnread = useCallback(() => setUnreadReply(true), []);
 
   useEffect(() => {
+    if (staffMode) return;
     const timer = window.setTimeout(() => {
       try {
         if (startFresh) window.sessionStorage.removeItem(storageKey);
@@ -53,11 +60,12 @@ export default function TableMenu({ tableId, initialBillId, startFresh }: { tabl
       } catch { /* El menú también funciona sin almacenamiento. */ }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [initialBillId, startFresh, storageKey]);
+  }, [initialBillId, staffMode, startFresh, storageKey]);
 
   function rememberBill(id: string) {
     setTableBillId(id);
     setBillClosed(false);
+    if (staffMode) return;
     try {
       if (id) window.sessionStorage.setItem(storageKey, id);
       else window.sessionStorage.removeItem(storageKey);
@@ -70,9 +78,9 @@ export default function TableMenu({ tableId, initialBillId, startFresh }: { tabl
       const response = await fetch(api, { cache: "no-store", signal });
       if (signal?.aborted || reading !== revision.current) return;
       if (!response.ok) {
-        if (response.status === 404) {
+        if (response.status === 403 || response.status === 404) {
           setMenu(null);
-          setMenuError("Esta mesa no está disponible para recibir pedidos.");
+          setMenuError(response.status === 403 ? "Tu sesión no tiene acceso. Vuelve a ingresar al panel de meseros." : "Esta mesa no está disponible para recibir pedidos.");
           return;
         }
         throw new Error("Menú no disponible");
@@ -113,6 +121,10 @@ export default function TableMenu({ tableId, initialBillId, startFresh }: { tabl
     return orderA - orderB || a.label.localeCompare(b.label, "es");
   });
   const currentCategory = groups.get(selectedCategory) ?? categories[0];
+  const searchKey = menuCategoryKey(search);
+  const visibleProducts = searchKey ? products.filter((product) =>
+    menuCategoryKey(`${product.name} ${getMenuCategory(product)} ${product.short_desc}`).includes(searchKey),
+  ) : currentCategory?.products;
 
   const productsById = new Map(products.map((product) => [product.id, product]));
   const remaining = new Map(products.map((product) => [product.id, Math.min(orderableQuantity(product), 99)]));
@@ -222,11 +234,12 @@ export default function TableMenu({ tableId, initialBillId, startFresh }: { tabl
     <main className="min-h-dvh bg-stone-50 text-stone-900">
       <header className="bg-emerald-950 px-5 py-6 text-white sm:py-8">
         <div className="mx-auto max-w-4xl">
-          {menu && <p className="mb-1 text-sm font-medium text-emerald-200">{menu.tableName}</p>}
-          <h1 className="font-serif text-2xl font-semibold [overflow-wrap:anywhere] sm:text-4xl">{menu?.businessName ?? "Menú de mesa"}</h1>
+          {staff && <Link href={tablesHref} className="mb-3 inline-flex min-h-11 items-center gap-2 rounded-lg border border-emerald-600 px-3 text-sm font-semibold"><ArrowLeft className="size-4" /> Volver a mesas</Link>}
+          {menu && <p className="mb-1 text-sm font-medium text-emerald-200">{staff ? menu.businessName : menu.tableName}</p>}
+          <h1 className="font-serif text-2xl font-semibold [overflow-wrap:anywhere] sm:text-4xl">{staff?.tableName ?? menu?.businessName ?? "Menú de mesa"}</h1>
         </div>
       </header>
-      {menu && (
+      {menu && !staff && (
         <nav aria-label="Opciones de la mesa" className="mx-auto flex max-w-4xl flex-wrap gap-2 px-3 pt-3 sm:px-5">
           <button type="button" aria-pressed={!showChat} onClick={() => setShowChat(false)} className="flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-3 text-sm font-semibold aria-pressed:border-emerald-900 aria-pressed:bg-emerald-100">
             <ShoppingBag className="size-4" aria-hidden="true" /> Menú y pedido
@@ -250,8 +263,10 @@ export default function TableMenu({ tableId, initialBillId, startFresh }: { tabl
             <h2 className="text-xl font-bold">Tanda enviada a cocina</h2>
             <p className="text-sm">Los productos se sumaron a la comanda #{orderId.slice(0, 8).toUpperCase()}.</p>
             <div className="flex flex-wrap gap-2 text-sm font-semibold">
-              <a href={`/pedido/${orderId}`} className="rounded-lg bg-emerald-900 px-4 py-2.5 text-white">Ver comanda y pedir la cuenta</a>
-              <a href={`/pedido/${orderId}#corregir-pedido`} className="rounded-lg border border-stone-300 px-4 py-2.5">Corregir tanda</a>
+              {staff ? <Link href={`${tablesHref}&comanda=${orderId}`} className="rounded-lg bg-emerald-900 px-4 py-2.5 text-white">Ver comanda y cobrar</Link> : <>
+                <a href={`/pedido/${orderId}`} className="rounded-lg bg-emerald-900 px-4 py-2.5 text-white">Ver comanda y pedir la cuenta</a>
+                <a href={`/pedido/${orderId}#corregir-pedido`} className="rounded-lg border border-stone-300 px-4 py-2.5">Corregir tanda</a>
+              </>}
               <button type="button" onClick={() => setOrderId("")} className="rounded-lg border border-stone-300 px-4 py-2.5">Agregar más productos</button>
             </div>
           </div>
@@ -261,15 +276,19 @@ export default function TableMenu({ tableId, initialBillId, startFresh }: { tabl
             {!menu && !menuError && <p className="text-sm text-stone-600" role="status">Cargando menú…</p>}
             {menu && (
               <>
-                {tableBillId && <a href={`/pedido/${tableBillId}`} className="mb-3 inline-flex min-h-11 items-center rounded-lg border border-emerald-200 bg-white px-3 text-sm font-semibold text-emerald-950">Ver comanda de la mesa</a>}
+                {tableBillId && <Link href={staff ? `${tablesHref}&comanda=${tableBillId}` : `/pedido/${tableBillId}`} className="mb-3 inline-flex min-h-11 items-center rounded-lg border border-emerald-200 bg-white px-3 text-sm font-semibold text-emerald-950">Ver comanda de la mesa</Link>}
+                {staff && <label className="mb-3 flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-3 focus-within:border-emerald-800">
+                  <Search className="size-4 shrink-0 text-stone-500" aria-hidden="true" />
+                  <input type="search" aria-label="Buscar productos" placeholder="Buscar productos" value={search} onChange={(event) => setSearch(event.target.value)} className="min-h-11 w-full text-base outline-none" />
+                </label>}
                 {categories.length > 1 && (
                   <nav aria-label="Categorías del menú" className="sticky top-0 z-10 -mx-3 mb-3 flex max-h-[35dvh] flex-wrap gap-2 overflow-y-auto border-b border-stone-200 bg-stone-50 px-3 py-2 sm:-mx-5 sm:px-5">
                     {categories.map(({ key, label }) => (
                       <button
                         key={key}
                         type="button"
-                        aria-pressed={currentCategory?.key === key}
-                        onClick={() => selectCategory(key)}
+                        aria-pressed={!searchKey && currentCategory?.key === key}
+                        onClick={() => { setSearch(""); selectCategory(key); }}
                         className="min-h-11 max-w-full rounded-full border border-stone-300 bg-white px-3 py-1.5 text-sm font-semibold [overflow-wrap:anywhere] aria-pressed:border-emerald-900 aria-pressed:bg-emerald-900 aria-pressed:text-white"
                       >
                         {label}
@@ -277,10 +296,11 @@ export default function TableMenu({ tableId, initialBillId, startFresh }: { tabl
                     ))}
                   </nav>
                 )}
-                <h2 className="mb-3 font-serif text-2xl font-semibold [overflow-wrap:anywhere]">{currentCategory?.label ?? "Menú"}</h2>
+                <h2 className="mb-3 font-serif text-2xl font-semibold [overflow-wrap:anywhere]">{searchKey ? "Resultados de búsqueda" : currentCategory?.label ?? "Menú"}</h2>
                 {!currentCategory && <p className="text-sm text-stone-600">No hay productos disponibles en este momento.</p>}
+                {searchKey && currentCategory && !visibleProducts?.length && <p className="text-sm text-stone-600">No encontramos productos con esa búsqueda.</p>}
                 <ul className="grid gap-3 sm:grid-cols-2">
-                  {currentCategory?.products.map((product) => {
+                  {visibleProducts?.map((product) => {
                     const quantity = lines.filter((line) => line.productId === product.id).reduce((sum, line) => sum + line.quantity, 0);
                     return (
                       <li key={product.id} className="flex gap-3 overflow-hidden rounded-2xl border border-stone-200 bg-white p-3">
@@ -343,7 +363,10 @@ export default function TableMenu({ tableId, initialBillId, startFresh }: { tabl
             {changed && !retry && <p className="text-sm text-amber-900" role="status">El menú cambió. El total refleja las unidades y opciones disponibles.</p>}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm"><span className="block text-stone-600">{count} {count === 1 ? "unidad" : "unidades"}</span><strong>{formatMoney(total, menu?.currency)}</strong></p>
-              {billClosed ? <button type="button" onClick={() => { rememberBill(""); setError(""); }} className="min-h-11 rounded-lg border border-emerald-800 px-3 font-semibold">Empezar nueva comanda</button> : <button type="button" onClick={reviewOrder} disabled={busy || (!retry && !count)} className="flex min-h-11 items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-45">
+              {billClosed ? (staff
+                ? <Link href={tablesHref} className="inline-flex min-h-11 items-center rounded-lg border border-emerald-800 px-3 font-semibold">Elegir mesa</Link>
+                : <button type="button" onClick={() => { rememberBill(""); setError(""); }} className="min-h-11 rounded-lg border border-emerald-800 px-3 font-semibold">Empezar nueva comanda</button>
+              ) : <button type="button" onClick={reviewOrder} disabled={busy || (!retry && !count)} className="flex min-h-11 items-center gap-2 rounded-xl bg-emerald-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-45">
                 <ShoppingBag className="size-4" />
                 {busy ? "Enviando…" : retry ? "Reintentar envío" : tableBillId ? "Revisar productos para agregar" : "Revisar pedido"}
               </button>}

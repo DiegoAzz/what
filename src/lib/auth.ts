@@ -5,7 +5,7 @@ export interface SessionPayload {
   userId: string;
   email: string;
   name: string;
-  role: "superadmin" | "client";
+  role: "superadmin" | "client" | "staff";
 }
 
 const COOKIE_NAME = "whatsaas_session";
@@ -26,12 +26,12 @@ export async function signSessionToken(payload: SessionPayload): Promise<string>
 export async function verifySessionToken(token: string): Promise<SessionPayload | null> {
   try {
     const { payload } = await jwtVerify(token, getJwtSecret());
-    if (!payload.userId || !payload.role || !payload.email) return null;
+    if (!payload.userId || !payload.email || (payload.role !== "superadmin" && payload.role !== "client" && payload.role !== "staff")) return null;
     return {
       userId: String(payload.userId),
       email: String(payload.email),
       name: String(payload.name || ""),
-      role: payload.role === "superadmin" ? "superadmin" : "client",
+      role: payload.role,
     };
   } catch {
     return null;

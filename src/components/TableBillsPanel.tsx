@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { ClipboardPlus } from "lucide-react";
 import { formatMoney } from "@/lib/currency";
 import { orderItemLabel } from "@/lib/order-items";
 import { centsForUnits, remainingTableItems, tablePaymentLabels, type TableBill, type TableBillAllocation, type TablePaymentMethod, type TableRoundStatus } from "@/lib/table-bills";
@@ -20,7 +22,9 @@ type BillAction = { action: "round"; roundId: string; status: TableRoundStatus }
 };
 class BillRejected extends Error {}
 
-export default function TableBillsPanel({ businessId, focusId, focusClosed }: { businessId: string; focusId?: string; focusClosed?: boolean }) {
+export default function TableBillsPanel({ businessId, focusId, focusClosed, showTakeOrder = true }: {
+  businessId: string; focusId?: string; focusClosed?: boolean; showTakeOrder?: boolean;
+}) {
   const [closed, setClosed] = useState(Boolean(focusClosed));
   const [bills, setBills] = useState<TableBill[] | null>(null);
   const [error, setError] = useState("");
@@ -83,16 +87,17 @@ export default function TableBillsPanel({ businessId, focusId, focusClosed }: { 
       <div className="flex flex-wrap gap-2">
         <button type="button" className={`${control} aria-pressed:border-emerald-500 aria-pressed:text-emerald-300`} aria-pressed={!closed} onClick={() => selectView(false)}>En curso</button>
         <button type="button" className={`${control} aria-pressed:border-emerald-500 aria-pressed:text-emerald-300`} aria-pressed={closed} onClick={() => selectView(true)}>Cerradas recientes</button>
+        {showTakeOrder && <Link href={`/mesero?businessId=${businessId}`} prefetch={false} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-emerald-400 px-3 text-sm font-bold text-slate-950 hover:bg-emerald-300"><ClipboardPlus className="size-4" /> Tomar pedido</Link>}
       </div>
       {error && <p role="alert" className="rounded-xl bg-rose-950/60 p-3 text-sm text-rose-200">{error}</p>}
       {!bills && !error && <p role="status" className="text-sm text-slate-400">Cargando comandas…</p>}
       {bills?.length === 0 && <p className="rounded-xl border border-slate-800 p-4 text-sm text-slate-400">{closed ? "Todavía no hay comandas cerradas." : "No hay comandas en curso."}</p>}
-      {bills?.map((bill) => <BillCard key={bill.id} bill={bill} onAction={(action) => send(bill.id, action)} />)}
+      {bills?.map((bill) => <BillCard key={bill.id} bill={bill} businessId={businessId} onAction={(action) => send(bill.id, action)} />)}
     </section>
   );
 }
 
-function BillCard({ bill, onAction }: { bill: TableBill; onAction: (action: BillAction) => Promise<void> }) {
+function BillCard({ bill, businessId, onAction }: { bill: TableBill; businessId: string; onAction: (action: BillAction) => Promise<void> }) {
   const [mode, setMode] = useState<"full" | "split" | null>(null);
   const [payer, setPayer] = useState("");
   const [method, setMethod] = useState<TablePaymentMethod>("cash");
@@ -196,6 +201,7 @@ function BillCard({ bill, onAction }: { bill: TableBill; onAction: (action: Bill
       </details>}
       {(open || waitingForPayment) && <div className="space-y-3 border-t border-slate-800 pt-3">
         <div className="flex flex-wrap gap-2">
+          {open && !waitingForPayment && <Link href={`/mesero?businessId=${businessId}&mesa=${bill.tableId}&comanda=${bill.id}`} prefetch={false} className={`${control} inline-flex items-center gap-2`}><ClipboardPlus className="size-4" /> Agregar tanda</Link>}
           <button type="button" disabled={busy || waitingForPayment} className={`${control} aria-pressed:border-emerald-500`} aria-pressed={mode === "full"} onClick={() => setMode("full")}>Cobrar saldo completo</button>
           <button type="button" disabled={busy || waitingForPayment} className={`${control} aria-pressed:border-emerald-500`} aria-pressed={mode === "split"} onClick={() => setMode("split")}>Separar cuenta</button>
         </div>

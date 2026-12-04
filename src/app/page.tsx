@@ -13,6 +13,7 @@ export default async function HomePage({ searchParams }: {
   const destination = receiptReviewUrl(pedido, businessId);
   const user = await getSessionUser();
   if (user) {
+    if (user.role === "staff") redirect("/mesero");
     redirect(destination || (user.role === "superadmin" ? "/admin" : "/dashboard"));
   }
 

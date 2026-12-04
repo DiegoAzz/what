@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { Download, ExternalLink, QrCode, X } from "lucide-react";
 import QRCode from "qrcode";
+import RestaurantStaff from "@/components/RestaurantStaff";
 
 type Table = { id: string; name: string; active: boolean };
 
@@ -150,6 +151,7 @@ export default function RestaurantTables({ businessId }: { businessId?: string }
           </div>
         </form>
       )}
+      <RestaurantStaff businessId={businessId} />
     </section>
   );
 }

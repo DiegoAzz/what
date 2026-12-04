@@ -48,9 +48,18 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
   name TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('superadmin', 'client')),
+  role TEXT NOT NULL CHECK (role IN ('superadmin', 'client', 'staff')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'users'::regclass AND conname = 'users_role_check'
+                 AND pg_get_constraintdef(oid) LIKE '%staff%') THEN
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+    ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('superadmin', 'client', 'staff'));
+  END IF;
+END $$;
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS order_delete_attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS order_delete_locked_until TIMESTAMPTZ;
@@ -296,6 +305,13 @@ CREATE TABLE IF NOT EXISTS restaurant_tables (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurant_table_name ON restaurant_tables (business_id, lower(name));
 
+CREATE TABLE IF NOT EXISTS restaurant_staff (
+  user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  active BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE INDEX IF NOT EXISTS idx_restaurant_staff_business ON restaurant_staff (business_id);
+
 CREATE TABLE IF NOT EXISTS table_reservations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id UUID NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
@@ -412,6 +428,7 @@ CREATE TABLE IF NOT EXISTS table_bill_rounds (
   UNIQUE (table_id, request_id)
 );
 CREATE INDEX IF NOT EXISTS idx_table_bill_rounds_order ON table_bill_rounds (order_id, created_at, id);
+ALTER TABLE table_bill_rounds ADD COLUMN IF NOT EXISTS staff_user_id UUID REFERENCES users(id);
 CREATE INDEX IF NOT EXISTS idx_table_bill_rounds_session ON table_bill_rounds (session_id, created_at DESC, id DESC)
   WHERE session_id IS NOT NULL;
 

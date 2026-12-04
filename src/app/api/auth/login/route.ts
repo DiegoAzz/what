@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { query } from "@/lib/db";
-import { setSessionCookie } from "@/lib/auth";
+import { setSessionCookie, type SessionPayload } from "@/lib/auth";
+import { activeDiningStaff } from "@/lib/tenant";
 
 export async function POST(request: Request) {
   try {
@@ -18,7 +19,7 @@ export async function POST(request: Request) {
       email: string;
       password_hash: string;
       name: string;
-      role: "superadmin" | "client";
+      role: SessionPayload["role"];
     }>("SELECT id, email, password_hash, name, role FROM users WHERE email = $1", [email]);
 
     if (res.rowCount === 0) {
@@ -29,6 +30,9 @@ export async function POST(request: Request) {
     const valid = await bcrypt.compare(password, user.password_hash);
     if (!valid) {
       return NextResponse.json({ error: "Credenciales inválidas." }, { status: 401 });
+    }
+    if (user.role === "staff" && !await activeDiningStaff(user.id)) {
+      return NextResponse.json({ error: "El acceso del equipo está desactivado." }, { status: 403 });
     }
 
     await setSessionCookie({

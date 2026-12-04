@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Bot, Lock, Mail, ArrowRight } from "lucide-react";
 
-export default function LoginForm({ destination }: { destination?: string }) {
+export default function LoginForm({ destination, submitLabel = "Ingresar al panel" }: { destination?: string; submitLabel?: string }) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -26,7 +26,7 @@ export default function LoginForm({ destination }: { destination?: string }) {
         setError(data.error || "Error al iniciar sesión");
         return;
       }
-      router.push(destination || (data.user?.role === "superadmin" ? "/admin" : "/dashboard"));
+      router.push(data.user?.role === "staff" ? "/mesero" : destination || (data.user?.role === "superadmin" ? "/admin" : "/dashboard"));
       router.refresh();
     } catch {
       setError("Error de conexión con el servidor");
@@ -79,7 +79,7 @@ export default function LoginForm({ destination }: { destination?: string }) {
         className="w-full py-2.5 px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-semibold text-sm flex items-center justify-center gap-2 transition cursor-pointer"
       >
         <Bot className="w-4 h-4" />
-        {loading ? "Entrando..." : "Ingresar al panel"}
+        {loading ? "Entrando..." : submitLabel}
         <ArrowRight className="w-4 h-4" />
       </button>
     </form>

@@ -18,6 +18,7 @@ export default async function DashboardPage({
 }) {
   const user = await getSessionUser();
   if (!user) redirect("/");
+  if (user.role === "staff") redirect("/mesero");
 
   const params = await searchParams;
   if (user.role === "superadmin" && !params.businessId) {

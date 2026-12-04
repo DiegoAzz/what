@@ -23,6 +23,7 @@ export async function appendTableBillRound(client: PoolClient, openBill: OpenTab
   tableId: string; businessId: string; requestId: string; currency: string; items: OrderItem[];
   session?: { id: string; phone: string }; customerData?: Record<string, string>;
   observations: string | null; notifyPanel: boolean;
+  staff?: { id: string; name: string };
 }) {
   const added = itemSubtotal(input.items);
   const sameCurrency = !openBill || openBill.currency === input.currency;
@@ -57,9 +58,10 @@ export async function appendTableBillRound(client: PoolClient, openBill: OpenTab
     );
   }
   await client.query(
-    `INSERT INTO table_bill_rounds (id, order_id, table_id, request_id, session_id, items, observations, ordered_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [roundId, orderId, input.tableId, input.requestId, input.session?.id ?? null, serialized, input.observations, input.customerData?.nombre ?? null],
+    `INSERT INTO table_bill_rounds (id, order_id, table_id, request_id, session_id, items, observations, ordered_by, staff_user_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [roundId, orderId, input.tableId, input.requestId, input.session?.id ?? null, serialized, input.observations,
+      input.staff ? `Tomado por ${input.staff.name}` : input.customerData?.nombre ?? null, input.staff?.id ?? null],
   );
   for (const item of lines) {
     if (item.reservedStock) {
@@ -72,7 +74,7 @@ export async function appendTableBillRound(client: PoolClient, openBill: OpenTab
 
 export async function readTableBills(businessId: string, closed: boolean, focus: string | null) {
   const { rows } = await query<TableBill>(
-    `SELECT o.id, t.name AS "tableName", COALESCE(o.currency, 'COP') AS currency, o.total::float8 AS total,
+    `SELECT o.id, t.id AS "tableId", t.name AS "tableName", COALESCE(o.currency, 'COP') AS currency, o.total::float8 AS total,
             o.table_bill_revision AS revision, o.paid_at AS "paidAt", o.bill_requested_at AS "requestedAt", o.status,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('id', r.id, 'items', r.items,
                 'observations', r.observations, 'orderedBy', r.ordered_by, 'status', r.status, 'createdAt', r.created_at)
@@ -171,7 +173,7 @@ export async function advanceTableRound(client: PoolClient, businessId: string, 
 export async function tableBillParticipant(orderId: string, businessId: string) {
   const token = (await cookies()).get(tableOrderCancellationCookie(orderId))?.value ?? "";
   const { rows: [qrRound] } = tableIdPattern.test(token) ? await query<{ id: string }>(
-    "SELECT id FROM table_bill_rounds WHERE order_id = $1 AND request_id = $2 AND session_id IS NULL", [orderId, token],
+    "SELECT id FROM table_bill_rounds WHERE order_id = $1 AND request_id = $2 AND session_id IS NULL AND staff_user_id IS NULL", [orderId, token],
   ) : { rows: [] };
   if (qrRound) return qrRound.id;
   const identity = await storefrontIdentity(businessId);
