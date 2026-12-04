@@ -2,14 +2,14 @@ import { after, NextResponse } from "next/server";
 import { query, withTransaction } from "@/lib/db";
 import { fulfillOrderPaid } from "@/lib/funnel";
 import { restoreReservedTableStock } from "@/lib/order-customer-cancellation";
-import { isLocalFulfillment, orderCompletedLabel, type OrderFulfillment } from "@/lib/order-fulfillment";
+import { isLocalFulfillment, type OrderFulfillment } from "@/lib/order-fulfillment";
 import { readOrderListFilters } from "@/lib/order-list-filters";
 import { orderAttentionGroups, type OrderAttentionGroup, type OrderPanelAlert } from "@/lib/order-attention";
 import type { OrderItem } from "@/lib/order-items";
-import { notifyOrderReady } from "@/lib/order-ready-push";
+import { notifyOrderStatus } from "@/lib/order-status-notification";
 import { requireClientBusiness } from "@/lib/tenant";
 import { isStorefrontPhone } from "@/lib/storefront-channel";
-import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
+import { buildWhatsAppConfig } from "@/lib/whatsapp";
 
 const ordersPerPage = 10;
 
@@ -250,7 +250,6 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "El pedido ya cambió. Revisa el paso actualizado." }, { status: 409 });
   }
   const local = isLocalFulfillment(ord.fulfillment_mode);
-  const pickup = ord.fulfillment_mode === "pickup";
   const driverId: unknown = body.driverId ?? null;
   if (driverId !== null && (typeof driverId !== "string" || !uuid.test(driverId) ||
     status !== "on_the_way" || local || ord.type !== "fisico")) {
@@ -332,66 +331,9 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error }, { status: 409 });
     }
 
-    const shortId = orderId.slice(0, 8).toUpperCase();
-    const appBase = (process.env.NEXT_PUBLIC_APP_URL || "https://what.appzplay.online").replace(
-      /\/$/,
-      ""
-    );
-    const trackLine =
-      ord.type === "fisico" && (local || ctx.business.delivery_tracking_enabled !== false)
-        ? `\n\n📍 Sigue tu pedido en vivo:\n${appBase}/pedido/${orderId}`
-        : "";
-
-    let notifyMsg = "";
-    if (status === "preparing") {
-      const nextUpdate = pickup ? "Te avisamos cuando puedas pasar a recogerlo."
-        : local ? "Te avisamos cuando esté listo en el local." : "Te avisamos apenas salga el domiciliario.";
-      notifyMsg = `🍳 *Pedido #${shortId} en preparación*\nEn *${ctx.business.name}* ya estamos preparando tu pedido. ${nextUpdate}${trackLine}`;
-    } else if (status === "ready") {
-      notifyMsg = pickup
-        ? `📦 *¡Tu pedido #${shortId} está listo para recoger!*\nPuedes pasar por *${ctx.business.name}*.${ctx.business.store_address ? `\n📍 ${ctx.business.store_address}` : ""}${trackLine}`
-        : local ? `🍽️ *¡Tu pedido #${shortId} está listo en el local!*\nEstá listo para servir en *${ctx.business.name}*.${trackLine}`
-          : `📦 *Tu pedido #${shortId} está listo para despacho.*\nTe avisaremos cuando salga el domiciliario.${trackLine}`;
-    } else if (status === "on_the_way" || status === "shipped") {
-      const driverPart = updated.driver_name
-        ? `\nDomiciliario: *${updated.driver_name}*${updated.driver_phone ? ` (${updated.driver_phone})` : ""}`
-        : "";
-      const routeUpdate = driverId && (ord.status === "on_the_way" || ord.status === "shipped")
-        ? "Cambiamos el domiciliario de tu pedido."
-        : `Salió de *${ctx.business.name}* hacia tu dirección.`;
-      notifyMsg = `🛵 *¡Tu pedido #${shortId} va en camino!*\n${routeUpdate}${driverPart}${trackLine}`;
-    } else if (status === "delivered") {
-      const delivered = orderCompletedLabel(ord.fulfillment_mode).toLowerCase();
-      notifyMsg = `✅ *¡Pedido #${shortId} ${delivered}!*\nGracias por pedir en *${ctx.business.name}*. ¡Que lo disfrutes!`;
-    }
-
-    if (status === "ready") {
-      after(async () => {
-        await notifyOrderReady(ord.id, ord.fulfillment_mode)
-          .catch(() => console.error("[Aviso de pedido listo] No se pudo enviar el aviso"));
-      });
-      const message = await query<{ id: string }>(
-        `INSERT INTO messages (business_id, session_id, direction, sender, msg_type, content)
-         VALUES ($1, $2, 'outbound', 'bot', 'text', $3) RETURNING id`,
-        [ctx.business.id, ord.session_id, notifyMsg],
-      ).catch(() => {
-        console.error("[Aviso de pedido listo] No se pudo registrar el mensaje del pedido");
-        return null;
-      });
-      if (!waConfig.dryRun) after(async () => {
-        const sent = await sendWhatsAppText(waConfig, ord.customer_phone, notifyMsg);
-        if (sent.waMessageId && message?.rows[0]) {
-          await query("UPDATE messages SET wa_message_id = $2 WHERE id = $1", [message.rows[0].id, sent.waMessageId]);
-        }
-      });
-    } else if (notifyMsg) {
-      const sent = await sendWhatsAppText(waConfig, ord.customer_phone, notifyMsg);
-      await query(
-        `INSERT INTO messages (business_id, session_id, direction, sender, msg_type, content, wa_message_id)
-         VALUES ($1, $2, 'outbound', 'bot', 'text', $3, $4)`,
-        [ctx.business.id, ord.session_id, notifyMsg, sent.waMessageId || null]
-      );
-    }
+    await notifyOrderStatus(ctx.business, ord, status, {
+      ...updated, reassigned: Boolean(driverId && (ord.status === "on_the_way" || ord.status === "shipped")),
+    });
     if (status === "cancelled") after(async () => {
       await query("DELETE FROM order_ready_push_subscriptions WHERE order_id = $1", [ord.id]);
     });

@@ -342,6 +342,9 @@ CREATE TABLE IF NOT EXISTS delivery_drivers (
   active BOOLEAN NOT NULL DEFAULT TRUE
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_driver_phone ON delivery_drivers (business_id, replace(phone, '+', ''));
+ALTER TABLE restaurant_staff ADD COLUMN IF NOT EXISTS module TEXT NOT NULL DEFAULT 'waiter' CHECK (module IN ('waiter', 'kitchen', 'driver'));
+ALTER TABLE restaurant_staff ADD COLUMN IF NOT EXISTS driver_id UUID REFERENCES delivery_drivers(id) ON DELETE CASCADE;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurant_staff_driver ON restaurant_staff (driver_id) WHERE driver_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS orders (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -378,6 +381,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS transfer_provider TEXT CHECK (
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_phone TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_driver_id UUID REFERENCES delivery_drivers(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_orders_delivery_driver ON orders (business_id, delivery_driver_id, status_updated_at DESC) WHERE delivery_driver_id IS NOT NULL;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS currency TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfillment_mode TEXT;

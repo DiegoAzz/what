@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { getSessionUser } from "@/lib/auth";
 import ClientDashboard from "@/components/ClientDashboard";
 import { tableIdPattern } from "@/lib/restaurant-table";
+import { staffDestination } from "@/lib/tenant";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
@@ -18,7 +19,7 @@ export default async function DashboardPage({
 }) {
   const user = await getSessionUser();
   if (!user) redirect("/");
-  if (user.role === "staff") redirect("/mesero");
+  if (user.role === "staff") redirect(await staffDestination(user.userId));
 
   const params = await searchParams;
   if (user.role === "superadmin" && !params.businessId) {

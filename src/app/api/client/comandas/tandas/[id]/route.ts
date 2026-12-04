@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { tableIdPattern } from "@/lib/restaurant-table";
 import { tableMenuGet, tableMenuPost } from "@/lib/table-menu-response";
-import { requireDiningBusiness } from "@/lib/tenant";
+import { requireTableOrderingBusiness } from "@/lib/tenant";
 
 type Context = { params: Promise<{ id: string }> };
 const denied = () => NextResponse.json({ error: "Inicia sesión con tu cuenta del restaurante." }, { status: 403 });
@@ -9,7 +9,7 @@ const denied = () => NextResponse.json({ error: "Inicia sesión con tu cuenta de
 async function diningContext(request: Request) {
   const requested = new URL(request.url).searchParams.get("businessId");
   if (requested && !tableIdPattern.test(requested)) return null;
-  const ctx = await requireDiningBusiness(requested);
+  const ctx = await requireTableOrderingBusiness(requested);
   return ctx?.business.enable_physical && (!requested || requested === ctx.business.id) ? ctx : null;
 }
 

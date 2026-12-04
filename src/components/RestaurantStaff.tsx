@@ -1,14 +1,16 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import Link from "next/link";
-import { ExternalLink, UserRoundPlus } from "lucide-react";
+import { Copy, UserRoundPlus } from "lucide-react";
+import { staffModules, type StaffModule } from "@/lib/staff-modules";
 
-type StaffMember = { id: string; name: string; email: string; active: boolean };
+type StaffMember = { id: string; name: string; email: string; active: boolean; module: StaffModule };
 const field = "min-h-11 min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-3 text-base";
 
 export default function RestaurantStaff({ businessId }: { businessId?: string }) {
   const [members, setMembers] = useState<StaffMember[] | null>(null);
+  const [drivers, setDrivers] = useState<{ id: string; name: string }[]>([]);
+  const [module, setModule] = useState<StaffModule>("waiter");
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null);
@@ -21,6 +23,7 @@ export default function RestaurantStaff({ businessId }: { businessId?: string })
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "No se pudo cargar el equipo.");
       setMembers(data.staff);
+      setDrivers(data.drivers);
     }).catch((error) => {
       if (!abort.signal.aborted) setFeedback({ text: error instanceof Error ? error.message : "No se pudo cargar el equipo.", error: true });
     });
@@ -36,6 +39,7 @@ export default function RestaurantStaff({ businessId }: { businessId?: string })
       if (!response.ok) throw new Error(data.error || "No se pudo guardar el acceso.");
       if (method === "POST") {
         setMembers((current) => [...(current ?? []), data.staff].sort((a, b) => a.name.localeCompare(b.name, "es")));
+        if (body.module === "driver") setDrivers((current) => current.filter((driver) => driver.id !== body.driverId));
         setShowForm(false);
         setFeedback({ text: `Acceso creado para ${data.staff.name}.` });
       } else {
@@ -55,19 +59,43 @@ export default function RestaurantStaff({ businessId }: { businessId?: string })
     if (!busy) void save("POST", Object.fromEntries(new FormData(event.currentTarget)));
   }
 
+  async function copyModule(module: StaffModule) {
+    const url = new URL(staffModules[module].href, window.location.origin).href;
+    try {
+      await navigator.clipboard.writeText(url);
+      setFeedback({ text: "Enlace del módulo copiado." });
+    } catch {
+      setFeedback({ text: url });
+    }
+  }
+
   return (
     <section aria-labelledby="restaurant-staff" className="space-y-3 border-t border-slate-800 pt-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 id="restaurant-staff" className="font-semibold">Equipo de mesas</h3>
-          <p className="mt-1 text-sm text-slate-400">Crea un acceso para que el personal pueda tomar pedidos y cobrar en mesa.</p>
+          <h3 id="restaurant-staff" className="font-semibold">Equipo y accesos</h3>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link href={`/mesero${suffix}`} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 px-3 text-sm font-semibold"><ExternalLink className="size-4" /> Abrir panel de meseros</Link>
-          {!showForm && members && <button type="button" onClick={() => { setShowForm(true); setFeedback(null); }} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-emerald-400 px-3 text-sm font-bold text-slate-950"><UserRoundPlus className="size-4" /> Crear acceso</button>}
+          {!showForm && members && <button type="button" onClick={() => { setShowForm(true); setModule("waiter"); setFeedback(null); }} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-emerald-400 px-3 text-sm font-bold text-slate-950"><UserRoundPlus className="size-4" /> Crear acceso</button>}
         </div>
       </div>
       {showForm && <form onSubmit={create} className="space-y-3 rounded-xl border border-slate-700 bg-slate-950/60 p-3">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-1 text-sm">
+            <label htmlFor="restaurant-staff-module">Módulo</label>
+            <select id="restaurant-staff-module" name="module" className={field} value={module} onChange={(event) => setModule(event.target.value as StaffModule)}>
+              {Object.entries(staffModules).map(([value, { label }]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </div>
+          {module === "driver" && <div className="grid gap-1 text-sm">
+            <label htmlFor="restaurant-staff-driver">Domiciliario registrado</label>
+            <select id="restaurant-staff-driver" name="driverId" className={field} defaultValue="" required>
+              <option value="" disabled>Elige un domiciliario</option>
+              {drivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}
+            </select>
+          </div>}
+        </div>
+        {module === "driver" && drivers.length === 0 && <p className="text-sm text-slate-400">Agrega un domiciliario desde Pedidos → Domiciliarios para vincular su cuenta.</p>}
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="grid gap-1 text-sm">Nombre<input className={field} required name="name" maxLength={80} autoComplete="off" /></label>
           <label className="grid gap-1 text-sm">Correo del personal<input className={field} required type="email" name="email" maxLength={254} autoComplete="off" /></label>
@@ -83,10 +111,13 @@ export default function RestaurantStaff({ businessId }: { businessId?: string })
       {members && members.length > 0 && <ul className="divide-y divide-slate-800">
         {members.map((member) => <li key={member.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
           <div className="min-w-0">
-            <p className="text-sm font-semibold">{member.name} <span className={`text-xs ${member.active ? "text-emerald-300" : "text-slate-400"}`}>· {member.active ? "Activo" : "Pausado"}</span></p>
+            <p className="text-sm font-semibold">{member.name} <span className={`text-xs ${member.active ? "text-emerald-300" : "text-slate-400"}`}>· {staffModules[member.module].label} · {member.active ? "Activo" : "Pausado"}</span></p>
             <p className="text-xs text-slate-400 [overflow-wrap:anywhere]">{member.email}</p>
           </div>
-          <button type="button" disabled={busy} onClick={() => void save("PATCH", { id: member.id, active: !member.active })} className="min-h-10 rounded-lg border border-slate-700 px-3 text-sm font-semibold disabled:opacity-50">{member.active ? "Pausar acceso" : "Activar acceso"}</button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => void copyModule(member.module)} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 px-3 text-sm font-semibold"><Copy className="size-4" /> Copiar enlace</button>
+            <button type="button" disabled={busy} onClick={() => void save("PATCH", { id: member.id, active: !member.active })} className="min-h-10 rounded-lg border border-slate-700 px-3 text-sm font-semibold disabled:opacity-50">{member.active ? "Pausar acceso" : "Activar acceso"}</button>
+          </div>
         </li>)}
       </ul>}
     </section>

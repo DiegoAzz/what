@@ -35,7 +35,7 @@ export async function tableMenuPost(tableId: string, request: Request, staff?: S
         .catch(() => console.error("[Aviso de pedido en mesa] No se pudo enviar el aviso"));
     });
   }
-  const response = NextResponse.json({ orderId: result.orderId, total: result.total }, {
+  const response = NextResponse.json(staff ? { orderId: result.orderId } : { orderId: result.orderId, total: result.total }, {
     status: result.kind === "created" ? 201 : 200, ...privateResponse,
   });
   if (!staff) {

@@ -8,7 +8,7 @@ import TableMenu from "@/components/TableMenu";
 import { clearSessionCookie, getSessionUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { tableIdPattern } from "@/lib/restaurant-table";
-import { requireDiningBusiness } from "@/lib/tenant";
+import { requireTableOrderingBusiness, staffDestination } from "@/lib/tenant";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
@@ -46,7 +46,11 @@ export default async function StaffPage({ searchParams }: {
     </main>
   );
 
-  const ctx = await requireDiningBusiness(businessId);
+  const ctx = await requireTableOrderingBusiness(businessId);
+  if (!ctx && user.role === "staff") {
+    const destination = await staffDestination(user.userId);
+    if (destination !== "/mesero") redirect(destination);
+  }
   if (!ctx?.business.enable_physical || (businessId && ctx.business.id !== businessId)) return (
     <main className="grid min-h-dvh place-items-center bg-slate-950 px-4 text-white">
       <section className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-6">
@@ -58,6 +62,7 @@ export default async function StaffPage({ searchParams }: {
   );
 
   const { business } = ctx;
+  const canManageBills = user.role !== "staff";
   const { rows: tables } = await query<{ id: string; name: string; billId: string | null }>(
     `SELECT t.id, t.name, o.id AS "billId"
      FROM restaurant_tables t LEFT JOIN orders o ON o.restaurant_table_id = t.id
@@ -71,7 +76,7 @@ export default async function StaffPage({ searchParams }: {
   if (selected) {
     const expectedBill = focusId || selected.billId || "";
     return <TableMenu key={`${selected.id}:${expectedBill}`} tableId={selected.id} initialBillId={expectedBill} startFresh={false}
-      staff={{ businessId: business.id, tableName: selected.name }} />;
+      staff={{ businessId: business.id, tableName: selected.name, canManageBills }} />;
   }
 
   const staffHome = `/mesero?businessId=${business.id}`;
@@ -85,7 +90,7 @@ export default async function StaffPage({ searchParams }: {
             <p className="text-sm text-slate-400">{user.name}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {user.role !== "staff" && <Link href={`/dashboard?businessId=${business.id}&tab=orders&view=comandas`} className="inline-flex min-h-11 items-center rounded-lg border border-slate-700 px-3 text-sm font-semibold">Volver al panel</Link>}
+            {canManageBills && <Link href={`/dashboard?businessId=${business.id}&tab=orders&view=comandas`} className="inline-flex min-h-11 items-center rounded-lg border border-slate-700 px-3 text-sm font-semibold">Volver al panel</Link>}
             <form action={signOut}><button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-700 px-3 text-sm font-semibold"><LogOut className="size-4" /> Salir</button></form>
           </div>
         </header>
@@ -106,10 +111,10 @@ export default async function StaffPage({ searchParams }: {
             ))}
           </ul>
         </section>
-        <div className="space-y-3 border-t border-slate-800 pt-5">
+        {canManageBills && <div className="space-y-3 border-t border-slate-800 pt-5">
           <h2 className="text-lg font-bold">Comandas y cobros</h2>
           <TableBillsPanel key={focusId} businessId={business.id} focusId={focusId} showTakeOrder={false} />
-        </div>
+        </div>}
       </div>
     </main>
   );

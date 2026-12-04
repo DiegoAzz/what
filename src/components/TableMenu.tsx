@@ -22,7 +22,7 @@ type Submission = { requestId: string; currency?: string; tableBillId?: string; 
 const categoryOrder = new Map<string, number>(menuCategories.map((category, index) => [menuCategoryKey(category), index]));
 
 export default function TableMenu({ tableId, initialBillId, startFresh, staff }: {
-  tableId: string; initialBillId: string; startFresh: boolean; staff?: { businessId: string; tableName: string };
+  tableId: string; initialBillId: string; startFresh: boolean; staff?: { businessId: string; tableName: string; canManageBills: boolean };
 }) {
   const staffMode = Boolean(staff);
   const tablesHref = staff ? `/mesero?businessId=${staff.businessId}` : "";
@@ -263,7 +263,8 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
             <h2 className="text-xl font-bold">Tanda enviada a cocina</h2>
             <p className="text-sm">Los productos se sumaron a la comanda #{orderId.slice(0, 8).toUpperCase()}.</p>
             <div className="flex flex-wrap gap-2 text-sm font-semibold">
-              {staff ? <Link href={`${tablesHref}&comanda=${orderId}`} className="rounded-lg bg-emerald-900 px-4 py-2.5 text-white">Ver comanda y cobrar</Link> : <>
+              {staff?.canManageBills && <Link href={`${tablesHref}&comanda=${orderId}`} className="rounded-lg bg-emerald-900 px-4 py-2.5 text-white">Ver comanda y cobrar</Link>}
+              {!staff && <>
                 <a href={`/pedido/${orderId}`} className="rounded-lg bg-emerald-900 px-4 py-2.5 text-white">Ver comanda y pedir la cuenta</a>
                 <a href={`/pedido/${orderId}#corregir-pedido`} className="rounded-lg border border-stone-300 px-4 py-2.5">Corregir tanda</a>
               </>}
@@ -276,7 +277,7 @@ export default function TableMenu({ tableId, initialBillId, startFresh, staff }:
             {!menu && !menuError && <p className="text-sm text-stone-600" role="status">Cargando menú…</p>}
             {menu && (
               <>
-                {tableBillId && <Link href={staff ? `${tablesHref}&comanda=${tableBillId}` : `/pedido/${tableBillId}`} className="mb-3 inline-flex min-h-11 items-center rounded-lg border border-emerald-200 bg-white px-3 text-sm font-semibold text-emerald-950">Ver comanda de la mesa</Link>}
+                {tableBillId && (!staff || staff.canManageBills) && <Link href={staff ? `${tablesHref}&comanda=${tableBillId}` : `/pedido/${tableBillId}`} className="mb-3 inline-flex min-h-11 items-center rounded-lg border border-emerald-200 bg-white px-3 text-sm font-semibold text-emerald-950">Ver comanda de la mesa</Link>}
                 {staff && <label className="mb-3 flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-3 focus-within:border-emerald-800">
                   <Search className="size-4 shrink-0 text-stone-500" aria-hidden="true" />
                   <input type="search" aria-label="Buscar productos" placeholder="Buscar productos" value={search} onChange={(event) => setSearch(event.target.value)} className="min-h-11 w-full text-base outline-none" />

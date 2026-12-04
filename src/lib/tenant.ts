@@ -1,6 +1,7 @@
 import { getSessionUser, type SessionPayload } from "./auth";
 import { query } from "./db";
 import { BusinessRow } from "./funnel";
+import { staffModules, type StaffModule } from "./staff-modules";
 
 export async function requireSuperAdmin() {
   const user = await getSessionUser();
@@ -41,18 +42,33 @@ async function ownedBusiness(user: SessionPayload, requestedBusinessId?: string 
 }
 
 export async function activeDiningStaff(userId: string) {
-  return (await query<BusinessRow>(
-    `SELECT b.* FROM restaurant_staff s JOIN businesses b ON b.id = s.business_id
+  return (await query<BusinessRow & { staffModule: StaffModule; driverId: string | null }>(
+    `SELECT b.*, s.module AS "staffModule", s.driver_id AS "driverId"
+     FROM restaurant_staff s JOIN businesses b ON b.id = s.business_id
+     LEFT JOIN delivery_drivers d ON d.id = s.driver_id AND d.business_id = b.id AND d.active
      WHERE s.user_id = $1 AND s.active AND b.enable_physical AND b.demo_profile IS NULL
+       AND (s.module <> 'driver' OR d.id IS NOT NULL)
        AND b.subscription_status IN ('active', 'trial') AND (b.expires_at IS NULL OR b.expires_at > NOW())`, [userId],
   )).rows[0];
 }
 
-export async function requireDiningBusiness(requestedBusinessId?: string | null) {
+export async function staffDestination(userId: string) {
+  const staff = await activeDiningStaff(userId);
+  return staff ? staffModules[staff.staffModule].href : "/mesero";
+}
+
+export async function requireTableOrderingBusiness(requestedBusinessId?: string | null) {
   const user = await getSessionUser();
   if (!user) return null;
   if (user.role !== "staff") return ownedBusiness(user, requestedBusinessId);
   const business = await activeDiningStaff(user.userId);
-  if (!business || (requestedBusinessId && business.id !== requestedBusinessId)) return null;
+  if (business?.staffModule !== "waiter" || (requestedBusinessId && business.id !== requestedBusinessId)) return null;
   return { user, business };
+}
+
+export async function requireStaffModule(module: StaffModule) {
+  const user = await getSessionUser();
+  if (user?.role !== "staff") return null;
+  const business = await activeDiningStaff(user.userId);
+  return business?.staffModule === module ? { user, business } : null;
 }

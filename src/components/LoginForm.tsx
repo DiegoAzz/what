@@ -26,7 +26,7 @@ export default function LoginForm({ destination, submitLabel = "Ingresar al pane
         setError(data.error || "Error al iniciar sesión");
         return;
       }
-      router.push(data.user?.role === "staff" ? "/mesero" : destination || (data.user?.role === "superadmin" ? "/admin" : "/dashboard"));
+      router.push(data.staffHome || destination || (data.user?.role === "superadmin" ? "/admin" : "/dashboard"));
       router.refresh();
     } catch {
       setError("Error de conexión con el servidor");

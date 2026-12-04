@@ -3,7 +3,7 @@ import { query, withTransaction } from "@/lib/db";
 import { tableIdPattern } from "@/lib/restaurant-table";
 import { tablePaymentLabels, type TableBillAllocation, type TablePaymentMethod, type TableRoundStatus } from "@/lib/table-bills";
 import { advanceTableRound, collectTableBill, lockTableBill, readTableBills } from "@/lib/table-bills-server";
-import { requireDiningBusiness } from "@/lib/tenant";
+import { requireClientBusiness } from "@/lib/tenant";
 import { notifyOrderReady } from "@/lib/order-ready-push";
 
 const privateResponse = { headers: { "Cache-Control": "private, no-store" } };
@@ -25,7 +25,7 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const requested = params.get("businessId");
   if (requested && !uuid(requested)) return invalid();
-  const ctx = await requireDiningBusiness(requested);
+  const ctx = await requireClientBusiness(requested);
   if (!ctx || (requested && ctx.business.id !== requested) || !ctx.business.enable_physical) return forbidden();
   const focus = params.get("orderId");
   if (focus && !uuid(focus)) return invalid();
@@ -37,7 +37,7 @@ export async function POST(request: Request) {
   if (!request.headers.get("content-type")?.startsWith("application/json") || Number(request.headers.get("content-length")) > 100000) return invalid();
   const body = await request.json().catch(() => null);
   if (!uuid(body?.orderId) || (body.businessId !== undefined && !uuid(body.businessId))) return invalid();
-  const ctx = await requireDiningBusiness(body.businessId);
+  const ctx = await requireClientBusiness(body.businessId);
   if (!ctx || (body.businessId && ctx.business.id !== body.businessId) || !ctx.business.enable_physical) return forbidden();
 
   const { orderId, roundId, status, requestId, revision, method, allocations } = body;
