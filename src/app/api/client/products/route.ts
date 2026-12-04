@@ -71,6 +71,7 @@ export async function POST(request: Request) {
   }
   const price = Number(body.price || 0);
   const stock = type === "digital" ? 999 : Math.max(0, parseInt(String(body.stock || "0"), 10));
+  const trackStock = type === "digital" || body.track_stock !== false;
   const shortDesc = String(body.short_desc || "").trim().slice(0, 72);
   const longDesc = String(body.long_desc || "").trim();
   const imageUrl = body.image_url ? String(body.image_url).trim() : null;
@@ -89,12 +90,12 @@ export async function POST(request: Request) {
     const assetId = delivery?.asset ? await insertDigitalAsset(client, ctx.business.id, delivery.asset) : null;
     return client.query(
       `INSERT INTO products (business_id, name, type, price, stock, short_desc, long_desc, image_url,
-         delivery_url, menu_category, order_options, delivery_kind, delivery_asset_id, delivery_license)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         delivery_url, menu_category, order_options, delivery_kind, delivery_asset_id, delivery_license, track_stock)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        RETURNING *`,
       [ctx.business.id, name, type, price, stock, shortDesc, longDesc, imageUrl, delivery?.fields.delivery_url ?? null,
         type === "fisico" ? category : null, JSON.stringify(type === "fisico" ? options : []),
-        delivery?.fields.delivery_kind ?? null, assetId, delivery?.fields.delivery_license ?? null],
+        delivery?.fields.delivery_kind ?? null, assetId, delivery?.fields.delivery_license ?? null, trackStock],
     );
   });
 
@@ -160,6 +161,7 @@ export async function PATCH(request: Request) {
          long_desc = COALESCE(NULLIF($6, ''), long_desc),
          active = COALESCE($7, active),
          stock = COALESCE($8, stock),
+         track_stock = CASE WHEN COALESCE($4, type) = 'digital' THEN TRUE ELSE COALESCE($19, track_stock) END,
          price = COALESCE($9, price),
          image_url = COALESCE($10, image_url),
          delivery_url = CASE WHEN $12 THEN $11 ELSE delivery_url END,
@@ -190,6 +192,7 @@ export async function PATCH(request: Request) {
         delivery?.fields.delivery_kind ?? null,
         assetId,
         delivery?.fields.delivery_license ?? null,
+        typeof body.track_stock === "boolean" ? body.track_stock : null,
       ],
     );
     if (updateDelivery && current.delivery_asset_id && current.delivery_asset_id !== assetId) {

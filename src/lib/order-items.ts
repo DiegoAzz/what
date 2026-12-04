@@ -6,6 +6,7 @@ export interface OrderItem {
   quantity: number;
   unitPrice: number;
   options?: ProductOption[];
+  reservedStock?: boolean;
 }
 
 export type CartItem = { productId: string; quantity: number; optionIds?: string[] };

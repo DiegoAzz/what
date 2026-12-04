@@ -4,15 +4,15 @@ import { cartItemKey, itemSubtotal, resolveOrderItem, type CartItem, type OrderI
 import { tableOrderCancellationCookie, tableOrderCancellationCookieOptions } from "@/lib/order-customer-cancellation";
 import { invalidOrderObservations, parseOrderObservations } from "@/lib/order-observations";
 import { notifyOrderCreated } from "@/lib/panel-push";
-import { maxOptionNameLength, maxOrderCents, readOptionIds, type ProductOption } from "@/lib/product-options";
+import { maxOptionNameLength, maxOrderCents, orderableQuantity, readOptionIds, type ProductOption } from "@/lib/product-options";
 import { activeTableQuery, tableIdPattern as uuid, type ActiveTable } from "@/lib/restaurant-table";
 
 type Context = { params: Promise<{ id: string }> };
-type Product = { id: string; name: string; price: string; stock: number; order_options: ProductOption[] };
+type Product = { id: string; name: string; price: string; stock: number; track_stock: boolean; order_options: ProductOption[] };
 type Selection = CartItem & { price: number; optionNames?: string[] };
 
 const menuProducts = `
-  FROM products WHERE business_id = $1 AND type = 'fisico' AND active AND stock > 0`;
+  FROM products WHERE business_id = $1 AND type = 'fisico' AND active AND (NOT track_stock OR stock > 0)`;
 const privateResponse = { headers: { "Cache-Control": "no-store" } };
 
 function unavailable() {
@@ -37,7 +37,7 @@ export async function GET(_request: Request, { params }: Context) {
   const { rows: [table] } = await query<ActiveTable>(activeTableQuery, [id]);
   if (!table) return unavailable();
   const products = await query(
-    `SELECT id, name, price, stock, short_desc, image_url, menu_category, order_options ${menuProducts} ORDER BY created_at, id`,
+    `SELECT id, name, price, stock, track_stock, short_desc, image_url, menu_category, order_options ${menuProducts} ORDER BY created_at, id`,
     [table.business_id]
   );
   return NextResponse.json({
@@ -78,10 +78,10 @@ export async function POST(request: Request, { params }: Context) {
     if (body.currency !== undefined && body.currency !== (table.currency || "COP")) return { kind: "changed" as const };
 
     const { rows: products } = await client.query<Product>(
-      `SELECT id, name, price, stock, order_options ${menuProducts} AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
+      `SELECT id, name, price, stock, track_stock, order_options ${menuProducts} AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
       [table.business_id, [...quantities.keys()]]
     );
-    if (products.length !== quantities.size || products.some((product) => product.stock < (quantities.get(product.id) ?? 0))) {
+    if (products.length !== quantities.size || products.some((product) => orderableQuantity(product) < (quantities.get(product.id) ?? 0))) {
       return { kind: "changed" as const };
     }
     const productsById = new Map(products.map((product) => [product.id, product]));
@@ -89,11 +89,11 @@ export async function POST(request: Request, { params }: Context) {
     for (const selection of lines) {
       const product = productsById.get(selection.productId);
       const item = product && resolveOrderItem(product, selection);
-      if (!item || Math.round(item.unitPrice * 100) !== selection.price ||
+      if (!product || !item || Math.round(item.unitPrice * 100) !== selection.price ||
         (selection.optionNames && selection.optionNames.some((name, index) => name !== item.options?.[index]?.name))) {
         return { kind: "changed" as const };
       }
-      items.push(item);
+      items.push({ ...item, reservedStock: product.track_stock });
     }
     const total = itemSubtotal(items);
     if (Math.round(total * 100) > maxOrderCents) return { kind: "changed" as const };
@@ -112,6 +112,7 @@ export async function POST(request: Request, { params }: Context) {
       [table.business_id, session.id, items[0].productId, phone, total, JSON.stringify(items), table.id, requestId, table.currency || "COP", !table.demo_profile, observations]
     );
     for (const product of products) {
+      if (!product.track_stock) continue;
       await client.query("UPDATE products SET stock = stock - $2 WHERE id = $1", [product.id, quantities.get(product.id)]);
     }
     return { kind: "created" as const, orderId: order.id, table };

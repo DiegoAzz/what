@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS products (
   type TEXT NOT NULL CHECK (type IN ('digital', 'fisico')),
   price NUMERIC(12,2) NOT NULL CHECK (price >= 0),
   stock INTEGER NOT NULL DEFAULT 0,
+  track_stock BOOLEAN NOT NULL DEFAULT TRUE,
   short_desc VARCHAR(72) NOT NULL,
   long_desc TEXT NOT NULL,
   image_url TEXT,
@@ -78,6 +79,7 @@ CREATE TABLE IF NOT EXISTS products (
 );
 
 ALTER TABLE products ADD COLUMN IF NOT EXISTS order_options JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS track_stock BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS delivery_kind TEXT CHECK (delivery_kind IN ('pdf', 'link', 'video', 'file', 'license'));
 ALTER TABLE products ADD COLUMN IF NOT EXISTS delivery_asset_id UUID REFERENCES digital_assets(id);
 ALTER TABLE products ADD COLUMN IF NOT EXISTS delivery_license TEXT;

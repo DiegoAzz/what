@@ -6,7 +6,7 @@ import { formatMoney } from "@/lib/currency";
 import { getMenuCategory, menuCategories, menuCategoryKey } from "@/lib/menu-categories";
 import { cartItemKey, itemSubtotal, orderItemKey, orderItemLabel, resolveOrderItem, type CartItem } from "@/lib/order-items";
 import type { OrderReviewSummary } from "@/lib/order-review";
-import type { ProductOption } from "@/lib/product-options";
+import { orderableQuantity, type ProductOption } from "@/lib/product-options";
 import OrderReviewDialog from "@/components/OrderReviewDialog";
 import ProductOrderPicker from "@/components/ProductOrderPicker";
 import TableChat from "@/components/TableChat";
@@ -15,7 +15,7 @@ type Menu = {
   tableName: string;
   businessName: string;
   currency: string;
-  products: { id: string; name: string; price: string; stock: number; short_desc: string; image_url: string | null; menu_category?: string | null; order_options?: ProductOption[] }[];
+  products: { id: string; name: string; price: string; stock: number; track_stock: boolean; short_desc: string; image_url: string | null; menu_category?: string | null; order_options?: ProductOption[] }[];
 };
 type Submission = { requestId: string; currency?: string; items: (CartItem & { price: number; optionNames?: string[] })[]; observations: string };
 const categoryOrder = new Map<string, number>(menuCategories.map((category, index) => [menuCategoryKey(category), index]));
@@ -92,7 +92,7 @@ export default function TableMenu({ tableId }: { tableId: string }) {
   const currentCategory = groups.get(selectedCategory) ?? categories[0];
 
   const productsById = new Map(products.map((product) => [product.id, product]));
-  const remaining = new Map(products.map((product) => [product.id, Math.min(product.stock, 99)]));
+  const remaining = new Map(products.map((product) => [product.id, Math.min(orderableQuantity(product), 99)]));
   const lines = cart.flatMap((selection) => {
     const product = productsById.get(selection.productId);
     const quantity = Math.min(selection.quantity, remaining.get(selection.productId) ?? 0);

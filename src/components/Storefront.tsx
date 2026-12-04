@@ -152,7 +152,9 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
     const page = storefront.current;
     if (!viewport || !page) return;
     const fit = () => {
-      if (viewport.scale === 1 && viewport.height > 0) page.style.setProperty("--store-height", `${viewport.height}px`);
+      if (viewport.scale === 1 && viewport.height > 0 && window.matchMedia("(max-width: 63.999rem)").matches) {
+        page.style.setProperty("--store-height", `${viewport.height}px`);
+      }
       else page.style.removeProperty("--store-height");
     };
     fit();
@@ -459,17 +461,24 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
   const typing = pendingChat?.typing ?? false;
   const latestId = messages?.at(-1)?.id;
   const activeMessageId = activeMessage?.id;
+  const catalogMessageId = activeMessageId === latestId &&
+    activeMessage?.ui_payload?.list?.rows.some(({ id }) => id.startsWith("PROD_")) ? activeMessageId : undefined;
   useLayoutEffect(() => {
     const viewport = scroll.current;
-    if (viewport) viewport.scrollTop = viewport.scrollHeight;
-  }, [latestId, activeMessageId, panel, typing]);
+    if (!viewport) return;
+    const catalog = viewport.querySelector("[data-current-catalog]");
+    if (catalog) {
+      viewport.scrollTop += catalog.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 12;
+    } else {
+      viewport.scrollTop = viewport.scrollHeight;
+    }
+  }, [latestId, activeMessageId, catalogMessageId, panel, typing]);
 
   const pendingDemoOrder = demo && chat?.orders.find((order) => order.status === "pending" && !order.paid_at);
   const reservationHref = reservationsEnabled ? `/tienda/${encodeURIComponent(slug)}/reservar` : null;
 
   return (
-    <main ref={storefront} style={{ position: "fixed", inset: 0, height: "100%", maxHeight: "var(--store-height, 100%)" }}
-      className="flex flex-col overflow-hidden bg-[#f4f2ee] font-sans text-[#172c3a]">
+    <main ref={storefront} className="fixed inset-x-0 top-0 flex h-[var(--store-height,100dvh)] flex-col overflow-hidden bg-[#f4f2ee] font-sans text-[#172c3a] lg:h-dvh">
       <header className="shrink-0 bg-[#172c3a] pt-[env(safe-area-inset-top)] text-white">
         <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-3 sm:px-6">
           <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-amber-300 text-[#172c3a]">
@@ -617,7 +626,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
       )}
       <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col overflow-hidden lg:gap-3 lg:px-6 lg:py-4">
         {demo && <p className="shrink-0 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs lg:rounded-xl lg:border"><strong>Modo demo.</strong> Usa datos ficticios. Los pagos son simulados.</p>}
-        <div className="flex min-h-0 flex-1 overflow-hidden lg:gap-4">
+        <div className="flex min-h-0 flex-1 overflow-hidden lg:grid lg:grid-cols-[minmax(0,1fr)_19rem] lg:grid-rows-[minmax(0,1fr)] lg:gap-4">
           <section id="store-chat-panel" aria-labelledby="store-chat" className={`${panel === "chat" ? "flex" : "hidden lg:flex"} min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white lg:rounded-2xl lg:border lg:border-stone-200 lg:shadow-sm`}>
             <div className="flex shrink-0 items-center gap-2.5 border-b border-stone-200 px-3 py-2 sm:px-4">
               <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#e8eff2] text-[#244357]"><MessageCircle className="size-5" aria-hidden="true" /></span>
@@ -672,7 +681,7 @@ export default function Storefront({ slug, name, currency, demo, reservationsEna
                 const own = message.sender === "customer";
                 const ui = message.ui_payload;
                 return (
-                  <article key={message.id} className={`w-fit max-w-[95%] rounded-xl px-3 py-2.5 text-sm sm:max-w-[83%] ${own ? "ml-auto bg-[#244357] text-white" : "border border-stone-200 bg-white"}`}>
+                  <article key={message.id} data-current-catalog={message.id === catalogMessageId ? "true" : undefined} className={`w-fit max-w-[95%] rounded-xl px-3 py-2.5 text-sm sm:max-w-[83%] ${own ? "ml-auto bg-[#244357] text-white" : "border border-stone-200 bg-white"}`}>
                     {message.sender === "human" && <p className="mb-1 text-xs font-semibold text-sky-900">Asesor</p>}
                     {ui?.imageUrl && (
                       /* eslint-disable-next-line @next/next/no-img-element */

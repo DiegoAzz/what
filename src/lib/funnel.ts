@@ -7,7 +7,7 @@ import { productDigitalDelivery, snapshotDigitalDelivery, type DigitalDeliveryFi
 import { formatMoney } from "./currency";
 import { cartItemKey, itemSubtotal, orderItemLabel, orderItemOptions, orderProductNames, resolveOrderItem, type CartItem, type OrderItem } from "./order-items";
 import { invalidOrderObservations, parseOrderObservations } from "./order-observations";
-import { maxOrderCents, readOptionIds, type ProductOption } from "./product-options";
+import { maxOrderCents, orderableQuantity, readOptionIds, type ProductOption } from "./product-options";
 import { inboxReplyMessage } from "./inbox-replies";
 import type { InvoiceDetails } from "./invoice-details";
 import { orderReviewStep, readCheckoutReview, reviewAction, type CheckoutReview } from "./order-review";
@@ -217,6 +217,7 @@ interface ProductRow extends DigitalDeliveryFields {
   type: "digital" | "fisico";
   price: string;
   stock: number;
+  track_stock: boolean;
   short_desc: string;
   long_desc: string;
   image_url: string | null;
@@ -232,7 +233,7 @@ const cartButtons = [
 
 async function loadCartLines(businessId: string, items: CartItem[], client?: PoolClient) {
   if (!items.length) return [];
-  const sql = `SELECT id, name, price, stock, active, order_options FROM products
+  const sql = `SELECT id, name, price, stock, track_stock, active, order_options FROM products
                WHERE business_id = $1 AND type = 'fisico' AND id = ANY($2::uuid[])
                ORDER BY id`;
   const params = [businessId, items.map((item) => item.productId)];
@@ -245,7 +246,7 @@ async function loadCartLines(businessId: string, items: CartItem[], client?: Poo
   return items.map((item) => {
     const product = byId.get(item.productId);
     const resolved = product && resolveOrderItem(product, item);
-    const stock = product?.active ? product.stock : 0;
+    const stock = product?.active ? orderableQuantity(product) : 0;
     return {
       ...item,
       name: product?.name ?? "Producto retirado",
@@ -717,7 +718,7 @@ export async function processInboundMessage(
     const [typeCounts, serviceCountRes] = await Promise.all([
       query<{ type: "digital" | "fisico" }>(
         `SELECT DISTINCT type FROM products
-         WHERE business_id = $1 AND active = TRUE AND (type = 'digital' OR stock > 0)`,
+         WHERE business_id = $1 AND active = TRUE AND (type = 'digital' OR NOT track_stock OR stock > 0)`,
         [business.id]
       ),
       query<{ cnt: number }>(
@@ -1610,7 +1611,7 @@ export async function processInboundMessage(
     const prodRes = await query<ProductRow>(
       `SELECT * FROM products
        WHERE business_id = $1 AND active = TRUE AND type = $2
-         AND (type = 'fisico' AND stock > 0 OR type = 'digital' AND
+         AND (type = 'fisico' AND (NOT track_stock OR stock > 0) OR type = 'digital' AND
            (delivery_asset_id IS NOT NULL OR NULLIF(BTRIM(delivery_url), '') IS NOT NULL OR NULLIF(BTRIM(delivery_license), '') IS NOT NULL))
        ORDER BY created_at, id
        LIMIT $3 OFFSET $4`,
@@ -1647,7 +1648,9 @@ export async function processInboundMessage(
       sendWhatsAppList(
         waConfig,
         input.fromPhone,
-        `Estos son nuestros productos *${label}* disponibles. Selecciona uno para ver detalles y comprar:`,
+        physicalCatalog && input.storefront
+          ? `*Carta de la tienda · Página ${page + 1}*\nSelecciona un producto para ver su precio y disponibilidad.`
+          : `Estos son nuestros productos *${label}* disponibles. Selecciona uno para ver detalles y comprar:`,
         `Ver ${label}`,
         label,
         rows
@@ -1678,14 +1681,13 @@ export async function processInboundMessage(
     }
     await updateSession(session.id, { step: "DETALLE", selectedProductId: p.id });
 
-    const extra =
-      delivery
-        ? `⚡ Entrega tras confirmar el pago · ${digitalDeliveryKinds[delivery.kind]}`
-        : business.shipping_mode === "fixed"
-        ? `📦 En stock: ${p.stock} | Envío: ${formatMoney(business.shipping_cost, business.currency)}`
-        : business.shipping_mode === "zones"
-        ? `📦 En stock: ${p.stock} | Domicilio según zona`
-        : `📦 En stock: ${p.stock} | Domicilio según recorrido`;
+    const outOfStock = p.type === "fisico" && orderableQuantity(p) <= 0;
+    const availability = p.track_stock ? `En stock: ${p.stock}` : "Por preparación";
+    const shipping = business.shipping_mode === "fixed"
+      ? `Envío: ${formatMoney(business.shipping_cost, business.currency)}`
+      : business.shipping_mode === "zones" ? "Domicilio según zona" : "Domicilio según recorrido";
+    const extra = delivery ? `⚡ Entrega tras confirmar el pago · ${digitalDeliveryKinds[delivery.kind]}`
+      : outOfStock ? "Agotado por ahora." : `📦 ${availability} | ${shipping}`;
 
     const pitch = `*${p.name}*\n💰 Precio: ${formatMoney(p.price, business.currency)}\n${extra}\n\n${p.long_desc}`;
     await emit(
@@ -1694,8 +1696,10 @@ export async function processInboundMessage(
         input.fromPhone,
         pitch,
         p.type === "fisico" ? [
-          { id: `CARRITO_SUMAR_${p.id}`, title: "Agregar al carrito" },
-          { id: `CARRITO_CANTIDAD_${p.id}`, title: "Elegir cantidad" },
+          ...(outOfStock ? [] : [
+            { id: `CARRITO_SUMAR_${p.id}`, title: "Agregar al carrito" },
+            { id: `CARRITO_CANTIDAD_${p.id}`, title: "Elegir cantidad" },
+          ]),
           { id: "CAT_FISICO", title: "Volver al catálogo" },
         ] : [
           { id: "COMPRAR_AHORA", title: "Comprar ahora" },
@@ -2969,7 +2973,7 @@ export async function fulfillOrderPaid(orderId: string, dryRun = false, paymentR
       stockItems.sort((a, b) => a.productId.localeCompare(b.productId));
       for (const item of stockItems) {
         await client.query(
-          "UPDATE products SET stock = GREATEST(stock - $2, 0) WHERE id = $1 AND business_id = $3",
+          "UPDATE products SET stock = GREATEST(stock - $2, 0) WHERE id = $1 AND business_id = $3 AND track_stock",
           [item.productId, item.quantity, order.business_id]
         );
       }

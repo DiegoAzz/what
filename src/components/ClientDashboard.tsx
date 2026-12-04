@@ -159,6 +159,7 @@ interface Product {
   type: "digital" | "fisico";
   price: string;
   stock: number;
+  track_stock: boolean;
   short_desc: string;
   long_desc: string;
   image_url: string | null;
@@ -554,6 +555,7 @@ export default function ClientDashboard({
   const [pType, setPType] = useState<"digital" | "fisico">("digital");
   const [pPrice, setPPrice] = useState("15000");
   const [pStock, setPStock] = useState("10");
+  const [pTrackStock, setPTrackStock] = useState(true);
   const stockAtEdit = useRef<number | null>(null);
   const [pShort, setPShort] = useState("");
   const [pCategory, setPCategory] = useState("");
@@ -994,6 +996,7 @@ export default function ClientDashboard({
     setPType(p.type);
     setPPrice(String(Number(p.price)));
     setPStock(String(p.stock));
+    setPTrackStock(p.track_stock);
     setPShort(p.short_desc);
     setPCategory(p.menu_category ?? "");
     setPOptions((p.order_options ?? []).map(({ id, name, extraCents }) => ({ id, name, extra: String(extraCents / 100) })));
@@ -1023,11 +1026,11 @@ export default function ClientDashboard({
       name: pName,
       type: pType,
       price: Number(pPrice),
-      ...(!isEdit ? { stock: Number(pStock) } : Number(pStock) !== stockAtEdit.current
-        ? { stock: Number(pStock), expectedStock: stockAtEdit.current }
-        : {}),
+      ...(pType === "fisico" && pTrackStock && (!isEdit || Number(pStock) !== stockAtEdit.current)
+        ? { stock: Number(pStock), ...(isEdit ? { expectedStock: stockAtEdit.current } : {}) } : {}),
       short_desc: pShort,
       ...(pType === "fisico" ? {
+        track_stock: pTrackStock,
         menu_category: pCategory,
         order_options: pOptions.map(({ id, name, extra }) => ({ id, name, extraCents: Math.round(Number(extra) * 100) })),
       } : {}),
@@ -2070,6 +2073,8 @@ export default function ClientDashboard({
                 <button
                   onClick={() => {
                     setPOptions([]);
+                    setPTrackStock(true);
+                    setPStock("10");
                     if (showAddProd && editingProductId) {
                       setEditingProductId(null);
                       setPName("");
@@ -2140,9 +2145,23 @@ export default function ClientDashboard({
                   </div>
                   {pType === "fisico" && (
                     <div>
-                      <label className="block text-slate-400 mb-1">Stock</label>
+                      <label htmlFor="product-stock-mode" className="block text-slate-400 mb-1">Disponibilidad</label>
+                      <select id="product-stock-mode" value={pTrackStock ? "stock" : "preparation"}
+                        onChange={event => setPTrackStock(event.target.value === "stock")}
+                        className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700">
+                        <option value="stock">Con inventario</option>
+                        <option value="preparation">Por preparación</option>
+                      </select>
+                    </div>
+                  )}
+                  {pType === "fisico" && pTrackStock && (
+                    <div>
+                      <label htmlFor="product-stock" className="block text-slate-400 mb-1">Stock</label>
                       <input
+                        id="product-stock"
                         type="number"
+                        min={0}
+                        step={1}
                         value={pStock}
                         onChange={(e) => setPStock(e.target.value)}
                         className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700"
@@ -2315,7 +2334,7 @@ export default function ClientDashboard({
                     <span className="text-slate-400 truncate max-w-[230px]">
                       {p.type === "digital"
                         ? `Entrega: ${p.delivery_kind || p.delivery_url ? digitalDeliveryKinds[p.delivery_kind ?? legacyDigitalDeliveryKind(p.delivery_url)] : "Sin configurar"}`
-                        : `Stock: ${p.stock} · ${getMenuCategory(p)}`}
+                        : `${p.track_stock ? `Stock: ${p.stock}` : "Por preparación"} · ${getMenuCategory(p)}`}
                     </span>
                     <div className="flex items-center gap-3">
                       <button

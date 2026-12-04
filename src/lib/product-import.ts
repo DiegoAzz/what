@@ -9,6 +9,7 @@ export type ImportProduct = {
   name: string;
   price: number;
   stock: number;
+  trackStock: boolean | null;
   category: string | null;
   shortDescription: string;
   description: string;
@@ -18,10 +19,12 @@ export type ImportProduct = {
 export type ProductImportReport = {
   ready: number;
   added: number;
+  updates: number;
+  updated: number;
   duplicates: number;
   pending: number;
   errors: string[];
-  examples: { name: string; price: number; stock: number }[];
+  examples: { name: string; price: number; stock: number; trackStock: boolean | null }[];
 };
 
 const supportedExtras = new Set([
@@ -68,6 +71,7 @@ export function parseProductImport(input: unknown, currency: string) {
   const nameColumn = column(...nameHeaders);
   const priceColumn = column(...priceHeaders);
   const stockColumn = column("stock", "existencias");
+  const modeColumn = column("disponibilidad");
   const categoryColumn = column("categoria", "categoria del menu qr");
   const shortColumn = column("descripcion corta");
   const descriptionColumn = column("descripcion", "descripcion completa");
@@ -100,6 +104,8 @@ export function parseProductImport(input: unknown, currency: string) {
     const name = cellText(row[nameColumn]).replace(/\s+/g, " ");
     const price = cellNumber(row[priceColumn]);
     const stock = cellText(row[stockColumn]) ? cellNumber(row[stockColumn]) : 0;
+    const mode = menuCategoryKey(cellText(row[modeColumn]));
+    const trackStock = mode === "con inventario" ? true : mode === "por preparacion" ? false : null;
     const category = cellText(row[categoryColumn]).replace(/\s+/g, " ");
     const description = cellText(row[descriptionColumn]) || cellText(row[shortColumn]) || name;
     const shortDescription = cellText(row[shortColumn]) || description.slice(0, 72).trim();
@@ -110,6 +116,8 @@ export function parseProductImport(input: unknown, currency: string) {
     const line = headerIndex + index + 2;
     if (!name || name.length > 160 || typeof row[nameColumn] !== "string") {
       errors.push(`Fila ${line}: escribe un nombre de hasta 160 caracteres.`);
+    } else if (mode && trackStock === null) {
+      errors.push(`Fila ${line}: usa «Con inventario» o «Por preparación» en Disponibilidad.`);
     } else if (!validPrice(price) || !Number.isInteger(stock) || stock < 0 || stock > 2147483647) {
       errors.push(`Fila ${line}: revisa el precio y el stock.`);
     } else if (category.length > maxMenuCategoryLength || shortDescription.length > 72 || description.length > 4000 ||
@@ -123,7 +131,7 @@ export function parseProductImport(input: unknown, currency: string) {
       duplicates++;
     } else {
       names.add(name.toLowerCase());
-      products.push({ name, price, stock, category: category || null, shortDescription, description,
+      products.push({ name, price, stock, trackStock, category: category || null, shortDescription, description,
         options: options.map(({ name, price }) => ({ name, extraCents: Math.round(price * 100) })) });
     }
   });

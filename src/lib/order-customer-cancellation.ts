@@ -33,6 +33,7 @@ export async function customerOwnsTrackedOrder(order: {
 
 export async function restoreReservedTableStock(client: PoolClient, businessId: string, items: OrderItem[]) {
   for (const item of [...items].sort((a, b) => a.productId.localeCompare(b.productId))) {
+    if (item.reservedStock === false) continue;
     await client.query("UPDATE products SET stock = stock + $2 WHERE id = $1 AND business_id = $3",
       [item.productId, item.quantity, businessId]);
   }

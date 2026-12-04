@@ -7,7 +7,7 @@ import { invalidOrderObservations, parseOrderObservations } from "@/lib/order-ob
 import type { CartItem } from "@/lib/order-items";
 import { readCheckoutReview, reviewAction } from "@/lib/order-review";
 import { linkOrderReceipt, notifyOrderReceipt } from "@/lib/panel-push";
-import { readOptionIds, type ProductOption } from "@/lib/product-options";
+import { orderableQuantity, readOptionIds, type ProductOption } from "@/lib/product-options";
 import type { StorefrontCatalogPhoto } from "@/lib/storefront-channel";
 import { storefrontBusiness, storefrontIdentity, type StorefrontIdentity } from "@/lib/storefront-server";
 
@@ -90,8 +90,8 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
        ) recent ORDER BY created_at, id`, [businessId, session.id]
     ),
     readOrderHistory(businessId, session.id, ordersPage),
-    selectedProductId && query<{ id: string; price: string; stock: number; order_options: ProductOption[] }>(
-      "SELECT id, price, stock, order_options FROM products WHERE business_id = $1 AND id = $2 AND type = 'fisico' AND active",
+    selectedProductId && query<{ id: string; price: string; stock: number; track_stock: boolean; order_options: ProductOption[] }>(
+      "SELECT id, price, stock, track_stock, order_options FROM products WHERE business_id = $1 AND id = $2 AND type = 'fisico' AND active",
       [businessId, selectedProductId]
     ),
     readCatalogPhotos(businessId, session.step, actions),
@@ -105,7 +105,7 @@ async function conversation(businessId: string, identity: StorefrontIdentity | n
     ...history,
     selectedProduct: selectedProduct ? {
       id: selectedProduct.id, price: selectedProduct.price, options: selectedProduct.order_options,
-      available: Math.max(0, selectedProduct.stock - quantityInCart),
+      available: Math.max(0, orderableQuantity(selectedProduct) - quantityInCart),
     } : null,
     orderReview: session.bot_paused ? null : readCheckoutReview(session.step, session.captured_data?._order_review),
     actions,
