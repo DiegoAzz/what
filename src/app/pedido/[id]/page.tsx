@@ -26,6 +26,7 @@ interface TrackOrder {
   status: "pending" | "paid" | "preparing" | "ready" | "on_the_way" | "shipped" | "delivered" | "cancelled";
   fulfillmentMode: OrderFulfillment | null;
   tableName: string | null;
+  registeredTable: boolean;
   driverName: string | null;
   driverPhone: string | null;
   customerFirstName: string;
@@ -243,7 +244,7 @@ export default function PublicOrderTrackerPage() {
 
           {order.status === "pending" && (
             <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl p-3">
-              {order.tableName ? "El negocio recibió tu pedido. Te avisará cuando esté listo." : order.paymentMethod === "cash"
+              {order.registeredTable ? "El negocio recibió tu pedido. Te avisará cuando esté listo." : order.paymentMethod === "cash"
                 ? `⏳ El negocio recibió tu pedido. ${pickup ? "Paga en efectivo al recogerlo." : local ? "Paga en efectivo en el local." : "Paga en efectivo al recibirlo."}`
                 : "⏳ Tu pedido fue recibido y está esperando confirmación de pago o aceptación del local."}
             </div>
@@ -311,7 +312,7 @@ export default function PublicOrderTrackerPage() {
                   (order.paidAt ? " · Pagado" : " · Pendiente de cobro")}
               </div>
             )}
-            {order.tableName && order.status !== "cancelled" && (
+            {order.registeredTable && order.status !== "cancelled" && (
               <div className="text-slate-300">{order.paidAt ? "Pago registrado" : "Pendiente de cobro en el local"}</div>
             )}
           </div>
@@ -321,6 +322,7 @@ export default function PublicOrderTrackerPage() {
               <div className="flex items-center gap-1 text-slate-400">
                 <Utensils className="h-3.5 w-3.5 text-emerald-400" />
                 {orderFulfillmentLabels[pickup ? "pickup" : "dine_in"]}
+                {!pickup ? ` · ${order.tableName || "Sin mesa"}` : ""}
               </div>
               <p className="font-medium text-slate-200">{order.businessName}</p>
               {order.storeAddress && <p className="text-slate-300">{order.storeAddress}</p>}

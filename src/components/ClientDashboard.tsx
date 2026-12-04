@@ -3880,7 +3880,8 @@ export default function ClientDashboard({
                         cls: "bg-slate-800 text-slate-200",
                       };
                       const cashDue = o.payment_method === "cash" && !o.paid_at && o.status !== "cancelled";
-                      const tableDue = Boolean(o.table_name) && !o.paid_at && o.status !== "cancelled";
+                      const tableDue = Boolean(o.restaurant_table_id) && !o.paid_at && o.status !== "cancelled";
+                      const modality = o.type === "fisico" ? orderFulfillmentLabels[o.fulfillment_mode ?? "delivery"] : o.type;
                       return (
                         <tr key={o.id}>
                           <td className="p-3">
@@ -3893,12 +3894,15 @@ export default function ClientDashboard({
                               )) : o.product_name}
                             </div>
                             <div className="text-slate-400 font-mono">
-                              #{o.id.slice(0, 8).toUpperCase()} · {o.table_name ? "Pedido por QR" : o.type === "fisico" ? orderFulfillmentLabels[o.fulfillment_mode ?? "delivery"] : o.type}{!o.table_name && isStorefrontPhone(o.customer_phone) ? " · Tienda web" : ""}
+                              #{o.id.slice(0, 8).toUpperCase()} · {o.table_request_id ? "Pedido por QR" : modality}
+                              {!o.table_request_id && isStorefrontPhone(o.customer_phone) ? " · Tienda web" : ""}
+                              {o.fulfillment_mode === "dine_in" && !o.table_name ? " · Sin mesa" : ""}
                             </div>
                             <OrderObservations note={o.observations} />
                           </td>
                           <td className="p-3">
                             <div className={o.table_name ? "font-semibold text-teal-300" : undefined}>{o.table_name || o.customer_data?.nombre || o.customer_phone}</div>
+                            {o.table_name && o.customer_data?.nombre && <div className="text-slate-400">{o.customer_data.nombre}</div>}
                             <div className="text-slate-400">
                               {o.customer_data?.correo ||
                                 `${o.customer_data?.ciudad || ""} ${o.customer_data?.direccion || ""}`}
@@ -3920,7 +3924,7 @@ export default function ClientDashboard({
                               <div className="mt-1 font-normal text-slate-300">{paymentMethodLabel(o.payment_method, o.transfer_provider, o.fulfillment_mode)}</div>
                             )}
                             {(cashDue || tableDue) && <div className="mt-0.5 text-amber-300">Pendiente de cobro</div>}
-                            {o.table_name && o.paid_at && o.status !== "paid" && <div className="mt-0.5 text-emerald-300">Cobrado en el local</div>}
+                            {o.restaurant_table_id && o.paid_at && o.status !== "paid" && <div className="mt-0.5 text-emerald-300">Cobrado en el local</div>}
                             {o.payment_method === "cash" && o.paid_at && o.status !== "paid" && (
                               <div className="mt-0.5 text-emerald-300">Efectivo cobrado</div>
                             )}

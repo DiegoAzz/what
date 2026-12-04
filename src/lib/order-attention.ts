@@ -21,6 +21,8 @@ export type OrderPagination = { page: number; pages: number; total: number; perP
 export interface DashboardOrder {
   id: string;
   table_name: string | null;
+  restaurant_table_id: string | null;
+  table_request_id: string | null;
   product_name: string;
   items?: OrderItem[];
   observations?: string | null;

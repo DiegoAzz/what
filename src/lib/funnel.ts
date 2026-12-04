@@ -232,14 +232,17 @@ const cartButtons = [
   { id: "CARRITO_EDITAR", title: "Quitar productos" },
 ];
 
-async function loadCartLines(businessId: string, items: CartItem[], client?: PoolClient) {
+const withoutTableButton = { id: "CHECKOUT_SIN_MESA", title: "Sin mesa" };
+const dineInTablePrompt = "Escribe el número o nombre de tu mesa. Si todavía no tienes mesa, elige «Sin mesa».";
+
+async function loadCartLines(businessId: string, items: CartItem[], client?: PoolClient, lockStock = false) {
   if (!items.length) return [];
   const sql = `SELECT id, name, price, stock, track_stock, active, order_options FROM products
                WHERE business_id = $1 AND type = 'fisico' AND id = ANY($2::uuid[])
                ORDER BY id`;
   const params = [businessId, items.map((item) => item.productId)];
   const products = client
-    ? await client.query<ProductRow>(`${sql} FOR SHARE`, params)
+    ? await client.query<ProductRow>(`${sql} ${lockStock ? "FOR UPDATE" : "FOR SHARE"}`, params)
     : await query<ProductRow>(sql, params);
   const byId = new Map(products.rows.map((product) => [product.id, product]));
   const quantities = new Map<string, number>();
@@ -254,6 +257,7 @@ async function loadCartLines(businessId: string, items: CartItem[], client?: Poo
       unitPrice: resolved?.unitPrice ?? Number(product?.price ?? 0),
       options: resolved?.options,
       stock,
+      trackStock: product?.track_stock ?? false,
       missingOptions: Boolean(product && !resolved),
       unavailable: !resolved || stock < (quantities.get(item.productId) ?? 0),
     };
@@ -466,6 +470,7 @@ export async function processInboundMessage(
     "REGISTRAR_CEDULA_ACTUAL",
     "REGISTRAR_CEDULA_CONFIRMAR",
     "CHECKOUT_NOMBRE",
+    "CHECKOUT_MESA",
     "CHECKOUT_NOMBRE_LOCAL",
     "CHECKOUT_NOMBRE_RECOGIDA",
     "CHECKOUT_CORREO",
@@ -1831,8 +1836,18 @@ export async function processInboundMessage(
       await emit(sendWhatsAppButtons(waConfig, input.fromPhone, "¿Cómo quieres recibir tu pedido?", [
         { id: "CHECKOUT_DOMICILIO", title: "A domicilio" },
         { id: "CHECKOUT_LOCAL", title: orderFulfillmentLabels.pickup },
+        { id: "CHECKOUT_COMER_LOCAL", title: orderFulfillmentLabels.dine_in },
       ]));
     }
+    return { session, replies };
+  }
+
+  if (input.interactiveId === "CHECKOUT_COMER_LOCAL" && session.step === "CHECKOUT_ENTREGA" && selectedProduct?.type === "fisico") {
+    const moved = await query(
+      "UPDATE sessions SET step = 'CHECKOUT_MESA', last_interaction = NOW() WHERE id = $1 AND step = 'CHECKOUT_ENTREGA'",
+      [session.id],
+    );
+    if (moved.rowCount) await emit(sendWhatsAppButtons(waConfig, input.fromPhone, dineInTablePrompt, [withoutTableButton]));
     return { session, replies };
   }
 
@@ -2502,10 +2517,43 @@ export async function processInboundMessage(
     return { session, replies };
   }
 
+  if (session.step === "CHECKOUT_MESA" && selectedProduct?.type === "fisico") {
+    const mesa = !input.interactiveId && !input.location ? textValue.replace(/\s+/g, " ") : "";
+    const withoutTable = input.interactiveId === withoutTableButton.id || mesa.toLowerCase() === "sin mesa";
+    if (withoutTable || mesa) {
+      const captured: Record<string, string> = {};
+      if (!withoutTable) {
+        if (mesa.length > 40 || /[\u0000-\u001f\u007f]/.test(mesa)) {
+          await emit(sendWhatsAppButtons(waConfig, input.fromPhone, `Usa hasta 40 caracteres para identificar la mesa. ${dineInTablePrompt}`, [withoutTableButton]));
+          return { session, replies };
+        }
+        const { rows: [table] } = await query<{ id: string; name: string; active: boolean }>(
+          `SELECT id, name, active FROM restaurant_tables
+           WHERE business_id = $1 AND lower(name) IN (lower($2), lower('Mesa ' || $2))
+           ORDER BY (lower(name) = lower($2)) DESC LIMIT 1`,
+          [business.id, mesa],
+        );
+        if (table && !table.active) {
+          await emit(sendWhatsAppButtons(waConfig, input.fromPhone, `Esa mesa no está disponible. ${dineInTablePrompt}`, [withoutTableButton]));
+          return { session, replies };
+        }
+        captured.mesa = table?.name ?? (/^\d+$/.test(mesa) ? `Mesa ${mesa}` : mesa);
+        if (table) captured._checkout_table_id = table.id;
+      }
+      const moved = await query(
+        `UPDATE sessions SET step = 'CHECKOUT_NOMBRE_LOCAL', captured_data = $2, last_interaction = NOW()
+         WHERE id = $1 AND step = 'CHECKOUT_MESA'`,
+        [session.id, JSON.stringify(captured)],
+      );
+      if (moved.rowCount) await emit(sendWhatsAppText(waConfig, input.fromPhone, "¿A qué nombre dejamos el pedido para comer en el local?"));
+      return { session, replies };
+    }
+  }
+
   if (["CHECKOUT_NOMBRE_LOCAL", "CHECKOUT_NOMBRE_RECOGIDA"].includes(session.step) &&
       textValue && selectedProduct?.type === "fisico" && !input.interactiveId && !input.location) {
     const fulfillment = session.step === "CHECKOUT_NOMBRE_RECOGIDA" ? "pickup" : "dine_in";
-    await reviewOrCreateOrder(business, session, selectedProduct, { nombre: textValue }, waConfig, emit, fulfillment);
+    await reviewOrCreateOrder(business, session, selectedProduct, { ...session.captured_data, nombre: textValue }, waConfig, emit, fulfillment);
     return { session, replies };
   }
 
@@ -2804,8 +2852,12 @@ async function reviewOrCreateOrder(
   const shippingPending = needsDelivery && (mode === "on_delivery" || (mode === "distance" && !finalCaptured.distance_km));
   const currency = business.currency || "COP";
   const fulfillment = product.type === "fisico" ? orderFulfillmentLabels[fulfillmentMode] : "Entrega digital";
+  const dineIn = product.type === "fisico" && fulfillmentMode === "dine_in";
+  const tableId = dineIn ? captured._checkout_table_id || null : null;
+  const tableDetail = dineIn ? finalCaptured.mesa || "Sin mesa" : "";
   const detail = [
     finalCaptured.nombre,
+    tableDetail,
     local ? business.store_address : needsDelivery ? [finalCaptured.direccion, finalCaptured.ciudad].filter(Boolean).join(", ") : "",
   ].filter(Boolean).join("\n");
   const notifyPanel = !confirmation?.publicDemo && !business.demo_profile;
@@ -2818,10 +2870,24 @@ async function reviewOrCreateOrder(
     }
     const previous = readCheckoutReview(current.step, current.captured_data?._order_review);
     if (confirmation && previous?.id !== confirmation.id) return { kind: "changed" } as const;
+    if (tableId) {
+      const table = await client.query(
+        "SELECT id FROM restaurant_tables WHERE id = $1 AND business_id = $2 AND active FOR SHARE",
+        [tableId, business.id],
+      );
+      if (!table.rowCount) {
+        await client.query(
+          "UPDATE sessions SET step = 'CHECKOUT_MESA', captured_data = '{}'::jsonb, last_interaction = NOW() WHERE id = $1",
+          [session.id],
+        );
+        return { kind: "table_unavailable" } as const;
+      }
+    }
     const observations = confirmation?.observations === undefined ? previous?.observations ?? null : confirmation.observations;
     const hasCart = product.type === "fisico" && current.cart_items.length > 0;
     const requested = hasCart ? current.cart_items : [{ productId: product.id, quantity: 1 }];
-    const lines = product.type === "fisico" ? await loadCartLines(business.id, requested, client) : [];
+    const reserveStock = Boolean(confirmation && tableId);
+    const lines = product.type === "fisico" ? await loadCartLines(business.id, requested, client, reserveStock) : [];
     if (lines.some((line) => line.unavailable)) {
       return { kind: "unavailable", hasCart } as const;
     }
@@ -2854,16 +2920,26 @@ async function reviewOrCreateOrder(
       };
       await client.query(
         "UPDATE sessions SET step = $2, captured_data = $3, last_interaction = NOW() WHERE id = $1",
-        [session.id, orderReviewStep, JSON.stringify({ ...finalCaptured, _order_review: JSON.stringify(review) })]
+        [session.id, orderReviewStep, JSON.stringify({
+          ...finalCaptured, ...(tableId ? { _checkout_table_id: tableId } : {}), _order_review: JSON.stringify(review),
+        })]
       );
       return { kind: "review", review } as const;
     }
+    const storedItems = reserveStock ? items.map((item, i) => ({ ...item, reservedStock: lines[i].trackStock })) : items;
+    for (const item of storedItems) {
+      if (item.reservedStock) {
+        await client.query("UPDATE products SET stock = stock - $2 WHERE id = $1 AND business_id = $3",
+          [item.productId, item.quantity, business.id]);
+      }
+    }
     const { rows: [order] } = await client.query<{ id: string }>(
-      `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, shipping, total, status, customer_data, items, fulfillment_mode, currency, panel_alert_at, observations)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10, $11, $12, CASE WHEN $13 THEN NOW() END, $14)
+      `INSERT INTO orders (business_id, session_id, product_id, customer_phone, type, subtotal, shipping, total, status, customer_data, items, fulfillment_mode, currency, panel_alert_at, observations, restaurant_table_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10, $11, $12, CASE WHEN $13 THEN NOW() END, $14, $15)
        RETURNING id`,
       [business.id, session.id, items[0].productId, session.phone, product.type, subtotal, shipping, total,
-        JSON.stringify(finalCaptured), JSON.stringify(items), product.type === "fisico" ? fulfillmentMode : null, currency, notifyPanel, observations]
+        JSON.stringify(finalCaptured), JSON.stringify(storedItems), product.type === "fisico" ? fulfillmentMode : null,
+        currency, notifyPanel, observations, tableId]
     );
     if (digitalDelivery) await snapshotDigitalDelivery(client, order.id, digitalDelivery);
     await client.query(
@@ -2875,6 +2951,10 @@ async function reviewOrCreateOrder(
     return { kind: "created", order, items, total } as const;
   });
   if (created.kind === "changed") return;
+  if (created.kind === "table_unavailable") {
+    await emit(sendWhatsAppButtons(waConfig, session.phone, `Esa mesa ya no está disponible. ${dineInTablePrompt}`, [withoutTableButton]));
+    return;
+  }
   if (created.kind === "review") {
     const { review } = created;
     const changed = confirmation ? "El pedido cambió. Revisa el resumen actualizado.\n\n" : "";
@@ -2902,7 +2982,8 @@ async function reviewOrCreateOrder(
   }
   const { order: { id: fullOrderId }, items, total } = created;
   if (notifyPanel) after(async () => {
-    await notifyOrderCreated(business.id, fullOrderId).catch(() => console.error("[Aviso de pedido] No se pudo enviar el aviso"));
+    await notifyOrderCreated(business.id, fullOrderId, dineIn ? finalCaptured.mesa : undefined)
+      .catch(() => console.error("[Aviso de pedido] No se pudo enviar el aviso"));
   });
   const productsLabel = orderProductNames(items, product.name);
   const orderSummary = productsLabel.length > 260
@@ -2930,7 +3011,7 @@ async function reviewOrCreateOrder(
   const distTag = finalCaptured.distance_km ? ` · 📏 ${finalCaptured.distance_km} km` : "";
   const fulfillmentLine =
     local
-      ? `📍 *${orderFulfillmentLabels[fulfillmentMode]}*${business.store_address ? `\n${business.store_address}` : ""}`
+      ? `📍 *${orderFulfillmentLabels[fulfillmentMode]}*${tableDetail ? `\n${tableDetail}` : ""}${business.store_address ? `\n${business.store_address}` : ""}`
       : mode === "on_delivery"
       ? `🛵 Domicilio (${finalCaptured.ciudad || ""}${distTag}): *Según recorrido*`
       : mode === "distance"
@@ -2958,7 +3039,7 @@ async function reviewOrCreateOrder(
 
   // Notificar al dueño si tiene alert_phone configurado
   if (business.alert_phone && !waConfig.dryRun) {
-    const fulfillmentNote = product.type === "fisico" ? `\nModalidad: ${orderFulfillmentLabels[fulfillmentMode]}` : "";
+    const fulfillmentNote = product.type === "fisico" ? `\nModalidad: ${fulfillment}${tableDetail ? ` · ${tableDetail}` : ""}` : "";
     await sendWhatsAppText(
       waConfig,
       business.alert_phone,

@@ -25,7 +25,7 @@ export async function readOrderReceipt(id: string, businessId: string, customerP
     customer_data: { nombre?: string; cedula?: string; direccion?: string; ciudad?: string }; table_name: string | null;
     invoice_logo: Buffer | null;
   }>(
-    `SELECT o.*, p.name AS product_name, t.name AS table_name, logo.png AS invoice_logo,
+    `SELECT o.*, p.name AS product_name, COALESCE(t.name, o.customer_data->>'mesa') AS table_name, logo.png AS invoice_logo,
             b.name AS business_name, b.currency AS business_currency, b.invoice_details, b.store_address
      FROM orders o JOIN products p ON p.id = o.product_id JOIN businesses b ON b.id = o.business_id
      LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id

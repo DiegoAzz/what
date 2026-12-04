@@ -52,7 +52,8 @@ export async function GET(
     wompi_integrity_secret: string | null;
     wompi_events_secret: string | null;
   }>(
-    `SELECT o.id, o.status, o.type, o.fulfillment_mode, t.name AS table_name, o.subtotal, o.shipping, o.total, o.customer_data,
+    `SELECT o.id, o.status, o.type, o.fulfillment_mode, COALESCE(t.name, o.customer_data->>'mesa') AS table_name,
+            o.subtotal, o.shipping, o.total, o.customer_data,
             o.business_id, b.slug AS business_slug, o.customer_phone, o.table_request_id, o.restaurant_table_id,
             CASE WHEN ${customerCancellationAllowed} THEN ${customerCancellationDeadline} END AS customer_cancel_until,
             o.payment_method, o.transfer_provider, o.payment_ref, o.paid_at,
@@ -97,6 +98,7 @@ export async function GET(
       status: r.status,
       fulfillmentMode: r.type === "fisico" ? r.fulfillment_mode ?? "delivery" : null,
       tableName: r.table_name,
+      registeredTable: Boolean(r.restaurant_table_id),
       paymentMethod: r.payment_method,
       transferProvider: r.transfer_provider,
       paidAt: r.paid_at,
@@ -117,7 +119,7 @@ export async function GET(
       wompiCheckoutUrl,
       correction: ownedPhysicalOrder ? {
         until: r.customer_cancel_until,
-        reorderHref: r.restaurant_table_id ? `/mesa/${r.restaurant_table_id}` : `/tienda/${encodeURIComponent(r.business_slug)}`,
+        reorderHref: r.table_request_id && r.restaurant_table_id ? `/mesa/${r.restaurant_table_id}` : `/tienda/${encodeURIComponent(r.business_slug)}`,
       } : null,
     },
   }, { headers: { "Cache-Control": "private, no-store" } });

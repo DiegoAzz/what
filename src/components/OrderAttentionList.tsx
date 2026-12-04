@@ -57,7 +57,9 @@ function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onRecei
   const actionLabel = canReviewReceipt ? "Ver comprobante" : next === "complete" ? `Marcar ${completion}` : action.button;
   const stepLabel = next === "complete" ? `Por marcar ${completion}` : action.label;
   const modality = order.type === "fisico" ? orderFulfillmentLabels[order.fulfillment_mode ?? "delivery"] : "Pedido digital";
-  const name = order.table_name || order.customer_data?.nombre || (order.customer_phone.startsWith("web:") ? "Cliente web" : order.customer_phone);
+  const customerName = order.customer_data?.nombre;
+  const name = order.table_name || customerName || (order.customer_phone.startsWith("web:") ? "Cliente web" : order.customer_phone);
+  const location = order.fulfillment_mode === "dine_in" && !order.table_name ? `${modality} · Sin mesa` : modality;
   const deleteAction = (
     <button type="button" disabled={working} aria-label={`Eliminar pedido #${order.id.slice(0, 8).toUpperCase()}`} title="Eliminar pedido"
       onClick={() => onDelete(order.id)} className="grid size-10 shrink-0 place-items-center rounded-lg border border-slate-700 text-rose-300 hover:bg-rose-950 disabled:opacity-50">
@@ -85,9 +87,10 @@ function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onRecei
       <li className="flex min-w-0 flex-col rounded-xl border border-slate-700 bg-slate-950">
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 border-b border-slate-800 px-3 py-3 sm:px-4">
           <div className="min-w-0">
-            <p className="text-lg font-bold text-white [overflow-wrap:anywhere]">{order.table_name ?? modality}</p>
+            <p className="text-lg font-bold text-white [overflow-wrap:anywhere]">{order.table_name ?? location}</p>
             <p className="mt-0.5 text-xs text-slate-300 [overflow-wrap:anywhere]">
               <span className="font-mono">#{order.id.slice(0, 8).toUpperCase()}</span> · {order.table_name ? modality : name}
+              {order.table_name && customerName ? ` · ${customerName}` : ""}
             </p>
           </div>
           <span className={`inline-flex items-center gap-1.5 self-center text-sm font-semibold ${action.color}`}>
@@ -123,7 +126,7 @@ function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onRecei
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
           <span className="font-mono text-slate-300">#{order.id.slice(0, 8).toUpperCase()}</span>
-          <span className="text-slate-400">{modality}</span>
+          <span className="text-slate-400">{location}</span>
         </div>
         <p className="mt-1 break-words text-sm font-semibold text-white">
           {orderProductNames(order.items ?? [], order.product_name)}

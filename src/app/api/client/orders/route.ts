@@ -13,7 +13,8 @@ import { buildWhatsAppConfig, sendWhatsAppText } from "@/lib/whatsapp";
 
 const ordersPerPage = 10;
 
-const orderFields = `SELECT o.*, p.name AS product_name, t.name AS table_name, a.receipt_id, (a.receipt_id IS NOT NULL) AS has_receipt
+const orderFields = `SELECT o.*, p.name AS product_name, COALESCE(t.name, o.customer_data->>'mesa') AS table_name,
+       a.receipt_id, (a.receipt_id IS NOT NULL) AS has_receipt
      FROM orders o
      JOIN products p ON p.id = o.product_id
      LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
@@ -33,7 +34,7 @@ function recentTableOrders(businessId: string) {
 
 async function readOrderPanelAlerts(businessId: string) {
   const { rows: [row] } = await query<OrderPanelAlert & { pending_count: number }>(
-    `SELECT o.id, t.name AS table_name, o.total, COALESCE(o.currency, b.currency, 'COP') AS currency,
+    `SELECT o.id, COALESCE(t.name, o.customer_data->>'mesa') AS table_name, o.total, COALESCE(o.currency, b.currency, 'COP') AS currency,
        COUNT(*) OVER ()::int AS pending_count
      FROM orders o JOIN businesses b ON b.id = o.business_id
      LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
@@ -153,7 +154,7 @@ export async function GET(request: Request) {
          LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
          WHERE o.business_id = $1
            AND ($4 = '' OR strpos(lower(concat_ws(' ', o.id::text, o.customer_phone, o.customer_data->>'nombre',
-             o.customer_data->>'correo', o.customer_data->>'direccion', t.name, p.name,
+             o.customer_data->>'correo', o.customer_data->>'direccion', COALESCE(t.name, o.customer_data->>'mesa'), p.name,
              jsonb_path_query_array(o.items, '$[*].name')::text)), lower($4)) > 0)
            AND ($5::date IS NULL OR o.created_at >= ($5::date::timestamp AT TIME ZONE 'America/Bogota'))
            AND ($6::date IS NULL OR o.created_at < (($6::date + 1)::timestamp AT TIME ZONE 'America/Bogota'))
