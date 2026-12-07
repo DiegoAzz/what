@@ -12,9 +12,11 @@ import { isStorefrontPhone } from "@/lib/storefront-channel";
 import { buildWhatsAppConfig } from "@/lib/whatsapp";
 
 const ordersPerPage = 10;
+const readyRounds = "FROM table_bill_rounds r WHERE r.order_id = o.id AND r.status = 'ready'";
 
 const orderFields = `SELECT o.*, p.name AS product_name, COALESCE(t.name, o.customer_data->>'mesa') AS table_name,
-       a.receipt_id, (a.receipt_id IS NOT NULL) AS has_receipt
+       a.receipt_id, (a.receipt_id IS NOT NULL) AS has_receipt,
+       CASE WHEN o.is_table_bill THEN (SELECT COUNT(*)::int ${readyRounds}) ELSE 0 END AS ready_rounds
      FROM orders o
      JOIN products p ON p.id = o.product_id
      LEFT JOIN restaurant_tables t ON t.id = o.restaurant_table_id
@@ -64,6 +66,7 @@ async function readAttentionOrders(businessId: string, page: number, group: Orde
       `WITH next_actions AS (
          SELECT o.id, COALESCE(o.status_updated_at, o.created_at) AS attention_since,
            CASE
+             WHEN o.is_table_bill THEN CASE WHEN EXISTS (SELECT 1 ${readyRounds}) THEN 'serve_table' END
              WHEN o.status = 'pending' AND o.paid_at IS NULL AND o.payment_method IS DISTINCT FROM 'wompi'
                AND (o.payment_method = 'transfer' OR a.receipt_id IS NOT NULL) THEN 'verify_payment'
              WHEN o.type <> 'fisico' THEN NULL
@@ -78,7 +81,7 @@ async function readAttentionOrders(businessId: string, page: number, group: Orde
                OR (o.status IN ('on_the_way', 'shipped') AND COALESCE(o.fulfillment_mode, 'delivery') = 'delivery') THEN 'complete'
            END AS next_action
          FROM orders o LEFT JOIN order_receipt_alerts a ON a.order_id = o.id
-         WHERE o.business_id = $1 AND o.status <> 'cancelled' AND NOT o.is_table_bill
+         WHERE o.business_id = $1 AND o.status <> 'cancelled'
        ), actionable AS MATERIALIZED (
          SELECT *, CASE
            WHEN next_action IN ('verify_payment', 'collect') THEN 'payments'

@@ -5,9 +5,9 @@ import Link from "next/link";
 import { ArrowUpRight, CheckCircle2, Clock3, CookingPot, CreditCard, Trash2, Truck } from "lucide-react";
 import { formatMoney } from "@/lib/currency";
 import {
-  orderAttentionGroups, type DashboardOrder, type OrderAttentionAction, type OrderAttentionCounts, type OrderAttentionGroup,
+  orderAttentionGroups, readyTableRoundsLabel, type DashboardOrder, type OrderAttentionAction, type OrderAttentionCounts, type OrderAttentionGroup,
 } from "@/lib/order-attention";
-import { orderCompletedLabel, orderFulfillmentLabels } from "@/lib/order-fulfillment";
+import { orderCompletedLabel, orderFulfillmentLabels, orderReadyLabel } from "@/lib/order-fulfillment";
 import { orderItemKey, orderItemOptions, orderProductNames } from "@/lib/order-items";
 import { paymentMethodLabel } from "@/lib/payment-methods";
 import type { DeliveryDriver } from "@/lib/delivery-drivers";
@@ -43,7 +43,7 @@ type OrderActions = {
 
 function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onReceipt, onDelete, onAdvance }: OrderActions & {
   order: DashboardOrder;
-  next: OrderAttentionAction;
+  next: Exclude<OrderAttentionAction, "serve_table">;
   kitchen: boolean;
   asOf: string;
   currency: string;
@@ -55,7 +55,9 @@ function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onRecei
   const time = waitingTime(order.attention_since, asOf);
   const completion = orderCompletedLabel(order.fulfillment_mode).toLowerCase();
   const actionLabel = canReviewReceipt ? "Ver comprobante" : next === "complete" ? `Marcar ${completion}` : action.button;
-  const stepLabel = next === "complete" ? `Por marcar ${completion}` : action.label;
+  const stepLabel = next === "complete"
+    ? order.status === "ready" ? orderReadyLabel(order.fulfillment_mode) : `Por marcar ${completion}`
+    : action.label;
   const modality = order.type === "fisico" ? orderFulfillmentLabels[order.fulfillment_mode ?? "delivery"] : "Pedido digital";
   const customerName = order.customer_data?.nombre;
   const name = order.table_name || customerName || (order.customer_phone.startsWith("web:") ? "Cliente web" : order.customer_phone);
@@ -135,6 +137,7 @@ function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onRecei
         {order.payment_method && (
           <p className="mt-0.5 text-xs text-slate-400">{paymentMethodLabel(order.payment_method, order.transfer_provider, order.fulfillment_mode)}</p>
         )}
+        {order.status === "ready" && next === "collect" && <p className="text-xs font-semibold text-emerald-300">{orderReadyLabel(order.fulfillment_mode)}</p>}
         {order.driver_name && <p className="mt-0.5 text-xs text-slate-400">Domiciliario: {order.driver_name}</p>}
         <OrderObservations note={order.observations} />
       </div>
@@ -170,7 +173,7 @@ function AttentionOrder({ order, next, kitchen, asOf, currency, drivers, onRecei
   );
 }
 
-export default function OrderAttentionList({ orders, group, counts, asOf, currency, loading, hasError, drivers, onGroupChange, onReceipt, onDelete, onAdvance }: OrderActions & {
+export default function OrderAttentionList({ orders, group, counts, asOf, currency, loading, hasError, drivers, onGroupChange, onReceipt, onDelete, onAdvance, onOpenBill }: OrderActions & {
   orders: DashboardOrder[];
   group: OrderAttentionGroup;
   counts: OrderAttentionCounts | null;
@@ -179,6 +182,7 @@ export default function OrderAttentionList({ orders, group, counts, asOf, curren
   loading: boolean;
   hasError: boolean;
   onGroupChange: (group: OrderAttentionGroup) => void;
+  onOpenBill: (orderId: string) => void;
 }) {
   return (
     <>
@@ -198,7 +202,16 @@ export default function OrderAttentionList({ orders, group, counts, asOf, curren
       )}
       <ul aria-label={group === "kitchen" ? "Comandas de cocina" : "Pedidos por atender"}
         className={group === "kitchen" ? "grid gap-3 bg-slate-900 p-3 md:grid-cols-2 xl:grid-cols-3" : "divide-y divide-slate-800"}>
-        {orders.map((order) => order.next_action && (
+        {orders.map((order) => order.next_action === "serve_table" ? (
+          <li key={order.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div>
+              <p className="font-semibold text-white">{order.table_name || "Comanda de mesa"} <span className="ml-1 font-mono text-xs font-normal text-slate-400">#{order.id.slice(0, 8).toUpperCase()}</span></p>
+              <p className="mt-1 text-sm font-semibold text-emerald-300">{readyTableRoundsLabel(order.ready_rounds ?? 0)}</p>
+            </div>
+            <button type="button" onClick={() => onOpenBill(order.id)}
+              className="min-h-10 rounded-lg bg-emerald-500 px-3 text-sm font-semibold text-slate-950 hover:bg-emerald-400">Ver comanda</button>
+          </li>
+        ) : order.next_action && (
           <AttentionOrder key={`${order.id}:${order.next_action}`} order={order} next={order.next_action} kitchen={group === "kitchen"} asOf={asOf} currency={currency}
             drivers={drivers} onReceipt={onReceipt} onDelete={onDelete} onAdvance={onAdvance} />
         ))}

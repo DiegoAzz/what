@@ -30,7 +30,7 @@ import OrderObservations from "@/components/OrderObservations";
 import InvoicePreviewDialog from "@/components/InvoicePreviewDialog";
 import DeleteOrdersDialog from "@/components/DeleteOrdersDialog";
 import type { OrderDeletionTarget } from "@/lib/order-deletion";
-import type { DashboardOrder as Order, OrderAttentionCounts, OrderAttentionGroup, OrderPagination, OrderPanelAlerts } from "@/lib/order-attention";
+import { readyTableRoundsLabel, type DashboardOrder as Order, type OrderAttentionCounts, type OrderAttentionGroup, type OrderPagination, type OrderPanelAlerts } from "@/lib/order-attention";
 import OrderListFilterForm from "@/components/OrderListFilterForm";
 import { defaultOrderListFilters, type OrderListFilters } from "@/lib/order-list-filters";
 import OsmLocationPicker from "@/components/OsmLocationPicker";
@@ -794,11 +794,15 @@ export default function ClientDashboard({
     notify(count === 1 ? "Pedido eliminado" : `${count} pedidos eliminados`);
   }
 
+  function openTableBill(orderId: string, closed = false) {
+    setTab("orders");
+    setBillFocus({ id: orderId, closed });
+    setShowBills(true);
+  }
+
   function openOrderAlert(orderId: string) {
     if (orderAlerts.latest?.id === orderId && orderAlerts.latest.is_table_bill) {
-      setTab("orders");
-      setBillFocus({ id: orderId, closed: false });
-      setShowBills(true);
+      openTableBill(orderId);
       return;
     }
     const filters = { ...defaultOrderListFilters, search: orderId };
@@ -975,12 +979,17 @@ export default function ClientDashboard({
     if (!watchOrders) return;
     const requests = orderRequest;
     const refresh = () => { void loadOrders(); };
+    const refreshVisible = () => { if (!document.hidden) refresh(); };
     const initial = window.setTimeout(refresh, 0);
     const timer = window.setInterval(refresh, 5000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    window.addEventListener("focus", refreshVisible);
     return () => {
       ++requests.current;
       window.clearTimeout(initial);
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+      window.removeEventListener("focus", refreshVisible);
     };
   }, [watchOrders, loadOrders]);
 
@@ -4050,6 +4059,7 @@ export default function ClientDashboard({
                 <OrderAttentionList orders={orders} group={attentionGroup} counts={attention?.counts ?? null}
                   asOf={attention?.asOf ?? ""} loading={ordersLoading || (!attention && !ordersError)} hasError={Boolean(ordersError)}
                   currency={biz.currency} drivers={activeDrivers} onGroupChange={selectAttentionGroup} onReceipt={setReceiptOrderId}
+                  onOpenBill={openTableBill}
                   onDelete={(id) => setOrderDeletion({ scope: "order", id })}
                   onAdvance={(order, status, driverId) => updateOrderStatus(order.id, status, driverId, status === "paid" ? undefined : order.status)}
                 />
@@ -4138,6 +4148,7 @@ export default function ClientDashboard({
                             <span className={`px-2 py-0.5 rounded-full font-medium ${st.cls}`}>
                               {st.label}
                             </span>
+                            {Boolean(o.ready_rounds) && <p className="mt-1 font-semibold text-emerald-300">{readyTableRoundsLabel(o.ready_rounds ?? 0)}</p>}
                             {o.panel_alert_at && !o.panel_reviewed_at && o.status !== "cancelled" && (
                               <button type="button" disabled={Boolean(reviewingOrder)} onClick={() => void reviewOrderAlert(o.id)}
                                 className="mt-1 flex items-center gap-1.5 rounded-lg border border-amber-500/30 px-2 py-1 text-left text-[11px] font-semibold text-amber-200 hover:bg-amber-500/10">
@@ -4146,10 +4157,8 @@ export default function ClientDashboard({
                             )}
                           </td>
                           <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
-                            {o.is_table_bill ? <button type="button" onClick={() => {
-                              setBillFocus({ id: o.id, closed: Boolean(o.paid_at) || o.status === "cancelled" });
-                              setShowBills(true);
-                            }} className="min-h-9 rounded-lg border border-emerald-500/40 px-2.5 font-semibold text-emerald-200">
+                            {o.is_table_bill ? <button type="button" onClick={() => openTableBill(o.id, Boolean(o.paid_at) || o.status === "cancelled")}
+                              className="min-h-9 rounded-lg border border-emerald-500/40 px-2.5 font-semibold text-emerald-200">
                               Ver comanda
                             </button> : <>
                             <button type="button" aria-label={`Eliminar pedido #${o.id.slice(0, 8).toUpperCase()}`} title="Eliminar pedido"

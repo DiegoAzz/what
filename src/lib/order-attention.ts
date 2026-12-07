@@ -11,7 +11,11 @@ export const orderAttentionGroups = [
 
 export type OrderAttentionGroup = (typeof orderAttentionGroups)[number][0];
 export type OrderAttentionCounts = Record<OrderAttentionGroup, number>;
-export type OrderAttentionAction = "verify_payment" | "collect" | "prepare" | "ready" | "dispatch" | "complete";
+export type OrderAttentionAction = "verify_payment" | "collect" | "prepare" | "ready" | "dispatch" | "complete" | "serve_table";
+
+export function readyTableRoundsLabel(count: number) {
+  return count === 1 ? "1 tanda lista para servir" : `${count} tandas listas para servir`;
+}
 
 export type OrderPanelAlert = { id: string; table_name: string | null; total: string; currency: string; is_table_bill?: boolean };
 export type OrderPanelAlerts = { count: number; latest: OrderPanelAlert | null };
@@ -24,6 +28,7 @@ export interface DashboardOrder {
   restaurant_table_id: string | null;
   table_request_id: string | null;
   is_table_bill?: boolean;
+  ready_rounds?: number;
   product_name: string;
   items?: OrderItem[];
   observations?: string | null;

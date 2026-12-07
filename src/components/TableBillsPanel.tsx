@@ -50,9 +50,17 @@ export default function TableBillsPanel({ businessId, focusId, focusClosed, show
   useEffect(() => {
     const abort = new AbortController();
     const read = () => void load(abort.signal);
+    const readVisible = () => { if (!document.hidden) read(); };
     read();
     const timer = window.setInterval(read, 5000);
-    return () => { abort.abort(); window.clearInterval(timer); };
+    document.addEventListener("visibilitychange", readVisible);
+    window.addEventListener("focus", readVisible);
+    return () => {
+      abort.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", readVisible);
+      window.removeEventListener("focus", readVisible);
+    };
   }, [load]);
 
   useEffect(() => {
